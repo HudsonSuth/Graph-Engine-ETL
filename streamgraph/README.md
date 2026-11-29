@@ -17,7 +17,7 @@ Needs Node 22.5 or newer (uses the built-in `node:sqlite`). No Docker.
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 217 tests: 204 pass, 13 skip when OpenSearch is not running and no live model key is set. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm test            # 226 tests: 212 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
@@ -41,7 +41,15 @@ In the studio:
 Every new endpoint (`/api/explore/*`, `/api/explore/x/*`, MCP) goes through the same access rules: denied by default, a deny always wins, hidden fields stay hidden. See INTEGRATION.md for what was built and how, UI-NOTES.md for every button, LICENSES.md and LICENSE-AUDIT.txt for licenses, `sdk/js` and `sdk/python` for the SDKs, and `perf/` for measured numbers.
 
 ## Markdown wiki (Vault-LD + OKF)
-Markdown files are the source of truth. Graph-to-file write-back is off. Both dialects use one mapper. Trust tiers change how notes look and which filter they match; they are not access rules. Agent writes are stamped `grokbot/<name>`. Only `human:whsutherland` counts as a human, and an agent or MCP client can never write a `human:` actor. Demos stay rules-only. The JSON Schema to JSON-LD converter is the repo package `jsonld-from-schema` (one `x-jsonld` object). Neo4j / ki sync (plan W7) is not built; it waits until the Neo4j version on Billy's PC is confirmed.
+Markdown files are the source of truth. Graph-to-file write-back is off. Both dialects use one mapper. Trust tiers change how notes look and which filter they match; they are not access rules. Agent writes are stamped `grokbot/<name>`. Only `human:whsutherland` counts as a human, and an agent or MCP client can never write a `human:` actor. Demos stay rules-only. The JSON Schema to JSON-LD converter is the repo package `jsonld-from-schema` (one `x-jsonld` object).
+
+Wiki Neo4j sync (plan W7) writes a rebuildable read index in the neo4j-okf shape (concepts, actors, sources, sections, trust). It does not write note files. The `ki` CLI is not installed and is not a second index. Neo4j Community **2026.10.2** is the confirmed target. StreamGraph does not bundle, vendor, or start Neo4j; Neo4j Community is GPL and stays a separate program you run yourself. Point it at a running local instance with `wiki.neo4j` in `explore.config.json` (off unless `enabled` is true):
+
+```json
+{ "wiki": { "neo4j": { "enabled": true, "url": "bolt://127.0.0.1:7687", "user": "neo4j", "passwordEnv": "NEO4J_PASSWORD", "database": "okf", "asUser": "owner" } } }
+```
+
+Set `NEO4J_PASSWORD` in the environment. Do not put the password in the config file. `database` defaults to `okf` so this index is not the live-graph sync-out database. The send-as user (`asUser`, default `owner`) needs `read` and `sync-out` on a note's type or that note is left out, and a later sync deletes it from this vault's `sg_wiki` nodes only. A Bolt URL that is not loopback also needs `export`. Hidden fields are sent as `[hidden]`. `POST /api/explore/x/wiki/neo4j` (admin) syncs once. `GET /api/explore/x/wiki/neo4j` reports the target and whether it is on. Tests use a fake driver. A live Bolt check runs only when `STREAMGRAPH_NEO4J_LIVE=1`.
 
 ```
 npm run seed:wiki          # regenerate demo/wiki (deterministic, no LLM calls)

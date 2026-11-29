@@ -19,9 +19,9 @@ Do not reopen these without Hudson. Remaining gaps are listed at the bottom.
 | 5 | Agent identity (`generated.by`) | Clear agent strings only, e.g. `grokbot/<model>` or `grokbot/<session>`. Never `human:` for agents |
 | 6 | Who counts as human | **Only** `human:whsutherland` for the top human trust tier |
 | 7 | Trust tiers vs access | **Visual / filtering only** at first (OKF intent). Do **not** feed access rules until real auth + review process exist |
-| 8 | Neo4j version | **Deferred (W7).** Do not build against a guessed version. Billy must confirm the Neo4j version on his PC before any Neo4j profile work |
-| 9 | Neo4j shape | **Deferred with W7.** The neo4j-okf shape is not built. Revisit only after the version in row 8 is confirmed |
-| 10 | `ki` (Knowledge Index) | **Deferred with W7.** Do not install `ki`. Markdown stays the source of truth; `ki` is not a second index in this build |
+| 8 | Neo4j version | **Confirmed 2026-11-29:** Neo4j Community **2026.10.2** on the Sutherland PC. Not bundled. StreamGraph only connects over Bolt |
+| 9 | Neo4j shape | **neo4j-okf** read index (`src/wiki/neo4j-okf.js`). Not the live-graph sync-out sink |
+| 10 | `ki` (Knowledge Index) | **Not installed.** Markdown stays the source of truth; `ki` is not a second index |
 | 11 | JSON Schema → JSON-LD | **Use the clean-room converter.** The hint keyword is a single `x-jsonld` object (for example `{"@id":"schema:name"}`), not `x-jsonld-*` keywords. Do not use Sourcemeta’s AGPL tool. The JavaScript package `jsonld-from-schema/` is the only copy and StreamGraph imports it |
 | 12 | Base codebase | **Adopt StreamGraph-Integrated-OpenSearch as the new base** |
 | 13 | `jsonld` npm dependency | **Yes** — BSD-3 is OK |
@@ -60,11 +60,11 @@ Do not reopen these without Hudson. Remaining gaps are listed at the bottom.
 - Surface trust tiers in UI and filters.
 - Do not gate reads/writes on trust labels until identity is authenticated and post-verify edits are handled.
 
-### Neo4j + `ki` (W7) — deferred
+### Neo4j + `ki` (W7)
 
-- Not built. Wait until Billy confirms the Neo4j version on his PC.
-- Do not install `ki` and do not write the neo4j-okf profile until that confirmation.
-- Markdown files stay the source of truth either way.
+- Target Neo4j Community 2026.10.2. Connect with `wiki.neo4j` to an instance the user already runs. Do not vendor or start Neo4j.
+- The neo4j-okf profile is the wiki read index. Graph-to-file write-back stays off.
+- Do not install `ki`. Markdown files stay the source of truth.
 
 ### Schema / JSON-LD
 
@@ -89,7 +89,7 @@ Do not reopen these without Hudson. Remaining gaps are listed at the bottom.
 1. **Exact agent actor string convention** — lock one of: `grokbot/<model>` vs `grokbot/<session-id>` (or both with a documented rule).
 2. **StreamGraph-Integrated-OpenSearch location** — GitHub URL, local Sutherland path, or confirm “evolve `streamgraph/` in this repo + OpenSearch” is the intended base.
 
-Neo4j / `ki` (W7) is **deferred** until Billy confirms the Neo4j version on his PC. It is not built. The 2026-11-16 note that treated neo4j-okf and `ki` as in is withdrawn for this build.
+Neo4j Community **2026.10.2** was confirmed on the Sutherland PC on 2026-11-29. The neo4j-okf read index is implemented in `src/wiki/neo4j-okf.js`. It talks to a Neo4j you already run. Neo4j is not bundled. The `ki` CLI is not installed: markdown stays the source of truth, and `ki` is not a second index. The 2026-11-16 note that treated `ki` install-alongside as in stays withdrawn. Graph-to-file write-back stays off.
 
 ---
 
@@ -102,7 +102,7 @@ LOCKED (2026-11-16 ET, Hudson / human:whsutherland):
 - Dialects: Vault-LD + OKF day one, one mapper
 - Actors: grokbot/<…> for agents; human only human:whsutherland; never human: for agents
 - Trust: visual/filter only; no access rules yet
-- Neo4j/ki (W7): DEFERRED until Billy confirms the Neo4j version on his PC. Not built
+- Neo4j/ki (W7): Community 2026.10.2 confirmed. neo4j-okf read index is built. ki is not installed. Neo4j is not bundled
 - JSON Schema → JSON-LD: one clean-room converter; hint is a single x-jsonld object (not x-jsonld-*); jsonld BSD-3 OK
 - Base: StreamGraph-Integrated-OpenSearch; one owner per job; handoffs via Hudson
 - Demo: rules-only; keep LLM plug-in point cold until pipeline solid

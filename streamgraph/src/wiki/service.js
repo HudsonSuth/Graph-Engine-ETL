@@ -56,7 +56,7 @@ export class WikiService {
       w.on('error', () => {}); this.watchers.set(slug, w);
     } catch (e) { this.log?.(`[wiki] watch ${slug} unavailable: ${e.message}`); }
   }
-  close() { for (const w of this.watchers.values()) try { w.close(); } catch {} this.watchers.clear(); for (const t of this.timers.values()) clearTimeout(t); }
+  close() { for (const w of this.watchers.values()) try { w.close(); } catch {} this.watchers.clear(); for (const t of this.timers.values()) clearTimeout(t); const done = this.neo4j?.close?.(); this.neo4j = null; return done || Promise.resolve(); }
   model(slug) { if (!this.models.has(slug)) this.sync(slug); return this.models.get(slug); }
   dump(slug) { return dumpSlice(this.graph, slug); }
   /** All notes across vaults (or one), with derived read-time fields. */

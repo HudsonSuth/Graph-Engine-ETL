@@ -86,7 +86,7 @@
     "demo:registry": "node demo/vercel-registry/build.mjs",
     "demo:registry:serve": "node demo/vercel-registry/serve.mjs",
     "test:registry": "vitest run --config vitest.config.js",
-    "test:wiki": "node --test --test-force-exit --test-concurrency=1 test/wiki.test.js test/wrong-wiki.test.js test/integration/wiki-mcp.test.js test/integration/wrong-wiki-mcp.test.js test/integration/wiki-demo.test.js",
+    "test:wiki": "node --test --test-force-exit --test-concurrency=1 test/wiki.test.js test/wrong-wiki.test.js test/wiki-neo4j.test.js test/wrong-wiki-neo4j.test.js test/integration/wiki-mcp.test.js test/integration/wrong-wiki-mcp.test.js test/integration/wiki-demo.test.js",
     "demo:wiki": "node explore/demos/wiki/run.mjs --serve",
     "seed:wiki": "node demo/wiki/build-seed.mjs",
     "test:llm": "node --test --test-force-exit --test-concurrency=1 test/llm.test.js test/wrong-llm.test.js test/llm-etl.test.js test/wrong-llm-etl.test.js test/offline-child.test.js",
