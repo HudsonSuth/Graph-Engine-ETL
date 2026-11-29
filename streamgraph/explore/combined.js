@@ -4,6 +4,7 @@
 import { resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { startServer } from '../src/app.js';
+import { readNeo4jConfig, WikiNeo4jSync, TARGET_VERSION } from '../src/wiki/neo4j-okf.js';
 import { createExplore, loadConfig } from './server/app.js';
 import { mcpHttpHandler } from './server/mcp-server.js';
 
@@ -21,7 +22,16 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
   // Sources: config.wiki.vaults, STREAMGRAPH_WIKI=dir[,slug=dir], --wiki <dir> (repeatable), and vaults added in the app.
   const { wikiFromConfig } = await import('../src/wiki/service.js');
   const wiki = wikiFromConfig({ graph: sg.app.graph, dataDir: dir, config, extraDirs: wikiDirs, log });
-  wiki.onSync = () => sg.app.onTick?.();
+  const neoCfg = readNeo4jConfig(config);
+  if (neoCfg.enabled) {
+    wiki.neo4j = new WikiNeo4jSync(neoCfg);
+    log?.(`[wiki] Neo4j read index on ${neoCfg.url} database ${neoCfg.database} (Community ${TARGET_VERSION} is the target, not bundled; send as ${neoCfg.asUser})`);
+  }
+  wiki.onSync = (slug) => {
+    try { sg.app.onTick?.(); } catch { /* access-rule register is best-effort */ }
+    if (!wiki.neo4j?.enabled) return;
+    wiki.neo4j.push(wiki.model(slug), { engine: sg.studio?.engine }).catch(e => log?.(`[wiki] neo4j ${slug}: ${e.message}`));
+  };
   sg.app.onReset = async () => { history.clear(); await ex?.extra?.reset(); };
   const build = async cfg => {
     if (cfg.mode === 'kafka') { // per-instance identity (view group id, transactional ids) and checkpoint location
@@ -50,7 +60,7 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
   if (wiki.vaults.size) { try { wiki.start(); } catch (e) { log?.(`[wiki] import failed: ${e.message}`); } }
   if (synthetic > 0) { const r = await ex.synthetic(synthetic, synthetic * 2); log?.(`[explore] synthetic graph: ${r.nodes} nodes / ${r.links} links via the stream contract in ${Math.round(r.ms)} ms`); }
   log?.(`Explore UI on http://127.0.0.1:${p}/explore   Studio graph explorer on http://127.0.0.1:${p}/#explore-graph   MCP (Streamable HTTP) on http://127.0.0.1:${p}/mcp`);
-  return { sg, get ex() { return ex; }, ctl, port: p, wiki, close: async () => { wiki.close(); await ex?.close(); await ctl.close(); history.close(); await sg.close(); } };
+  return { sg, get ex() { return ex; }, ctl, port: p, wiki, close: async () => { await wiki.close(); await ex?.close(); await ctl.close(); history.close(); await sg.close(); } };
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('combined.js')) {

@@ -146,3 +146,5 @@ Phase 2 (scale and readability, SPEC §24) adds **no new dependencies**. Map poi
 | test/fixtures/wiki/culinary | — | Apache-2.0 | Vault-LD specification Appendix A example bundle, copied from the spec text as a test fixture (NOTICE.md.txt) |
 
 `npm run audit:licenses` after adding these: 221 packages, "Not clearly permissive: none".
+
+Plan W7 (wiki Neo4j read index) adds no package. It uses the existing `neo4j-driver` (Apache-2.0) over Bolt. Neo4j Community itself is GPL and is not vendored, bundled, or started. The `ki` CLI is not installed. The graph shape follows the public neo4j-okf mapping; that repository's code is not copied in.
