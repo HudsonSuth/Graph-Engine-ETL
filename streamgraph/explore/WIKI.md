@@ -49,6 +49,16 @@ All use `mcp.actAs`'s access rules and the same egress filter as the UI. Note te
 remote `@context` URLs are refused), with `vld:path` for non-default placement. `POST .../wiki/import-rdf` writes one file
 per subject (Vault-LD §5.5), keeps existing bodies and host keys, and flags predicates with no short name.
 
+## Neo4j read index (plan W7)
+
+Off unless `wiki.neo4j.enabled` is true. Markdown stays the source of truth. Graph-to-file write-back stays off. The `ki` program is not installed.
+
+The confirmed server is Neo4j Community **2026.10.2**. StreamGraph does not download, start, or embed it (the server is GPL; the client is the already-shipped `neo4j-driver`, Apache-2.0). You run Neo4j yourself and point `wiki.neo4j.url` at it, usually `bolt://127.0.0.1:7687`. The password comes from the env var named by `passwordEnv` (`NEO4J_PASSWORD` if omitted). The default database name is `okf`, not the database live sync-out uses.
+
+On each vault import, and on `POST /api/explore/x/wiki/neo4j`, the send-as user (`asUser`, or the admin's `asUser` on that POST) is applied first. A note is sent only when that user has `read` and `sync-out` on its type. If the Bolt host is not loopback, `export` is required too. Otherwise the note is omitted and, on the next successful sync, removed from that vault's `sg_wiki` nodes. Other nodes in the database, including sync-out's `:StreamGraph` nodes, are not deleted. Fields the user cannot see are `[hidden]`.
+
+The graph shape is the published neo4j-okf profile, written here and not copied from that repo: `Bundle`, `Concept` plus a secondary label from `type`, `Source`, `Actor`, `Section`, `Tag`, and `LINKS_TO`, `DERIVES_FROM`, `GENERATED_BY`, `VERIFIED_BY`, `HAS_SECTION`, `NEXT`, `TAGGED`, `IN_BUNDLE`. A link with no target becomes a `Concept` with `stub: true`. Trust tier is stored on the concept. This is not the live-graph sync-out sink.
+
 ## Validation
 `src/wiki/schemas/okf-concept.v02.json` checks the trust families (and `type` for OKF). A vault can add
 `schemas/<Type>.json`: it validates notes of that type **and** (via the `jsonld-from-schema` package at the repo root, the only converter) supplies JSON-LD terms

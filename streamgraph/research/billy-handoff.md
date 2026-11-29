@@ -16,7 +16,7 @@ Pass this packet when Hudson starts Billy. Full detail: `billy-open-questions-de
 4. Ship **one mapper** covering Vault-LD and OKF.
 5. Stamp agent writes with `generated.by: grokbot/<model-or-session>`.
 6. Use the clean-room JSON Schema → JSON-LD converter. The hint is a single **`x-jsonld`** object, not `x-jsonld-*` keywords. `jsonld` (BSD-3) is approved. The JavaScript package `jsonld-from-schema/` is the only copy.
-7. **Neo4j / ki (plan W7) is deferred.** Do not build the neo4j-okf profile or install `ki` until Billy confirms the Neo4j version on his PC. It is not built.
+7. **Neo4j Community 2026.10.2 is the confirmed target** (Sutherland PC, 2026-11-29). The neo4j-okf read index is in `src/wiki/neo4j-okf.js`. Do not bundle or start Neo4j. Do not install `ki`. Markdown stays the source of truth.
 8. Keep demos **rules-only**; leave the NL/LLM plug-in wired but unused for paid calls.
 
 ## Don’t

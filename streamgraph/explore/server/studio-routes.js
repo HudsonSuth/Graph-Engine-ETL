@@ -11,6 +11,7 @@ import { rulesProvider, summarize } from './nl/rules.js';
 import { toRdf, fromRdf } from './rdf.js';
 import { renderSvg } from './export-svg.js';
 import { wikiApi } from './wiki-api.js';
+import { readNeo4jConfig, TARGET_VERSION } from '../../src/wiki/neo4j-okf.js';
 import jsonld from 'jsonld';
 import { stringify as yamlStringify } from 'yaml';
 
@@ -216,6 +217,24 @@ export function studioRoutes(ex) {
     'POST /api/explore/x/wiki/log': b => wapi.appendLog(asUI(), b),
     'GET /api/explore/x/wiki/export': async (_, q, res) => { const format = ['turtle', 'nquads', 'jsonld', 'yamlld'].includes(q.get('format')) ? q.get('format') : 'turtle'; wikiText(res, await wapi.exportRdf(asUI(), { vault: q.get('vault'), format }), format); return undefined; },
     'POST /api/explore/x/wiki/import-rdf': b => wapi.ingestRdf(asUI(), b),
+    'GET /api/explore/x/wiki/neo4j': () => {
+      const n = ex.wiki?.neo4j;
+      if (n) return { ...n.status(), ki: false, note: 'Markdown is the source of truth. This Bolt index is rebuildable. Neo4j is not bundled. The ki CLI is not installed.' };
+      let cfg; try { cfg = readNeo4jConfig(ex.config || {}); } catch (e) { throw fail(400, e.message); }
+      return { enabled: false, configured: false, target: TARGET_VERSION, bundled: false, writeBack: false, ki: false, url: cfg.url, database: cfg.database, remote: cfg.remote, asUser: cfg.asUser, passwordEnv: cfg.passwordEnv, note: 'Set wiki.neo4j.enabled to true and the password env var. StreamGraph does not start or bundle Neo4j. Point url at a Neo4j you already run. Default database is okf, separate from sync-out.' };
+    },
+    'POST /api/explore/x/wiki/neo4j': async b => {
+      await requireAdmin();
+      const n = ex.wiki?.neo4j;
+      if (!n?.enabled) throw fail(409, 'Wiki Neo4j sync is off. Set wiki.neo4j.enabled to true. Nothing was sent.');
+      const asUser = b?.asUser || asUI().subjectId;
+      const subject = engine?.subject(asUser);
+      if (!subject) throw fail(403, `No send-as user "${asUser}". Nothing was sent.`);
+      const slugs = b?.vault ? [b.vault] : [...ex.wiki.vaults.keys()];
+      const reports = [];
+      for (const slug of slugs) reports.push(await n.push(ex.wiki.model(slug), { engine, subject, run: Date.now() }));
+      return { reports, writeBack: false };
+    },
   });
 
   return {
