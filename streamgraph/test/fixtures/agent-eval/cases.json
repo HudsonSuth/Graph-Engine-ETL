@@ -25,7 +25,99 @@
         "limits": { "maxSteps": 6, "maxToolCalls": 2, "maxWallSeconds": 15 }
       },
       "input": "ping",
-      "expect": { "status": "interrupted" }
+      "expect": { "status": "interrupted", "includes": "Approve the proposed action?" }
+    },
+    {
+      "id": "tool-choice",
+      "flow": {
+        "name": "eval-tool",
+        "kind": "agent",
+        "nodes": [
+          { "id": "writer", "type": "model" },
+          { "id": "tools", "type": "tools" },
+          { "id": "done", "type": "sink" }
+        ],
+        "edges": [
+          { "from": "writer", "to": "tools", "when": "tool_calls" },
+          { "from": "writer", "to": "done" },
+          { "from": "tools", "to": "writer" }
+        ],
+        "limits": { "maxSteps": 6, "maxToolCalls": 4, "maxWallSeconds": 15 }
+      },
+      "tools": [
+        { "name": "send", "description": "send something", "result": "from-send" },
+        { "name": "lookup", "description": "look something up", "result": "from-lookup" }
+      ],
+      "input": "[tool:lookup] ping",
+      "expect": { "status": "completed", "tool": "lookup", "includes": "from-lookup", "excludes": "from-send" }
+    },
+    {
+      "id": "retrieve-before-model",
+      "flow": {
+        "name": "eval-retrieve",
+        "kind": "agent",
+        "nodes": [
+          { "id": "lookup", "type": "retrieve" },
+          { "id": "writer", "type": "model" }
+        ],
+        "edges": [{ "from": "lookup", "to": "writer" }],
+        "limits": { "maxSteps": 6, "maxToolCalls": 2, "maxWallSeconds": 15 }
+      },
+      "retrieve": { "hits": [{ "text": "RETRIEVED-NOTE", "entity": "Note" }] },
+      "input": "ping",
+      "expect": { "status": "completed", "order": ["RETRIEVED-NOTE", "echo:"] }
+    },
+    {
+      "id": "export-denied",
+      "flow": {
+        "name": "eval-export",
+        "kind": "agent",
+        "nodes": [
+          { "id": "lookup", "type": "retrieve" },
+          { "id": "writer", "type": "model" }
+        ],
+        "edges": [{ "from": "lookup", "to": "writer" }],
+        "limits": { "maxSteps": 6, "maxToolCalls": 2, "maxWallSeconds": 15 }
+      },
+      "retrieve": { "hits": [{ "text": "SECRET-ROW", "entity": "Customer" }] },
+      "locality": "remote",
+      "access": {
+        "user": { "id": "reader", "name": "Reader", "role": "reader", "clearance": 1 },
+        "entities": ["Customer"],
+        "rules": [
+          {
+            "id": "reader-read",
+            "name": "reader can read Customer",
+            "effect": "allow",
+            "subjects": { "roles": ["reader"] },
+            "actions": ["read"],
+            "resources": { "entities": ["Customer"] }
+          }
+        ]
+      },
+      "input": "ping",
+      "expect": { "status": "error", "errorIncludes": "export", "sentExcludes": "SECRET-ROW" }
+    },
+    {
+      "id": "stop-max-steps",
+      "flow": {
+        "name": "eval-stop",
+        "kind": "agent",
+        "nodes": [
+          { "id": "writer", "type": "model" },
+          { "id": "tools", "type": "tools" },
+          { "id": "done", "type": "sink" }
+        ],
+        "edges": [
+          { "from": "writer", "to": "tools", "when": "tool_calls" },
+          { "from": "writer", "to": "done" },
+          { "from": "tools", "to": "writer" }
+        ],
+        "limits": { "maxSteps": 1, "maxToolCalls": 4, "maxWallSeconds": 15 }
+      },
+      "tools": [{ "name": "lookup", "description": "look something up", "result": "again" }],
+      "input": "[loop] ping",
+      "expect": { "status": "stopped:maxSteps", "maxModelCalls": 1 }
     }
   ]
 }

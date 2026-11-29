@@ -17,7 +17,7 @@ Needs Node 22.5 or newer (uses the built-in `node:sqlite`). No Docker.
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 226 tests: 212 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm test            # 228 tests: 214 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
@@ -174,7 +174,7 @@ LLM harness tests (`test/llm.test.js`, plan acceptance tests A0.1–A0.4 and A1.
 
 Agent flow tests (`test/agent-compiler.test.js`, `test/agent-validate.test.js`, `test/agent-rag.test.js`, `test/agent-routes.test.js`): compile from the flow's nodes and edges, retrieval before the model, a node id other than `model`, branch without retrieve, interrupt then resume on one checkpointer, stops not retried, and the HTTP routes (run, pending, resume, cancel, status) against an offline fake model. `test/wrong-agents.test.js` reruns the compiler and route suites with `STREAMGRAPH_AGENTS=broken` and passes only if they fail. The run is saved in `test-output/wrong-agents-run.txt`.
 
-L6–L9 tests (`test/l69.test.js`, `test/agent-ui.test.js` when Chrome is installed): local traces omit the prompt, LangSmith stays off unless `agents.tracing.langsmith` is set and the caller has `export`, schedules run and pause, and the eval scorer fails a miss. `npm run test:eval` runs the committed fixtures on the fake model. `test/wrong-l69.test.js` reruns `test/l69.test.js` with `STREAMGRAPH_L69=broken` and passes only if it fails.
+L6–L9 tests (`test/l69.test.js`, `test/agent-ui.test.js` when Chrome is installed): local traces omit the prompt, LangSmith stays off unless `agents.tracing.langsmith` is set and the caller has `export`, schedules run and pause, and the eval scorer fails a miss. `npm run test:eval` runs the committed fixtures on the fake model: tool choice, retrieve-before-model, approval, export denial and the step stop. Those passes are not a quality score for a live model. `test/wrong-l69.test.js` reruns `test/l69.test.js` with `STREAMGRAPH_L69=broken` and passes only if it fails. `test/wrong-agent-eval.test.js` does the same for the broken agent compiler.
 
 ## Known gaps
 - Kafka is tested against a fake consumer, not a live broker. The real path uses kafkajs and has not been run against Kafka or Confluent here.

@@ -116,7 +116,7 @@ Thread list, status and cancel were already the L3 routes. The Agents screen is 
 
 ## Evals (L9)
 
-`npm run test:eval` runs `tools/eval-agents.mjs` on `test/fixtures/agent-eval/cases.json` with the deterministic fake model. No network. A case declares `expect.status` and optional `includes` / `excludes`. The process exits 1 when any case fails. `test/l69.test.js` also scores a case whose expected text is absent and requires that case to fail.
+`npm run test:eval` runs `tools/eval-agents.mjs` on `test/fixtures/agent-eval/cases.json` with the deterministic fake model. No network. A case can expect `status`, `includes`, `excludes`, `tool`, `order`, `errorIncludes`, `maxModelCalls` and `sentExcludes`. Any miss fails the process. The cases check tool choice (a `[tool:name]` cue in the input, which the fake obeys), retrieve-before-model, the approval interrupt, a remote model refused `export`, and the `maxSteps` stop. That cue is a fixture. These runs are not a quality score for a live model. `test/l69.test.js` also scores a case whose expected text is absent and requires that case to fail. `test/wrong-agent-eval.test.js` reruns the cases with `STREAMGRAPH_AGENTS=broken` and passes only if they fail.
 
 ## Not built
 
