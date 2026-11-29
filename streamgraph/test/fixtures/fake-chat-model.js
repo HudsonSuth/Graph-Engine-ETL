@@ -71,7 +71,10 @@ export class FakeChatModel extends BaseChatModel {
       const forced = typeof options.tool_choice === 'string' ? options.tool_choice : options.tool_choice?.function?.name;
       const loop = all.includes('[loop]');
       if (last._getType() === 'human' || (loop && last._getType() === 'tool') || forced) {
-        const t = tools.find(x => x.function.name === forced) || tools[0];
+        // [tool:name] is a fixture cue so an offline case can require one bound tool. It is not a quality score.
+      const cue = /\[tool:([\w.-]+)\]/.exec(all);
+      const named = cue && tools.find(x => x.function.name === cue[1]);
+      const t = tools.find(x => x.function.name === forced) || named || tools[0];
         return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: t.function.name, args: sample(t.function.parameters, lastText.slice(0, 40) || 'x'), type: 'tool_call' }] });
       }
       return new AIMessage(`done: ${lastText}`);
