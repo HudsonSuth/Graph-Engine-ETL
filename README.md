@@ -4,7 +4,7 @@ This repository holds three projects side by side.
 
 ## StreamGraph
 
-[StreamGraph](streamgraph/) is a clean-room, MIT-licensed streaming-to-graph ETL app with the Graph explorer, WebGPU renderer, OpenSearch search, and a Markdown wiki (Vault-LD and OKF). It is plain JavaScript for Node 24. Sources are files, HTTP APIs, Kafka, SQL, polling CDC, documents, and Markdown wiki folders. A schema maps those records into an embedded SQLite property graph. Live sync-out keeps Neo4j, Memgraph, PostgreSQL or Kafka in step with the graph, and an attribute-based access rules engine filters and masks the data.
+[StreamGraph](streamgraph/) is a clean-room, MIT-licensed streaming-to-graph ETL app with the Graph explorer, WebGPU renderer, OpenSearch search, and a Markdown wiki (Vault-LD and OKF). It is plain JavaScript for Node 22.5 or newer (`node:sqlite`). CI uses Node 24. `unpdf` declares Node 24, and `npm install` warns on Node 22. Sources are files, HTTP APIs, Kafka, SQL, polling CDC, documents, and Markdown wiki folders. A schema maps those records into an embedded SQLite property graph. Live sync-out keeps Neo4j, Memgraph, PostgreSQL or Kafka in step with the graph, and an attribute-based access rules engine filters and masks the data.
 
 ```bash
 cd streamgraph

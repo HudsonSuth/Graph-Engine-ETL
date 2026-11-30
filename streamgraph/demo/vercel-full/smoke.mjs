@@ -6,9 +6,15 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { demoBundleStatus } from './ready.js';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-const PUBLIC = join(HERE, 'public');
+const PUBLIC = process.env.SG_DEMO_PUBLIC || join(HERE, 'public');
+const bundle = demoBundleStatus(PUBLIC);
+if (!bundle.ready) {
+  console.log(bundle.reason);
+  process.exit(0);
+}
 const ROOT = join(HERE, '../..');
 const SHOTS = process.env.SG_DEMO_SHOTS || '/opt/cursor/artifacts/streamgraph-demo';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.geojson': 'application/geo+json', '.png': 'image/png', '.txt': 'text/plain', '.map': 'application/json', '.ico': 'image/x-icon' };

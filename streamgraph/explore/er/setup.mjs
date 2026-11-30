@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { ER_LIB, javaBin } from './config.js';
+import { readJavaMajor } from '../flink/java-version.js';
 
 const MAVEN = 'https://repo1.maven.org/maven2';
 export const JARS = ['no/priv/garshol/duke/duke/1.2/duke-1.2.jar', 'org/apache/lucene/lucene-core/4.0.0/lucene-core-4.0.0.jar',
@@ -22,8 +23,7 @@ for (const p of JARS) {
   if (sha1(b) !== want) throw new Error(`${name}: SHA-1 mismatch - refusing to install`);
   writeFileSync(dest, b); console.log(`installed ${name} (SHA-1 verified)`);
 }
-let ver = ''; try { ver = execFileSync(javaBin(), ['-XshowSettings:properties', '-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { ver = String(e.stderr || e.stdout || ''); }
-const major = Number((ver.match(/java\.specification\.version = (\d+)/) || [])[1] || 0);
+const major = readJavaMajor(javaBin());
 console.log(major >= 17 ? `Java ${major} found (${javaBin()})` : 'No Java 17+ found: install Temurin 21 (winget install EclipseAdoptium.Temurin.21.JDK) or run npm run flink:setup');
 console.log(`Duke ready in ${ER_LIB}. The sidecar jar ships prebuilt in explore/er/build; rebuild after edits with npm run er:build`);
 
