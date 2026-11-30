@@ -1,5 +1,5 @@
-// Wiki W7: neo4j-okf read index. No live Neo4j. The fake driver records Bolt statements.
-// A live round trip runs only when STREAMGRAPH_NEO4J_LIVE=1 (skipped in CI).
+// Wiki W7: neo4j-okf read index. The fake driver records Bolt statements.
+// A live round trip runs only when STREAMGRAPH_NEO4J_LIVE=1 (the Neo4j CI job; skipped by npm test).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { PolicyStore } from '../src/abac/policy.js';
 import { AbacEngine, MASK } from '../src/abac/engine.js';
 import { loadVault } from '../src/wiki/vault.js';
-import { readNeo4jConfig, boltIsLocal, projectVault, statements, WikiNeo4jSync, TARGET_VERSION, DEFAULT_DATABASE } from '../src/wiki/neo4j-okf.js';
+import { readNeo4jConfig, boltIsLocal, projectVault, statements, WikiNeo4jSync, TARGET_VERSION, DEFAULT_DATABASE, LIVE_TEST_VAULT, VAULT_DELETE_CYPHER, vaultDelete } from '../src/wiki/neo4j-okf.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/wiki/okf-retail', import.meta.url));
 const SECRET = 'SECRET-BODY-PHRASE';
@@ -198,17 +198,45 @@ test('W7 driver errors do not echo the Neo4j password', async () => {
   });
 });
 
-test('W7 live Neo4j bolt round trip', { skip: !process.env.STREAMGRAPH_NEO4J_LIVE }, async () => {
+test('W7 cleanup deletes only that vault\'s sg_wiki nodes and leaves zero of them', () => {
+  const [cypher, params] = vaultDelete(LIVE_TEST_VAULT);
+  assert.equal(cypher, VAULT_DELETE_CYPHER);
+  assert.equal(params.vault, LIVE_TEST_VAULT);
+  assert.match(cypher, /\{vault: \$vault\}/);
+  assert.match(cypher, /n\.sg_wiki = true/);
+  assert.equal(cypher.includes('StreamGraph'), false);
+  const nodes = [
+    { vault: LIVE_TEST_VAULT, sg_wiki: true, id: 'note' },
+    { vault: LIVE_TEST_VAULT, sg_wiki: true, id: 'section' },
+    { vault: 'okf-retail', sg_wiki: true, id: 'real-vault' },
+    { vault: LIVE_TEST_VAULT, sg_wiki: false, labels: ['StreamGraph'], id: 'sync-out' },
+  ];
+  const hit = n => n.vault === params.vault && n.sg_wiki === true;
+  const left = nodes.filter(n => !hit(n));
+  assert.equal(left.filter(n => n.vault === LIVE_TEST_VAULT && n.sg_wiki === true).length, 0);
+  assert.ok(left.some(n => n.id === 'real-vault'));
+  assert.ok(left.some(n => n.labels?.includes('StreamGraph')));
+});
+
+test('W7 live Neo4j bolt round trip', { skip: !process.env.STREAMGRAPH_NEO4J_LIVE, timeout: 120000 }, async () => {
   const url = process.env.NEO4J_URL || 'bolt://127.0.0.1:7687';
   const password = process.env.NEO4J_PASSWORD || '';
   const database = process.env.NEO4J_DATABASE || DEFAULT_DATABASE;
   assert.ok(password, 'NEO4J_PASSWORD is required when STREAMGRAPH_NEO4J_LIVE=1');
-  const model = loadVault(FIXTURE, { slug: 'okf-retail' });
+  const model = loadVault(FIXTURE, { slug: LIVE_TEST_VAULT });
   const engine = engineFor(['BigQueryTable', 'Metric', 'Note']);
   const sync = new WikiNeo4jSync({ enabled: true, url, user: process.env.NEO4J_USER || 'neo4j', password, passwordEnv: 'NEO4J_PASSWORD', database, asUser: 'owner', remote: !boltIsLocal(url) });
   try {
     const report = await sync.push(model, { engine, asUser: 'owner', run: 1 });
     assert.equal(report.ok, true);
     assert.ok(report.concepts >= 2);
-  } finally { await sync.close(); }
+    assert.equal(report.vault, LIVE_TEST_VAULT);
+    const during = await sync.countVault(LIVE_TEST_VAULT);
+    assert.ok(during > 0, 'the test vault is in the database before cleanup');
+  } finally {
+    await sync.clearVault(LIVE_TEST_VAULT);
+    const left = await sync.countVault(LIVE_TEST_VAULT);
+    await sync.close();
+    assert.equal(left, 0, `${LIVE_TEST_VAULT} sg_wiki nodes left behind`);
+  }
 });

@@ -10,7 +10,8 @@
 //   unresolved links become (:Concept {stub:true})
 // Every node this module writes has sg_wiki:true and vault:<slug>. A sync deletes only those
 // nodes for that vault, then writes the send-as user's view. Sync-out's :StreamGraph nodes are left alone.
-// Use a different database from sync-out (default database name: okf).
+// Use a different database from sync-out (default database name: okf). Community Edition
+// cannot CREATE DATABASE, so set NEO4J_DATABASE=neo4j there; the delete is still vault-scoped.
 //
 // Access: the send-as user needs `read` and `sync-out` on the note's type. A Bolt URL that is not
 // loopback also needs `export` (same locality rule as a remote model). Hidden fields are `[hidden]`.
@@ -213,13 +214,20 @@ export async function projectVault(model, { engine, subject, remote = false, run
   return { vault, run, bundle, concepts, sections, sources, actors, tags, rels, report };
 }
 
+/** Delete only this vault's sg_wiki nodes. Never matches :StreamGraph. */
+export const VAULT_DELETE_CYPHER = 'MATCH (n {vault: $vault}) WHERE n.sg_wiki = true DETACH DELETE n';
+export const VAULT_COUNT_CYPHER = 'MATCH (n {vault: $vault}) WHERE n.sg_wiki = true RETURN count(n) AS c';
+/** Vault slug the live W7 test uses so it cannot collide with a real okf-retail import. */
+export const LIVE_TEST_VAULT = 'sg-test-okf-retail';
+
+export function vaultDelete(vault) {
+  return [VAULT_DELETE_CYPHER, { vault }];
+}
+
 /** Cypher for one plan. The first statement deletes only this vault's sg_wiki nodes. */
 export function statements(plan) {
   const { vault, run } = plan;
-  const st = [[
-    'MATCH (n {vault: $vault}) WHERE n.sg_wiki = true DETACH DELETE n',
-    { vault },
-  ]];
+  const st = [vaultDelete(vault)];
   const node = (label, rows) => {
     if (!rows.length) return;
     st.push([
@@ -317,6 +325,18 @@ export class WikiNeo4jSync {
       passwordEnv: this.cfg.passwordEnv,
       last: this.last,
     };
+  }
+  async clearVault(vault) {
+    await this.run([vaultDelete(vault)]);
+  }
+  async countVault(vault) {
+    await this.open();
+    const session = this.driver.session(this.cfg.database ? { database: this.cfg.database } : {});
+    try {
+      const r = await session.run(VAULT_COUNT_CYPHER, { vault });
+      const c = r.records[0]?.get('c');
+      return typeof c === 'object' && c != null && typeof c.toNumber === 'function' ? c.toNumber() : Number(c || 0);
+    } finally { await session.close(); }
   }
   async close() { await this.driver?.close?.(); this.driver = null; }
 }

@@ -13,6 +13,7 @@ import { OpenSearchClient, indexName } from '../src/search/opensearch.js';
 
 const URL_ = process.env.OPENSEARCH_URL || 'http://127.0.0.1:9200';
 const up = await fetch(`${URL_}/_cluster/health`, { signal: AbortSignal.timeout(2000) }).then(r => r.ok).catch(() => false);
+if (!up && process.env.OPENSEARCH_REQUIRED === '1') throw new Error(`OpenSearch is required at ${URL_} but nothing is listening; these tests must run, not skip`);
 const needOS = { skip: up ? false : `OpenSearch is not running at ${URL_} (npm run opensearch:start)` };
 const prefix = `sgtest-${process.pid}-${Date.now().toString(36)}-`;
 const os = new OpenSearchClient({ url: URL_ });

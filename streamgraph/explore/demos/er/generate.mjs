@@ -38,19 +38,54 @@ const cap = s => s.split(/(\s+|-)/).map(w => (w.trim() ? w[0].toUpperCase() + w.
 export function generate({ people = 1500, orgs = 150, seed = 7 } = {}) {
   const r = rng(seed), pick = a => a[Math.floor(r() * a.length)], chance = p => r() < p, int = (a, b) => a + Math.floor(r() * (b - a + 1));
   const typo = s => { if (s.length < 4) return s; const i = int(1, s.length - 2), k = r(); return k < 0.4 ? s.slice(0, i) + s[i + 1] + s[i] + s.slice(i + 2) : k < 0.7 ? s.slice(0, i) + s.slice(i + 1) : s.slice(0, i) + pick('aeioulnrst') + s.slice(i + 1); };
-  const usedPhone = new Set(), phone = () => { for (;;) { const p = `${usedPhone.size < 1500 ? pick(AREA) : int(201, 989)}5550${int(100, 199)}`; if (!usedPhone.has(p)) { usedPhone.add(p); return p; } } };
+  // Classic pool is area 201–989 × fictional 555-0100..0199 (78,900). The first 1,500 draws still use the 20-code
+  // AREA list, and every successful draw burns the same RNG calls as before, so existing seeds stay byte-identical.
+  // Past that pool, numbers are `555` + a 7-digit counter (still fictional, not in the classic block). A draw that
+  // cannot find a free classic number within one full pass of the pool moves to the counter instead of spinning.
+  const CLASSIC_POOL = (989 - 201 + 1) * (199 - 100 + 1);
+  const phoneCap = Math.max(CLASSIC_POOL, people + orgs) + people + orgs + 1;
+  let extended = 0;
+  const usedPhone = new Set();
+  const phone = () => {
+    if (usedPhone.size < CLASSIC_POOL) {
+      for (let attempt = 0; attempt < CLASSIC_POOL; attempt++) {
+        const p = `${usedPhone.size < 1500 ? pick(AREA) : int(201, 989)}5550${int(100, 199)}`;
+        if (!usedPhone.has(p)) { usedPhone.add(p); return p; }
+      }
+    }
+    while (extended < phoneCap) {
+      extended++;
+      const p = `555${String(extended).padStart(7, '0')}`;
+      if (!usedPhone.has(p)) { usedPhone.add(p); return p; }
+    }
+    throw new Error(`phone pool exhausted after ${usedPhone.size} numbers for ${people} people and ${orgs} orgs`);
+  };
   const fmtPhone = (p, k) => [`(${p.slice(0, 3)}) ${p.slice(3, 6)}-${p.slice(6)}`, `${p.slice(0, 3)}-${p.slice(3, 6)}-${p.slice(6)}`, `+1 ${p.slice(0, 3)} ${p.slice(3, 6)} ${p.slice(6)}`, `${p.slice(0, 3)}.${p.slice(3, 6)}.${p.slice(6)}`][k];
   const address = () => ({ no: int(1, 9899), street: pick(STREET), suf: pick(SUFFIX), town: pick(TOWN), zip: String(int(10000, 99899)), apt: chance(0.25) ? int(1, 40) : null });
   const fmtAddr = (a, long) => `${a.no} ${cap(a.street)} ${long ? a.suf[0] : a.suf[1]}${a.apt ? (long ? `, Apartment ${a.apt}` : ` #${a.apt}`) : ''}, ${a.town} ${a.zip}`;
   const dob = () => { const y = int(1950, 2004), m = int(1, 12), d = int(1, 28); return [y, m, d]; };
   const fmtDob = ([y, m, d], k) => [`${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`, `${m}/${d}/${y}`, `${String(m).padStart(2, '0')}/${String(d).padStart(2, '0')}/${y}`][k];
-  const usedEmail = new Set(), emailOf = (f, l, n) => { for (let k = n;; k = int(1, 999)) { const e = `${f}.${l}${k ? k : ''}@${pick(['example.com', 'example.org', 'example.net'])}`; if (!usedEmail.has(e)) { usedEmail.add(e); return e; } } };
+  const usedEmail = new Set();
+  const emailOf = (f, l, n) => {
+    let k = n;
+    const limit = Math.max(1000, people + orgs);
+    for (let attempt = 0; attempt < limit; attempt++) {
+      const e = `${f}.${l}${k ? k : ''}@${pick(['example.com', 'example.org', 'example.net'])}`;
+      if (!usedEmail.has(e)) { usedEmail.add(e); return e; }
+      k = int(1, 999);
+    }
+    throw new Error(`email pool exhausted for ${f}.${l} after ${limit} tries (${usedEmail.size} already used)`);
+  };
 
   // ---- organisations
   const orgEntities = [], usedOrg = new Set();
   for (let i = 0; i < orgs; i++) {
     let w, k, n = 0; do { w = pick(ORGW); k = pick(ORGK); } while (usedOrg.has(w + k) && ++n < 200);
-    if (usedOrg.has(w + k)) { let j = 2; while (usedOrg.has(`${w}${k}${j}`)) j++; k = `${k} ${j}`; } // name space exhausted: number the name
+    if (usedOrg.has(w + k)) {
+      let j = 2;
+      while (usedOrg.has(`${w}${k}${j}`)) { j++; if (j > orgs + 2) throw new Error(`org name pool exhausted for ${w} ${k} after ${orgs + 2} suffixes`); }
+      k = `${k} ${j}`;
+    }
     usedOrg.add(w + k);
     orgEntities.push({ key: `org-${i}`, w, k, suffix: pick(ORGS), domain: `${w}-${k}.example`.replace(/ /g, "-"), phone: phone(), addr: address() });
   }

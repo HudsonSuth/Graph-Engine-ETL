@@ -40,3 +40,93 @@ jobs:
           cache-dependency-path: jsonld-from-schema/package-lock.json
       - run: npm ci
       - run: npm test
+
+  neo4j:
+    name: live Neo4j W7 (Community 2026.10.2)
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:2026.10.2-community
+        env:
+          NEO4J_AUTH: neo4j/ci-only-not-a-secret
+          NEO4J_server_memory_heap_initial__size: 512m
+          NEO4J_server_memory_heap_max__size: 512m
+          NEO4J_server_memory_pagecache_size: 512m
+        ports:
+          - 7687:7687
+        options: >-
+          --health-cmd "cypher-shell -a bolt://localhost:7687 -u neo4j -p ci-only-not-a-secret 'RETURN 1'"
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 30
+          --health-start-period 40s
+    defaults:
+      run:
+        working-directory: streamgraph
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: streamgraph/package-lock.json
+      - run: npm ci
+      - name: live W7 round trip and cleanup
+        env:
+          STREAMGRAPH_NEO4J_LIVE: "1"
+          NEO4J_PASSWORD: ci-only-not-a-secret
+          NEO4J_DATABASE: neo4j
+          NEO4J_URL: bolt://127.0.0.1:7687
+        run: node --test --test-force-exit --test-concurrency=1 test/wiki-neo4j.test.js
+      - name: test vault has zero sg_wiki nodes
+        env:
+          NEO4J_PASSWORD: ci-only-not-a-secret
+        run: |
+          node --input-type=module - <<'EOF'
+          import neo4j from 'neo4j-driver';
+          import { LIVE_TEST_VAULT, VAULT_COUNT_CYPHER } from './src/wiki/neo4j-okf.js';
+          const driver = neo4j.driver('bolt://127.0.0.1:7687', neo4j.auth.basic('neo4j', process.env.NEO4J_PASSWORD), { disableLosslessIntegers: true });
+          const session = driver.session({ database: 'neo4j' });
+          try {
+            const r = await session.run(VAULT_COUNT_CYPHER, { vault: LIVE_TEST_VAULT });
+            const n = Number(r.records[0].get('c'));
+            console.log(LIVE_TEST_VAULT, n);
+            if (n !== 0) process.exit(1);
+          } finally { await session.close(); await driver.close(); }
+          EOF
+
+  opensearch:
+    name: OpenSearch tests (3.9.0, k-NN)
+    runs-on: ubuntu-latest
+    services:
+      opensearch:
+        image: opensearchproject/opensearch:3.9.0
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -fsS http://localhost:9200/_cluster/health"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+          --health-start-period 20s
+    defaults:
+      run:
+        working-directory: streamgraph
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: streamgraph/package-lock.json
+      - run: npm ci
+      - name: opensearch suite must run, not skip
+        env:
+          OPENSEARCH_REQUIRED: "1"
+          OPENSEARCH_URL: http://127.0.0.1:9200
+        run: npm run test:opensearch
