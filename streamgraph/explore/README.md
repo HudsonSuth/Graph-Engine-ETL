@@ -13,7 +13,7 @@ Neo4j / Postgres / HTTP connectors (search / expand) ──────┘      
 
 ## Run on Windows (Node 24)
 
-PowerShell or cmd, Node 24.x (Node 22.5+ works; StreamGraph needs the built-in `node:sqlite`):
+PowerShell or cmd, Node 22.5 or newer (`node:sqlite`). CI uses Node 24. `unpdf` declares `engines.node` `>=24`, so install on Node 22 warns; PDF extraction was checked on 22.23.4.
 
 ```powershell
 cd combined-build\app

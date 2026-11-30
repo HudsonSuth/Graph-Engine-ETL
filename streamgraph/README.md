@@ -12,12 +12,14 @@ node src/server.js                 # empty workspace, guided view at http://loca
 Workspace and secrets live in `data/` (`--data dir` to move them). Secrets are in `data/secrets.json` (mode 600) and are never sent to the browser.
 
 ## Run it
-Needs Node 22.5 or newer (uses the built-in `node:sqlite`). No Docker.
+Needs Node 22.5 or newer (the built-in `node:sqlite`). No Docker. CI uses Node 24. `unpdf` 2.1.0, which reads PDFs, declares `engines.node` `>=24`, so `npm install` on Node 22 prints `EBADENGINE` and `npm ci --engine-strict` refuses the install. The invoice fixture still extracted on Node 22.23.4.
+
+`npm run demo:vercel` writes `demo/vercel-full/public/`. That directory is gitignored. `npm run test:demo` clicks the built pages in Chrome. On a fresh clone, with no `public/index.html`, it skips and prints that build order. It does not open a browser.
 
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 228 tests: 214 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm test            # 237 tests: 223 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
@@ -121,7 +123,7 @@ An embedded attribute-based access engine in plain JavaScript, modeled on the Ne
 The server listens on 127.0.0.1 only, because there is no login yet. Set `HOST=0.0.0.0` (PowerShell: `$env:HOST="0.0.0.0"`) to expose it on your network at your own risk.
 
 ## Windows
-Works the same in PowerShell or cmd with Node 22.5+ (tested target: Node 24.20): `npm install`, `npm test`, `npm run demo`. No POSIX tools are needed; every npm script is plain `node`. Notes:
+Works the same in PowerShell or cmd with Node 22.5+ (tested target: Node 24.20). `unpdf` still declares Node 24, so install warns on 22. `npm install`, `npm test`, `npm run demo`. No POSIX tools are needed; every npm script is plain `node`. Notes:
 - The secrets file can't be chmod'ed on Windows; it relies on your user profile folder's permissions instead. Keep `data\` inside your own profile.
 - Screenshots are optional: `npm run shots` / `npm run shots:ui` use playwright-core with Chrome, Edge or a Playwright Chromium if one is found (set `CHROME=C:\path\to\chrome.exe` to pick one) and skip cleanly otherwise.
 - CSV files saved by Excel (with a byte-order mark and CRLF line endings) are read correctly.

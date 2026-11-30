@@ -9,14 +9,18 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
 const OUT = join(HERE, 'public');
 
-const major = Number(process.versions.node.split('.')[0]);
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 5)) {
+  console.error('[demo] Node 22.5 or newer is required (node:sqlite). Current ' + process.version);
+  process.exit(1);
+}
 if (major < 24 && !process.env.SG_DEMO_NODE_OK) {
   const alt = process.env.NODE24 || '/tmp/node24/bin/node';
   if (existsSync(alt)) {
     const r = spawnSync(alt, process.argv.slice(1), { stdio: 'inherit', env: { ...process.env, SG_DEMO_NODE_OK: '1' } });
     process.exit(r.status ?? 1);
   }
-  console.warn('[demo] Node 24 is required for the documents reader (unpdf). Current ' + process.version);
+  console.warn('[demo] unpdf declares engines.node >= 24, so npm warns on ' + process.version + '. The PDF reader has run on Node 22.23.4. Continuing.');
 }
 
 const { buildSnapshot } = await import('./snapshot.mjs');

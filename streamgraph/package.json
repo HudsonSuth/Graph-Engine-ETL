@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",
+  "engines": { "node": ">=22.5" },
   "scripts": {
     "start": "node explore/combined.js demo/flow.json",
     "start:core": "node src/server.js demo/flow.json",

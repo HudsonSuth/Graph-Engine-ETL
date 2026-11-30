@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, writeFileSync, readFileSync, renameSync, readdir
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { RUNTIME, FLINK_VERSION, javaBin } from './config.js';
+import { readJavaMajor } from './java-version.js';
 
 const FLINK = `flink-${FLINK_VERSION}`, MAVEN = 'https://repo1.maven.org/maven2';
 const JARS = ['org/apache/flink/flink-sql-connector-kafka/5.0.0-2.2/flink-sql-connector-kafka-5.0.0-2.2.jar', 'com/networknt/json-schema-validator/1.5.9/json-schema-validator-1.5.9.jar',
@@ -38,8 +39,7 @@ for (const p of JARS) {
   writeFileSync(dest, b); console.log(`installed ${name} (SHA-1 verified)`);
 }
 
-const ver = (() => { try { const r = execFileSync(javaBin(), ['-XshowSettings:properties', '-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return r; } catch (e) { return String(e.stderr || e.stdout || ''); } })();
-const major = Number((ver.match(/java\.specification\.version = (\d+)/) || [])[1] || 0);
+const major = readJavaMajor(javaBin());
 if (major >= 17) console.log(`Java ${major} found (${javaBin()})`);
 else if (!existsSync(join(RUNTIME, 'jdk'))) {
   const os = { win32: 'windows', darwin: 'mac', linux: 'linux' }[process.platform], arch = { x64: 'x64', arm64: 'aarch64' }[process.arch];
