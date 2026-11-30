@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { ER_LIB, javaBin } from './config.js';
 import { readJavaMajor } from '../flink/java-version.js';
+import { sidecarSetupMessage } from './setup-message.js';
 
 const MAVEN = 'https://repo1.maven.org/maven2';
 export const JARS = ['no/priv/garshol/duke/duke/1.2/duke-1.2.jar', 'org/apache/lucene/lucene-core/4.0.0/lucene-core-4.0.0.jar',
@@ -25,7 +26,7 @@ for (const p of JARS) {
 }
 const major = readJavaMajor(javaBin());
 console.log(major >= 17 ? `Java ${major} found (${javaBin()})` : 'No Java 17+ found: install Temurin 21 (winget install EclipseAdoptium.Temurin.21.JDK) or run npm run flink:setup');
-console.log(`Duke ready in ${ER_LIB}. The sidecar jar ships prebuilt in explore/er/build; rebuild after edits with npm run er:build`);
+console.log(sidecarSetupMessage(ER_LIB));
 
 // ---- Splink (default engine): a private virtualenv in explore/er/.venv with pinned, MIT-licensed packages
 const win = process.platform === 'win32';
