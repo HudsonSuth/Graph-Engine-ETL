@@ -19,7 +19,7 @@ Needs Node 22.5 or newer (the built-in `node:sqlite`). No Docker. CI uses Node 2
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 246 tests: 232 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm test            # 251 tests: 237 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).

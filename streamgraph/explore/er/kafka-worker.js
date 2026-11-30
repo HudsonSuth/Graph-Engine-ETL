@@ -40,6 +40,31 @@ export function chunkTopicMessages(tm, maxBytes = MAX_SEND_BYTES) {
   return out;
 }
 
+// A bulk load rewrites the same entity many times. Publishing every version is a Kafka transaction per
+// fetch. The read model only needs the latest payload per id, in the same safe order as one apply().
+// ER_KAFKA_PUBLISH_IMPL=wrong publishes every batch so the suite can prove a miss fails.
+export const PUBLISH_EVENT_CAP = 40000;
+export const PUBLISH_NOW_UNDER = 400;
+export const PUBLISH_DELAY_MS = 100;
+
+export function acceptEvents(pending, events) {
+  for (const e of events) if (e?.payload?.id) pending.set(e.payload.id, e);
+  return pending;
+}
+
+export function orderedDerivedEvents(pending) {
+  const rank = op => op === 'node.upsert' ? 0 : op === 'link.remove' ? 1 : op === 'link.upsert' ? 2 : 3;
+  return [...pending.values()].sort((a, b) => rank(a.op) - rank(b.op));
+}
+
+/** Publish now when this batch is a small interactive update, the buffer is full, or the wrong impl is on. */
+export function shouldFlushDerived({ pending, onlyThis, batchEvents, cap = PUBLISH_EVENT_CAP } = {}) {
+  if (process.env.ER_KAFKA_PUBLISH_IMPL === 'wrong') return true;
+  if (pending >= cap) return true;
+  if (onlyThis && batchEvents < PUBLISH_NOW_UNDER) return true;
+  return false;
+}
+
 export class ErKafkaWorker {
   constructor({ ex, er, config, log = () => {} }) {
     Object.assign(this, { ex, er, log });
@@ -48,7 +73,10 @@ export class ErKafkaWorker {
     this.groupId = er.config.kafka.groupId || `${this.kc.clientId}-er`;
     this.items = new Map(); // record id -> merged item (the worker's own view of record nodes)
     this.seq = 0; this.busy = 0; this.waiters = [];
-    this.m = { consumed: 0, recordChanges: 0, published: 0, transactions: 0, aborts: 0, bootstrapRecords: 0, bootstrapMs: 0, lastLagMs: null, rebalances: 0 };
+    this.pending = new Map(); // derived id -> latest event not yet in a committed transaction
+    this.held = new Map(); // topic -> partition -> last consumed offset included in that buffer
+    this.holdGen = 0; this.flushTimer = null;
+    this.m = { consumed: 0, recordChanges: 0, published: 0, transactions: 0, aborts: 0, bootstrapRecords: 0, bootstrapMs: 0, lastLagMs: null, rebalances: 0, flushes: 0 };
     this.assigned = [];
     this.lock = Promise.resolve(); // one transaction (and one engine.apply) at a time: kafkajs may run eachBatch concurrently
   }
@@ -90,9 +118,37 @@ export class ErKafkaWorker {
     this.items.set(p.id, it);
     return it;
   }
-  onBatch(b) { this.busy++; return this.#serial(() => this.#onBatch(b)).finally(() => { this.busy--; if (!this.busy) { const w = this.waiters; this.waiters = []; w.forEach(f => f()); } }); }
+  #wake() { if (this.busy || this.pending.size || this.flushTimer) return; const w = this.waiters; this.waiters = []; w.forEach(f => f()); }
+  onBatch(b) { this.busy++; return this.#serial(() => this.#onBatch(b)).finally(() => { this.busy--; this.#wake(); }); }
+  #hold(at) {
+    if (!at) return;
+    let parts = this.held.get(at.topic); if (!parts) this.held.set(at.topic, parts = new Map());
+    const prev = parts.get(at.partition);
+    if (prev == null || Number(at.offset) > Number(prev)) parts.set(at.partition, at.offset);
+  }
+  #heldList() {
+    const out = [];
+    for (const [topic, parts] of this.held) for (const [partition, offset] of parts) out.push({ topic, partition, offset });
+    return out;
+  }
+  #arm() {
+    const gen = ++this.holdGen;
+    clearTimeout(this.flushTimer);
+    this.flushTimer = setTimeout(() => { this.flushTimer = null; this.#serial(() => { if (this.holdGen === gen) return this.#flush(); }).catch(e => this.log(`[er] delayed publish failed: ${e?.message || e}`)).finally(() => this.#wake()); }, PUBLISH_DELAY_MS);
+    this.flushTimer.unref?.();
+  }
+  /** latest derived events and every offset held for them, in one transaction */
+  async #flush() {
+    if (!this.pending.size && !this.held.size) return;
+    const events = orderedDerivedEvents(this.pending);
+    const ats = this.#heldList();
+    try { await this.#commit(events, ats); this.flushFails = 0; }
+    catch (e) { this.flushFails = (this.flushFails || 0) + 1; if (this.flushFails <= 8) this.#arm(); throw e; }
+    this.pending.clear(); this.held.clear(); this.m.flushes++; this.#wake();
+  }
   async #onBatch({ batch, resolveOffset, heartbeat, isRunning, isStale }) {
     if (!batch.messages.length || !isRunning() || isStale()) return;
+    clearTimeout(this.flushTimer); this.flushTimer = null;
     try {
       const changes = [];
       let newest = 0;
@@ -110,23 +166,32 @@ export class ErKafkaWorker {
       const last = batch.messages.at(-1).offset;
       const out = changes.length ? (await this.er.engine.apply(changes)).events : [];
       if (changes.length && await this.er.maybeTrain()) out.push(...(await this.er.engine.reindex()).events);
+      const onlyThis = this.pending.size === 0;
+      acceptEvents(this.pending, out);
+      this.#hold({ topic: batch.topic, partition: batch.partition, offset: last });
       await heartbeat();
-      await this.#commit(out, { topic: batch.topic, partition: batch.partition, offset: last });
+      if (shouldFlushDerived({ pending: this.pending.size, onlyThis, batchEvents: out.length })) await this.#flush();
+      else this.#arm();
       resolveOffset(last);
       if (newest) this.m.lastLagMs = Date.now() - newest;
     } finally {}
   }
-  /** derived events (+ the consumed offset, if any) in one transaction; on failure nothing is visible and kafkajs retries */
-  async #commit(events, at) {
+  /** derived events (+ the consumed offsets, if any) in one transaction; on failure nothing is visible and kafkajs retries */
+  async #commit(events, ats) {
+    const at0 = ats?.[0];
     const eventTime = new Date().toISOString();
-    const evs = events.map((e, i) => ({ ...e, eventId: at ? `er:${at.topic}:${at.partition}:${at.offset}:${i}` : `er:oob:${Date.now()}:${this.seq + 1}:${i}`, seq: ++this.seq, eventTime }));
-    const prep = evs.length ? this.pub.prepare({ batchId: at ? `er:${at.partition}@${at.offset}` : `er:oob:${this.seq}`, sourceId: this.S, partition: 0, events: evs }, { stableIds: true }) : { topicMessages: [], dlq: [] };
+    const evs = events.map((e, i) => ({ ...e, eventId: at0 ? `er:${at0.topic}:${at0.partition}:${at0.offset}:${i}` : `er:oob:${Date.now()}:${this.seq + 1}:${i}`, seq: ++this.seq, eventTime }));
+    const prep = evs.length ? this.pub.prepare({ batchId: at0 ? `er:${at0.partition}@${at0.offset}` : `er:oob:${this.seq}`, sourceId: this.S, partition: 0, events: evs }, { stableIds: true }) : { topicMessages: [], dlq: [] };
     const tm = [...prep.topicMessages]; if (prep.dlq.length) tm.push({ topic: this.kc.topics.dlq, messages: prep.dlq });
     for (let attempt = 0; ; attempt++) {
       const tx = await this.pub.producer.transaction();
       try {
         for (const part of chunkTopicMessages(tm)) await tx.sendBatch({ topicMessages: part, acks: -1 });
-        if (at) await sendOffsetsRetrying(tx, { consumerGroupId: this.groupId, topics: [{ topic: at.topic, partitions: [{ partition: at.partition, offset: String(Number(at.offset) + 1) }] }] });
+        if (ats?.length) {
+          const byTopic = new Map();
+          for (const at of ats) { let parts = byTopic.get(at.topic); if (!parts) byTopic.set(at.topic, parts = []); parts.push({ partition: at.partition, offset: String(Number(at.offset) + 1) }); }
+          await sendOffsetsRetrying(tx, { consumerGroupId: this.groupId, topics: [...byTopic].map(([topic, partitions]) => ({ topic, partitions })) });
+        }
         await tx.commit();
         this.m.transactions++; this.m.published += evs.length;
         return;
@@ -149,7 +214,11 @@ export class ErKafkaWorker {
     await this.pub.producer.connect();
   }
   publishOutOfBand(events) { return events.length ? this.#serial(() => this.#commit(events, null)) : Promise.resolve(); }
-  idle() { return this.busy ? new Promise(r => this.waiters.push(r)) : Promise.resolve(); }
+  idle() { return this.busy || this.pending.size || this.flushTimer ? new Promise(r => this.waiters.push(r)) : Promise.resolve(); }
   stats() { return { groupId: this.groupId, assigned: this.assigned, ...this.m }; }
-  async close({ crash = false } = {}) { await this.consumer?.disconnect().catch(() => {}); if (!crash) await this.pub?.close().catch(() => {}); else await this.pub?.producer?.disconnect().catch(() => {}); }
+  async close({ crash = false } = {}) {
+    clearTimeout(this.flushTimer); this.flushTimer = null; this.holdGen++;
+    if (!crash) await this.#serial(() => this.#flush()).catch(e => this.log(`[er] flush on close failed: ${e?.message || e}`));
+    await this.consumer?.disconnect().catch(() => {}); if (!crash) await this.pub?.close().catch(() => {}); else await this.pub?.producer?.disconnect().catch(() => {});
+  }
 }
