@@ -46,9 +46,9 @@ Runs as **one Node process on 127.0.0.1:8080**: `npm start` = `node explore/comb
   - `explore/kafka/local-broker.js` runs a KRaft broker with `java -cp libs/*` (no .sh/.bat, no ZooKeeper, no Docker).
   - `explore/server/processing.js` (ProcessingControl) saves the settings in `data/explore-settings.json` and rebuilds the explore layer in Kafka mode with the Flink job (his MiniCluster runner). It retries while the new broker elects leaders and rolls back on failure.
   - Ctrl+C stops all Java children.
-- **Duke vs Splink.** **Duke is the default.**
-  - It needs only the JDK that Flink already needs, and it runs as one Java sidecar.
-  - Splink needs a Python 3.10+ venv with duckdb and pyarrow, which is heavier to set up on Windows without admin.
+- **Duke vs Splink.** **Splink is the studio default** (`DEFAULT_SETTINGS.er.engine` in `explore/server/processing.js`). Duke remains available in the studio engine setting and with `ER_ENGINE=duke`. A saved `explore-settings.json` that already says `duke` is left as it is.
+  - Splink needs a Python 3.10+ venv with duckdb and pyarrow.
+  - Duke needs only the JDK that Flink already needs, and it runs as one Java sidecar.
   - **Accuracy caveat (his own result, reproduced):** on the held-out seed 11, Duke scores Person precision **0.892** (recall 0.950, F1 0.920). That is just under his 0.90 bar, so his test E1 fails for Duke. Splink passes it.
   - Raising Duke's Person threshold to 0.92 would pass on seed 11, but that would be tuning on the test set. On the training seed (7), 0.90 is the best F1 (0.969 vs 0.966). I left his threshold. Unsure pairs go to the review queue.
 - **Live processing page:**
@@ -139,7 +139,7 @@ His client-side numbers (Sigma/WebGL, layouts, bundling) are in `explore/bench` 
 | Python SDK (run inside SDK-2 against a live server) | `npm run test:sdk` | 3 | 3 | 0 | 0 |
 
 - **Wrong implementations must fail, and do:** `test/broken-explore-abac-run.txt` (8 failures), `test/broken-history-run.txt` (1), `test/broken-query-run.txt` (2).
-- **Explore skips (31):** the Kafka and Splink tests inside `test:explore` skip when no broker or Splink venv is present. Kafka is covered by the separate Kafka/Flink suites above. Splink was not installed (Duke is the default).
+- **Explore skips (31):** the Kafka and Splink tests inside `test:explore` skip when no broker or Splink venv is present. Kafka is covered by the separate Kafka/Flink suites above. Splink was not installed on that run (the studio default at the time was Duke).
 - **Explore failures (11):** all browser tests (geo-ui U6/U7, scale-ui Q1–Q7, views-ui P3/P4) timed out waiting for the page while other jobs on the shared box were using ~14 of 16 GB and most CPU. Rerun on their own: see the line below.
 - **ER duke failure (1):** E1, Person precision 0.892 < 0.90, his documented result (see §4).
 - **Rerun of the three browser test files on their own** (`/workspace/logs/explore-ui-rerun.txt`): 9 of the 11 failures passed (U6, U7, Q1–Q7, plus Q8 and P1). U2 and U4, which passed in the full run, timed out this time. P3/P4 had not finished when this was written. Pass/fail moves around with the load on the box, so the failures are timeouts, not broken code.

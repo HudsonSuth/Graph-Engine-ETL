@@ -19,7 +19,7 @@ Needs Node 22.5 or newer (the built-in `node:sqlite`). No Docker. CI uses Node 2
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 239 tests: 225 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm test            # 246 tests: 232 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
@@ -128,7 +128,7 @@ Works the same in PowerShell or cmd with Node 22.5+ (tested target: Node 24.20).
 - Screenshots are optional: `npm run shots` / `npm run shots:ui` use playwright-core with Chrome, Edge or a Playwright Chromium if one is found (set `CHROME=C:\path\to\chrome.exe` to pick one) and skip cleanly otherwise.
 - CSV files saved by Excel (with a byte-order mark and CRLF line endings) are read correctly.
 - **Integrated build on Windows (no admin, no Docker).** Point it at a JDK 17+: `$env:JAVA_HOME="C:\Users\whsut\tools\jdk21"` (or `STREAMGRAPH_JAVA=C:\...\bin\java.exe`). Run `npm run setup:processing` once. It uses Windows' own `tar.exe` and downloads Kafka/Flink/Duke into `explore\kafka\.runtime`, `explore\flink\.runtime` and `explore\er\lib`. Kafka (KRaft, no ZooKeeper) and Flink (a MiniCluster in one JVM) are started with `java -cp`, never through the `.sh`/`.bat` scripts. If you already have Kafka unpacked, set `KAFKA_HOME` instead. Ports: Kafka 9092/9093 (`STREAMGRAPH_KAFKA_PORT` to move them). Heaps: `STREAMGRAPH_KAFKA_HEAP` (384m) and `STREAMGRAPH_FLINK_HEAP` (512m). Ctrl+C or closing the window stops the Java processes too.
-- Splink needs Python 3.10+ with duckdb and pyarrow (`npm run er:setup`). Duke only needs the JDK, so Duke is the default engine.
+- Splink is the studio default. It needs Python 3.10+ with duckdb and pyarrow (`npm run er:setup`). Duke is still available in the studio engine setting, and with `ER_ENGINE=duke` for the ER tests and demos. Duke only needs the JDK.
 
 ## Demo pipeline
 - `customers.csv` (file source) and a loyalty API (HTTP poll source, messy IDs like `" C1"`) are renamed and normalized so both land on the same `Customer` node.

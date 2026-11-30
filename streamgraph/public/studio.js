@@ -535,7 +535,7 @@ async function processing() {
     ${st.er.enabled ? `<p class="small muted">${esc(Object.entries(st.er).filter(([k, v]) => typeof v !== 'object' && k !== 'enabled').map(([k, v]) => `${k}: ${v}`).join(' · '))}</p>` : ''}
     <div id="pmsg"></div></div></div>
   <div class="card"><h2>Possible matches to review ${tip('Pairs the engine is unsure about. "Same thing" combines them; "Not the same" keeps them apart. Your decision is saved as a link in the graph, so it also goes out through Send data out.')}</h2><div id="rev"><p class="muted">Loading…</p></div></div>`;
-  const engine = () => document.querySelector('input[name=eng]:checked')?.value || 'duke';
+  const engine = () => document.querySelector('input[name=eng]:checked')?.value || 'splink';
   const erTypes = () => Object.fromEntries([...document.querySelectorAll('[data-ert]')].map(x => [x.dataset.ert, x.value]));
   const go = async (patch, btn) => { if (btn) { btn.disabled = true; btn.textContent = 'Working… (10–40 s)'; } try { await api('/api/explore/x/processing', patch); $('#pmsg') && ($('#pmsg').innerHTML = ''); } catch (e) { alert(e.message); } processing(); };
   $('#pstart') && ($('#pstart').onclick = e => go({ stream: { enabled: true } }, e.target));

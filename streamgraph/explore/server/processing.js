@@ -9,7 +9,9 @@ import { LocalBroker, kafkaAvailable, kafkaHome } from '../kafka/local-broker.js
 import { JOB_JAR, flinkHome, javaBin } from '../flink/config.js';
 import { SIDECAR_JAR, ER_LIB, PERSON, ORGANIZATION, pythonBin } from '../er/config.js';
 
-export const DEFAULT_SETTINGS = { stream: { enabled: false }, er: { enabled: false, engine: 'duke', types: {} } };
+// Fresh installs use Splink. A saved explore-settings.json engine (including duke) is spread on top and is not rewritten.
+// ER_DEFAULT_IMPL=wrong restores the old duke default so the suite can prove a miss fails.
+export const DEFAULT_SETTINGS = { stream: { enabled: false }, er: { enabled: false, engine: process.env.ER_DEFAULT_IMPL === 'wrong' ? 'duke' : 'splink', types: {} } };
 export const PROFILES = { person: PERSON, organization: ORGANIZATION };
 let javaCache = null;
 export function javaInfo() {

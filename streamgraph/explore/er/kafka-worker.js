@@ -7,6 +7,26 @@ import { within } from '../kafka/util.js';
 const stable = v => JSON.stringify(v);
 const MAX_SEND_BYTES = 400 * 1024; // stay well under the broker's default 1 MB max message (record batch) size
 
+export function isConcurrentTransaction(e) {
+  return e?.type === 'CONCURRENT_TRANSACTIONS' || /concurrent operation on the same transaction/i.test(String(e?.message || e));
+}
+
+/**
+ * AddOffsetsToTxn / TxnOffsetCommit can return CONCURRENT_TRANSACTIONS while the same transaction's produce
+ * is still open on the coordinator. kafkajs does not retry AddOffsetsToTxn. Retrying sendOffsets on this
+ * transaction avoids aborting and resending. ER_KAFKA_OFFSET_RETRY=wrong skips the retry so the suite can prove a miss fails.
+ */
+export async function sendOffsetsRetrying(tx, offsets, { attempts = 6, delayMs = 15, sleep = ms => new Promise(r => setTimeout(r, ms)) } = {}) {
+  const wrong = process.env.ER_KAFKA_OFFSET_RETRY === 'wrong';
+  for (let attempt = 0; ; attempt++) {
+    try { return await tx.sendOffsets(offsets); }
+    catch (e) {
+      if (!wrong && isConcurrentTransaction(e) && attempt < attempts) { await sleep(delayMs * 2 ** attempt); continue; }
+      throw e;
+    }
+  }
+}
+
 /** split [{topic, messages}] into sendBatch calls of at most ~maxBytes each (same transaction) */
 export function chunkTopicMessages(tm, maxBytes = MAX_SEND_BYTES) {
   const out = []; let cur = [], size = 0;
@@ -106,15 +126,15 @@ export class ErKafkaWorker {
       const tx = await this.pub.producer.transaction();
       try {
         for (const part of chunkTopicMessages(tm)) await tx.sendBatch({ topicMessages: part, acks: -1 });
-        if (at) await tx.sendOffsets({ consumerGroupId: this.groupId, topics: [{ topic: at.topic, partitions: [{ partition: at.partition, offset: String(Number(at.offset) + 1) }] }] });
+        if (at) await sendOffsetsRetrying(tx, { consumerGroupId: this.groupId, topics: [{ topic: at.topic, partitions: [{ partition: at.partition, offset: String(Number(at.offset) + 1) }] }] });
         await tx.commit();
         this.m.transactions++; this.m.published += evs.length;
         return;
       } catch (e) {
         this.m.aborts++; this.m.lastError = String(e?.message || e).slice(0, 300);
         await tx.abort().catch(() => {});
-        // CONCURRENT_TRANSACTIONS: the broker is still finishing the previous commit's markers - retriable, back off and redo
-        const concurrent = e?.type === 'CONCURRENT_TRANSACTIONS' || /concurrent operation on the same transaction/i.test(this.m.lastError);
+        // CONCURRENT_TRANSACTIONS that sendOffsetsRetrying did not clear: back off and redo the whole transaction
+        const concurrent = isConcurrentTransaction(e) || isConcurrentTransaction({ message: this.m.lastError });
         if (concurrent && attempt < 8) { this.m.concurrentRetries = (this.m.concurrentRetries || 0) + 1; await new Promise(r => setTimeout(r, 20 * 2 ** attempt)); if (!this.pub.producer.isActive?.() && attempt > 2) await this.#resetProducer(); continue; }
         this.log(`[er] transaction aborted: ${this.m.lastError}`);
         this.er.engine.forget(events.map(x => x.payload.id)); // re-emitted on the retry
