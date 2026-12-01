@@ -45,6 +45,8 @@ export const MODELS_SCHEMA = {
     agents: { type: 'object', additionalProperties: false, properties: {
       enabled: { type: 'boolean' },
       tracing: { type: 'object', additionalProperties: false, properties: { local: { type: 'boolean' }, langsmith: { type: 'boolean' } } },
+      // agent.runs events on Kafka (plan §12). Off by default; brokers may also come from KAFKA_BROKERS.
+      kafka: { type: 'object', additionalProperties: false, properties: { enabled: { type: 'boolean' }, brokers: { type: 'string', maxLength: 1000 } } },
     } },
   },
 };
