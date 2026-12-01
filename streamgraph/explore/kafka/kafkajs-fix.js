@@ -28,3 +28,26 @@ export function filterAbortedMessages({ messages, abortedTransactions }) {
 require(path); // load, then replace the cached export before kafkajs' batch.js requires it
 require.cache[path].exports = filterAbortedMessages;
 export const KAFKAJS_FIX_APPLIED = require('kafkajs/src/consumer/filterAbortedMessages.js') === filterAbortedMessages;
+
+// kafkajs 2.2.4 RequestQueue.scheduleCheckPendingRequests arms setTimeout(throttledUntil - Date.now())
+// even when nothing is pending. throttledUntil starts at -1, so the delay is about -Date.now().
+// Node warns TimeoutNegativeWarning and clamps the timer to 1. That fires on every Kafka run.
+// KAFKAJS_TIMER_IMPL=wrong restores the negative delay so the suite can prove a miss fails.
+const CHECK_PENDING_REQUESTS_INTERVAL = 10;
+export function throttleCheckDelay(throttledUntil, pendingLength, now = Date.now()) {
+  const scheduleAt = throttledUntil - now;
+  if (process.env.KAFKAJS_TIMER_IMPL === 'wrong') return scheduleAt;
+  if (pendingLength > 0) return scheduleAt > 0 ? scheduleAt : CHECK_PENDING_REQUESTS_INTERVAL;
+  if (scheduleAt <= 0) return null;
+  return scheduleAt;
+}
+const RequestQueue = require('kafkajs/src/network/requestQueue/index.js');
+RequestQueue.prototype.scheduleCheckPendingRequests = function scheduleCheckPendingRequests() {
+  const scheduleAt = throttleCheckDelay(this.throttledUntil, this.pending.length);
+  if (!this.throttleCheckTimeoutId && scheduleAt != null) {
+    this.throttleCheckTimeoutId = setTimeout(() => {
+      this.throttleCheckTimeoutId = null;
+      this.checkPendingRequests();
+    }, scheduleAt);
+  }
+};

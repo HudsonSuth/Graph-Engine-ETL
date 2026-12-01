@@ -93,7 +93,7 @@ if (wantKafka) {
         const run = { mode: 'kafka', engine: ex.er.stats().engine, people, records: f.records.length, bulkMs: Math.round(bulkMs), recordsPerSec: Math.round(f.records.length / bulkMs * 1000), singleP50: r1(pct(lat, 50)), singleP95: r1(pct(lat, 95)), transactions: w.transactions, aborts: w.aborts, unresolved, f1: r1(ev.pairwise.f1 * 1000) / 1000 };
         out.runs.push(run);
         if (!ok) exitCode = 1;
-        jsonLine({ mode: 'kafka', engine: run.engine, people, records: run.records, wallMs: run.bulkMs, recordsPerSec: run.recordsPerSec, peakRss, errors: ok ? 0 : 1, unresolved, f1: Number(run.f1.toFixed(3)), transactions: run.transactions, aborts: run.aborts });
+        jsonLine({ mode: 'kafka', engine: run.engine, people, records: run.records, wallMs: run.bulkMs, recordsPerSec: run.recordsPerSec, peakRss, errors: ok ? 0 : 1, unresolved, f1: Number(run.f1.toFixed(3)), transactions: run.transactions, aborts: run.aborts, matchCalls: w.matchCalls, redelivered: w.redelivered });
         say(`\n## Kafka end to end (real broker ${process.env.KAFKA_BROKERS || 'localhost:9092'}, ${run.engine}, ${people} people)`);
         say(`bulk             ${run.records} records produced -> RESOLVES_TO visible: ${run.bulkMs} ms = ${run.recordsPerSec} records/s (${run.transactions} transactions, ${run.aborts} aborts, ${unresolved} unresolved)`);
         say(`incremental 1    p50 ${run.singleP50} ms, p95 ${run.singleP95} ms (produce -> graph.changes -> ER worker -> transaction -> read model)`);

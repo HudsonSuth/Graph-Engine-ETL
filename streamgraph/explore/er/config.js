@@ -51,7 +51,11 @@ export const ER_DEFAULTS = {
   entityType: 'Entity', resolvesType: 'RESOLVES_TO', possibleType: 'POSSIBLY_SAME',
   dataSourceProperty: 'dataSource', recordIdProperty: 'recordId', // optional record properties (default: first source id / node id)
   featureValues: 5,                // distinct values per feature copied onto the entity
-  kafka: { runWorker: true, groupId: null }, // kafka mode: one ER worker (singleton, transactional id fenced) per cluster
+  kafka: {
+    runWorker: true, groupId: null, // one ER worker (singleton, transactional id fenced) per cluster
+    matchMaxRecords: 50000,         // accumulate consumed records up to this many before one Splink/Duke call
+    matchLingerMs: 500,             // or this long after the last poll, whichever comes first
+  },
   java: null, heap: '512m',
 };
 
