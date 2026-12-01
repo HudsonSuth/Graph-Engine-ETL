@@ -180,6 +180,8 @@ L6–L9 tests (`test/l69.test.js`, `test/agent-ui.test.js` when Chrome is instal
 
 Plan-L3 tests (`test/l3.test.js`, `npm run test:l3`): JSONata `when` routers, edge and node `maxVisits` (`stopped:maxVisits`), a JSON Schema `state` that fails a bad update, `send_map` fan-out of 5 `Send` branches reduced into one list, `agent.runs` events that match `explore/kafka/schemas/agent-run-events.v1.json` with an invalid one sent to `graph.dlq`, SSE agent events with no prompt in them, a server killed mid-run that continues without running its tool again, and the keyless web-search demo (`npm run demo:websearch`) behind the export gate. `test/wrong-l3.test.js` proves a broken build fails them. See `docs/llm-agent.md`.
 
+Plan-L5 tests (`test/l5.test.js`, `npm run test:l5`): approvals with approve, edit, respond and reject, where only the owner in the UI is stamped `human:whsutherland` and MCP `agent_resume` is refused; MCP elicitation interrupts answered from the UI; `wiki_write_draft`, `graph_upsert` and `sink` refuse `human:` actors from model output; validation refuses an untrusted read that reaches a write step without an approve step; the prompt-injection fixture is blocked by the tool allowlist and logged; and the support-triage demo (`npm run demo:triage`). `test/wrong-l5.test.js` proves a broken build fails them.
+
 ## Known gaps
 - Kafka is tested against a fake consumer, not a live broker. The real path uses kafkajs and has not been run against Kafka or Confluent here.
 - Postgres CDC is polling on `updated_at`, not logical replication. For WAL-based CDC, point Debezium at Postgres and read its topic with the Kafka source (the Debezium envelope is already handled).

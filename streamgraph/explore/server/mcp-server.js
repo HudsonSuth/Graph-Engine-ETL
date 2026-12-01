@@ -281,6 +281,14 @@ export function buildMcpServer(ex, opts = {}) {
     safe(a => gq.gridCounts({ ...a, limit: cap(a.limit), principal: cfg.principal, actAs: cfg.actAs })));
   }
 
+  // ---- agent threads (plan L5, A5.1): MCP can list waiting threads, but cannot answer an approval or an elicitation.
+  if (ex.app) {
+    server.registerTool('agent_pending', { title: 'Agent threads waiting for a person', description: 'Agent threads paused on an approval or an MCP elicitation: thread id, flow, kind. Payloads are not shown here; a person answers them in the StreamGraph app.', inputSchema: {}, annotations: { readOnlyHint: true } },
+      async () => { try { const { mcpPending } = await import('../../src/agents/http.js'); return text({ threads: mcpPending(ex.app) }); } catch (e) { return errorResult(e.message); } });
+    server.registerTool('agent_resume', { title: 'Answer a paused agent thread', description: 'Always refused for approvals and MCP elicitations: only a person in the StreamGraph app can answer them (and only the owner is stamped human:whsutherland). The attempt is kept on the thread.', inputSchema: { threadId: z.string().min(1).max(200), decision: z.any().optional() } },
+      async ({ threadId, decision }) => { try { const { mcpResume } = await import('../../src/agents/http.js'); const r = mcpResume(ex.app, { threadId, decision }); return r.ok ? text(r) : errorResult(r.error); } catch (e) { return errorResult(e.message); } });
+  }
+
   // ---- write tools: OFF unless explicitly enabled. Writes go through the streaming contract as source "mcp".
   // wiki-as-memory + history / RDF / query / schema tools (explore/server/wiki-mcp.js)
   registerWikiTools(server, ex, cfg, { text, errorResult });

@@ -34,12 +34,10 @@
         "kind": "agent",
         "nodes": [
           { "id": "writer", "type": "model" },
-          { "id": "tools", "type": "tools" },
-          { "id": "done", "type": "sink" }
+          { "id": "tools", "type": "tools" }
         ],
         "edges": [
           { "from": "writer", "to": "tools", "when": "tool_calls" },
-          { "from": "writer", "to": "done" },
           { "from": "tools", "to": "writer" }
         ],
         "limits": { "maxSteps": 6, "maxToolCalls": 4, "maxWallSeconds": 15 }
@@ -105,12 +103,10 @@
         "kind": "agent",
         "nodes": [
           { "id": "writer", "type": "model" },
-          { "id": "tools", "type": "tools" },
-          { "id": "done", "type": "sink" }
+          { "id": "tools", "type": "tools" }
         ],
         "edges": [
           { "from": "writer", "to": "tools", "when": "tool_calls" },
-          { "from": "writer", "to": "done" },
           { "from": "tools", "to": "writer" }
         ],
         "limits": { "maxSteps": 1, "maxToolCalls": 4, "maxWallSeconds": 15 }

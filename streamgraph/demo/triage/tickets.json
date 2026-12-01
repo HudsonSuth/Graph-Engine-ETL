@@ -1,0 +1,8 @@
+{
+  "note": "Made-up support tickets for the triage demo. fakeCue is only added to the input with --fake, so the deterministic fake model returns that route and confidence; a real model ignores nothing and sees only the text.",
+  "tickets": [
+    { "id": "T-1001", "text": "I was charged twice for my March invoice (INV-3321). Please refund the duplicate charge.", "fakeCue": "[route:billing conf:0.93]" },
+    { "id": "T-1002", "text": "The export button in the graph explorer does nothing in Firefox 128. No error is shown.", "fakeCue": "[route:technical conf:0.88]" },
+    { "id": "T-1003", "text": "My colleague left and I need to take over their saved views and their schedules, but I am not sure I am allowed to.", "fakeCue": "[route:account conf:0.41]" }
+  ]
+}

@@ -38,8 +38,9 @@ export function writtenKeys(nodes) {
   for (const n of nodes) {
     const c = n.config || {};
     if (n.type === 'transform' && c.set && typeof c.set === 'object') for (const k of Object.keys(c.set)) if (!out.has(k)) out.set(k, 'replace');
-    if (n.type === 'model' && typeof c.output === 'string' && c.output) if (!out.has(c.output)) out.set(c.output, 'replace');
+    if ((n.type === 'model' || n.type === 'wiki_write_draft') && typeof c.output === 'string' && c.output) if (!out.has(c.output)) out.set(c.output, 'replace');
     if (n.type === 'send_map') out.set(c.into || 'results', 'append');
+    if (n.type === 'llm_router') if (!out.has(c.output || 'route')) out.set(c.output || 'route', 'replace');
   }
   return out;
 }
