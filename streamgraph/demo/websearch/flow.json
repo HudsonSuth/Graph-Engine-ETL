@@ -1,0 +1,7 @@
+{
+  "kind": "agent",
+  "name": "web-search",
+  "nodes": [{ "id": "model", "type": "model" }],
+  "edges": [],
+  "limits": { "maxSteps": 8, "maxToolCalls": 3, "maxWallSeconds": 600 }
+}

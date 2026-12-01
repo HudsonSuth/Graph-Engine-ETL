@@ -10,7 +10,7 @@ export const KAFKA_DEFAULTS = {
   instanceId: null,                 // default: <hostname>-<port>; used for the per-instance view group id
   partitions: 6,                    // for topics this app creates
   replicationFactor: 1,             // 3 on Confluent Cloud / production clusters
-  topics: { changes: 'graph.changes', state: 'graph.state', commands: 'graph.commands', results: 'graph.command-results', dlq: 'graph.dlq' },
+  topics: { changes: 'graph.changes', state: 'graph.state', commands: 'graph.commands', results: 'graph.command-results', dlq: 'graph.dlq', agentRuns: 'agent.runs' },
   groups: { viewPrefix: 'explore-view', workers: 'explore-command-workers', results: 'explore-results' },
   publish: true,                    // this process publishes StreamGraph + local producers onto graph.changes
   consume: true,                    // this process builds its read model from graph.changes
@@ -59,6 +59,7 @@ export async function ensureTopics(kafka, c) {
       { topic: t.commands, numPartitions: P, replicationFactor: rf },
       { topic: t.results, numPartitions: P, replicationFactor: rf, configEntries: [{ name: 'cleanup.policy', value: 'compact,delete' }] },
       { topic: t.dlq, numPartitions: 1, replicationFactor: rf },
+      { topic: t.agentRuns, numPartitions: P, replicationFactor: rf }, // agent run events (plan §12), keyed by thread
     ].filter(x => !have.has(x.topic));
     if (want.length) await admin.createTopics({ topics: want, waitForLeaders: true });
     const md = await admin.fetchTopicMetadata({ topics: [t.changes] });

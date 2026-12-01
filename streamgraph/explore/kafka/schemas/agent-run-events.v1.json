@@ -1,0 +1,29 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://streamgraph.local/schemas/agents/agent-run-event/v1.json",
+  "title": "Agent run event (topic agent.runs)",
+  "description": "Ids, timing, model name and actor only. No prompts, outputs or keys: additionalProperties is false.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "eventId", "type", "sourceId", "seq", "eventTime", "threadId"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "eventId": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "type": { "enum": ["run.started", "node.started", "node.finished", "node.failed", "interrupt.raised", "interrupt.resolved", "budget.exceeded", "run.stopped", "run.finished", "run.cancelled"] },
+    "sourceId": { "type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "eventTime": { "type": "string", "format": "date-time" },
+    "threadId": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "runId": { "type": ["string", "null"], "maxLength": 200 },
+    "flow": { "type": ["string", "null"], "maxLength": 200 },
+    "node": { "type": "string", "maxLength": 200 },
+    "nodeType": { "type": "string", "maxLength": 40 },
+    "status": { "type": "string", "maxLength": 80 },
+    "limit": { "type": "string", "maxLength": 80 },
+    "code": { "type": "string", "maxLength": 80 },
+    "ms": { "type": "number", "minimum": 0 },
+    "model": { "type": ["string", "null"], "maxLength": 200 },
+    "locality": { "enum": ["local", "remote", null] },
+    "actor": { "type": ["string", "null"], "maxLength": 200 }
+  }
+}

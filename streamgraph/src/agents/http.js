@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, renameSync, rmSync, existsSync } from 'node:fs';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
-import { runAgentFlow, resumeAgentFlow, makeAgentRetrieve, agentsEnabled } from './index.js';
+import { runAgentFlow, resumeAgentFlow, continueAgentFlow, makeAgentRetrieve, agentsEnabled } from './index.js';
+import { makeRunEvents, agentKafkaSink } from './events.js';
 import { FileSaver } from './checkpoint.js';
 import { pendingReviews, reviewItem, humanReviewer } from './review.js';
 import { brokenAgents } from './wrong.js';
@@ -46,6 +47,8 @@ const schedulePatchSchema = z.object({ enabled: z.boolean() }).strip();
 
 function routeOf(method, pathname) {
   if (pathname === '/api/agents/run' && method === 'POST') return { name: 'run', action: 'agent.run' };
+  const cont = pathname.match(/^\/api\/agents\/([^/]+)\/continue$/);
+  if (cont && method === 'POST') return { name: 'continue', action: 'agent.run', id: decodeURIComponent(cont[1]) };
   if (pathname === '/api/agents/threads' && method === 'GET') return { name: 'threads', action: 'agent.run' };
   if (pathname === '/api/agents/pending' && method === 'GET') return { name: 'pending', action: 'agent.approve' };
   if (pathname === '/api/agents/reviews' && method === 'GET') return { name: 'reviews', action: 'agent.approve' };
@@ -113,7 +116,8 @@ function loadRuns(app) {
   try {
     const { threads } = JSON.parse(readFileSync(app.agentRunsFile, 'utf8'));
     const map = runsOf(app);
-    for (const [id, r] of Object.entries(threads || {})) if (r && typeof r === 'object' && !DANGER.has(id)) map.set(id, { ...r, guard: null });
+    // A thread that was running when the process died is "stalled": POST /api/agents/:id/continue picks it up (A3.2).
+    for (const [id, r] of Object.entries(threads || {})) if (r && typeof r === 'object' && !DANGER.has(id)) map.set(id, { ...r, status: r.status === 'running' ? 'stalled' : r.status, guard: null });
     syncPending(app);
   } catch { /* a damaged file starts with no threads */ }
 }
@@ -183,6 +187,7 @@ export async function handleAgentApi({ app, studio, req, res, url, json, readBod
     }
     if (route.name === 'run') return await onRun({ app, studio, req, res, json, readBody });
     if (route.name === 'resume') return await onResume({ app, studio, req, res, json, readBody, id: route.id });
+    if (route.name === 'continue') return await onContinue({ app, studio, req, res, json, id: route.id });
     if (route.name === 'pending') { json(res, 200, { pending: brokenAgents() ? [] : (app.pendingApprovals || []) }); return true; }
     if (route.name === 'traces') { json(res, 200, { traces: brokenAgents() ? [] : loadTraces(app.agentTraceFile) }); return true; }
     if (route.name === 'schedules') { json(res, 200, { schedules: loadSchedules(app.agentScheduleFile).map(publicSchedule) }); return true; }
@@ -299,6 +304,8 @@ async function onRun({ app, studio, req, res, json, readBody }) {
   } else if (!(app.agentThreads || []).includes(threadId)) {
     app.agentThreads = [...(app.agentThreads || []), threadId];
   }
+  rec.events = await eventsFor(app, rec, flow, subject);
+  rec.events?.emit('run.started', { status: 'running' });
   try {
     if (rec.cancelRequested && guard) guard.stop('cancelled');
     const resolve = modelFor(app, flow, guard, subject);
@@ -310,6 +317,7 @@ async function onRun({ app, studio, req, res, json, readBody }) {
   } catch (e) {
     if (rec.status !== 'stopped:cancelled') rec.status = 'error';
     rec.endedAt = Date.now();
+    runEnded(rec, rec.status, guard?.stopped?.limit);
     await finishTrace(app, studio, rec, { status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt, durationMs: rec.endedAt - rec.startedAt });
     if (guard?.stopped && rec.status === 'stopped:cancelled') {
       json(res, 200, { status: 'stopped:cancelled', threadId, limit: guard.stopped.limit });
@@ -324,6 +332,7 @@ async function onRun({ app, studio, req, res, json, readBody }) {
 
 async function sendRun(app, studio, res, json, rec, r) {
   if (rec.cancelRequested || rec.guard?.stopped?.limit === 'cancelled' || rec.status === 'stopped:cancelled') {
+    runEnded(rec, 'stopped:cancelled', 'cancelled');
     rec.status = 'stopped:cancelled';
     rec.endedAt = Date.now();
     rec.pending = null;
@@ -334,6 +343,7 @@ async function sendRun(app, studio, res, json, rec, r) {
   }
   rec.status = r.status;
   rec.endedAt = r.endedAt;
+  if (r.status !== 'interrupted') runEnded(rec, r.status, r.limit);
   if (r.status === 'interrupted' && !brokenAgents()) {
     rec.pending = pendingFrom(rec, r.interrupts);
     syncPending(app);
@@ -362,6 +372,8 @@ async function onResume({ app, studio, req, res, json, readBody, id }) {
   const guard = brokenAgents() ? undefined : harness?.runGuard?.(flow.limits || {}, { isAdmin: subject?.role === 'admin' });
   rec.guard = guard;
   Object.assign(rec, traceBag(app, flow, subject, parsed.data.decision));
+  rec.events = await eventsFor(app, rec, flow, subject);
+  rec.events?.emit('interrupt.resolved', { status: parsed.data.decision === 'yes' ? 'approved' : 'denied' });
   try {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
@@ -372,6 +384,7 @@ async function onResume({ app, studio, req, res, json, readBody, id }) {
   } catch (e) {
     rec.status = rec.status === 'stopped:cancelled' ? rec.status : 'error';
     rec.endedAt = Date.now();
+    runEnded(rec, rec.status, guard?.stopped?.limit);
     await finishTrace(app, studio, rec, { status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt, durationMs: rec.endedAt - (rec.startedAt || rec.endedAt) });
     json(res, e.status || 400, { error: e.message });
     return true;
@@ -410,6 +423,62 @@ function onCancel(app, res, json, id) {
   return true;
 }
 
+/** agent.runs events for this run: SSE always, Kafka when agents.kafka is on (plan §12). Never fails the run. */
+async function eventsFor(app, rec, flow, subject) {
+  if (brokenAgents()) return null;
+  let sink = null;
+  try { sink = await agentKafkaSink(app, app.llmContext?.()?.harness?.models?.()); } catch { sink = null; }
+  const meta = modelMeta(app, flow);
+  return makeRunEvents({
+    broadcast: typeof app.broadcast === 'function' ? (name, data) => app.broadcast(name, data) : null,
+    sink, topics: sink?.topics || {}, threadId: rec.threadId, runId: rec.runId || null, flow: flow?.name || null,
+    model: meta.name, locality: meta.locality, actor: subject?.id || null,
+  });
+}
+
+function runEnded(rec, status, limit) {
+  const ev = rec.events;
+  if (!ev || rec.endedEvent) return;
+  rec.endedEvent = true;
+  const s = String(status || 'error');
+  if (s === 'stopped:cancelled') ev.emit('run.cancelled', { status: s, limit: 'cancelled' });
+  else if (s.startsWith('stopped:')) ev.emit('run.stopped', { status: s, ...(limit ? { limit: String(limit) } : { limit: s.slice(8) }) });
+  else ev.emit('run.finished', { status: s });
+}
+
+/** POST /api/agents/:id/continue — pick up a thread whose process died mid-run, from its last checkpoint (A3.2). */
+async function onContinue({ app, studio, req, res, json, id }) {
+  const rec = runsOf(app).get(id);
+  if (!rec) { json(res, 404, { error: 'unknown thread', threadId: id }); return true; }
+  if (rec.status !== 'stalled') { json(res, 409, { error: `thread is ${rec.status}, not stalled`, threadId: id, status: rec.status }); return true; }
+  const flow = rec.flow;
+  if (!flow) { json(res, 400, { error: 'the thread has no saved flow' }); return true; }
+  const subject = await subjectFor(app, studio, req);
+  const harness = app.llmContext?.()?.harness;
+  const guard = harness?.runGuard?.(flow.limits || {}, { isAdmin: subject?.role === 'admin' });
+  Object.assign(rec, { status: 'running', guard, endedEvent: false, ...traceBag(app, flow, subject, '') });
+  saveRuns(app);
+  rec.events = await eventsFor(app, rec, flow, subject);
+  rec.events?.emit('run.started', { status: 'continued' });
+  try {
+    const resolve = modelFor(app, flow, guard, subject);
+    const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
+    const model = await resolve(modelNode);
+    const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
+    const r = await continueAgentFlow({ flow, ctx, threadId: id });
+    return sendRun(app, studio, res, json, rec, r);
+  } catch (e) {
+    rec.status = 'error';
+    rec.endedAt = Date.now();
+    runEnded(rec, rec.status);
+    saveRuns(app);
+    json(res, e.status || 400, { error: e.message });
+    return true;
+  } finally {
+    guard?.dispose?.();
+  }
+}
+
 function traceBag(app, flow, subject, prompt) {
   const meta = modelMeta(app, flow);
   return { spans: [], traceTypes: new Set(), subject, prompt: typeof prompt === 'string' ? prompt : '', modelName: meta.name, locality: meta.locality, traced: false };
@@ -432,6 +501,7 @@ function runCtx(app, studio, flow, subject, guard, rec, model) {
     retrieve: retrieveFor(app, studio, flow, subject),
     graph: app.graph,
     tools: app.agentTools || [],
+    events: (type, fields) => rec.events?.emit(type, fields),
     trace: (span) => rec.spans?.push(span),
     traceTypes: rec.traceTypes,
   };
