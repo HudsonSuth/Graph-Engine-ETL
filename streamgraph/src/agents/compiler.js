@@ -177,7 +177,8 @@ function handlerFor(node, ctx) {
         const hits = docs.map(hitOf);
         const types = [...new Set(hits.map(h => h.entity).filter(Boolean))];
         for (const t of types) ctx.traceTypes?.add(t);
-        const body = hits.filter(h => h.text).map(h => `- ${h.text}`).join('\n');
+        // cite: each passage is prefixed with its source so the model can cite it (the Q&A demo, L4)
+        const body = hits.filter(h => h.text).map(h => (node.config?.cite && h.source ? `- [${h.source}] ${h.text}` : `- ${h.text}`)).join('\n');
         return { messages: [new SystemMessage({ content: UNTRUSTED(`Retrieved context:\n${body}`), additional_kwargs: { entityTypes: types } })] };
       };
     case 'approve':

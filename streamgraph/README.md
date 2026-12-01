@@ -19,7 +19,8 @@ Needs Node 22.5 or newer (the built-in `node:sqlite`). No Docker. CI uses Node 2
 ```
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
-npm test            # 276 tests: 262 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L4/L5 build and L6–L9 tracing/eval build fail
+npm run demo:qa -- --fake   # document Q&A over demo/wiki + maritime docs (local vector store, cited answers; drop --fake for Ollama)
+npm test            # 296 tests: 282 pass, 14 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L3 routers/state/fan-out, L4 vector-store and graph-RAG build, L4/L5 build and L6–L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
@@ -179,6 +180,8 @@ Agent flow tests (`test/agent-compiler.test.js`, `test/agent-validate.test.js`, 
 L6–L9 tests (`test/l69.test.js`, `test/agent-ui.test.js` when Chrome is installed): local traces omit the prompt, LangSmith stays off unless `agents.tracing.langsmith` is set and the caller has `export`, schedules run and pause, and the eval scorer fails a miss. `npm run test:eval` runs the committed fixtures on the fake model: tool choice, retrieve-before-model, approval, export denial and the step stop. Those passes are not a quality score for a live model. `test/wrong-l69.test.js` reruns `test/l69.test.js` with `STREAMGRAPH_L69=broken` and passes only if it fails. `test/wrong-agent-eval.test.js` does the same for the broken agent compiler.
 
 Plan-L3 tests (`test/l3.test.js`, `npm run test:l3`): JSONata `when` routers, edge and node `maxVisits` (`stopped:maxVisits`), a JSON Schema `state` that fails a bad update, `send_map` fan-out of 5 `Send` branches reduced into one list, `agent.runs` events that match `explore/kafka/schemas/agent-run-events.v1.json` with an invalid one sent to `graph.dlq`, SSE agent events with no prompt in them, a server killed mid-run that continues without running its tool again, and the keyless web-search demo (`npm run demo:websearch`) behind the export gate. `test/wrong-l3.test.js` proves a broken build fails them. See `docs/llm-agent.md`.
+
+Plan-L4 tests (`test/l4.test.js`, `npm run test:l4`): the local vector store, one embed model per index (`embed_model_mismatch` refuses a mixed query and a new model rebuilds the index), ACL on vector hits, a capped graph-RAG walk, document loaders, and the Q&A demo (`npm run demo:qa`). `test/wrong-l4.test.js` proves a broken build fails them. See `docs/llm-agent.md`.
 
 ## Known gaps
 - Kafka is tested against a fake consumer, not a live broker. The real path uses kafkajs and has not been run against Kafka or Confluent here.
