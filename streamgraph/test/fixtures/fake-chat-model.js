@@ -67,6 +67,10 @@ export class FakeChatModel extends BaseChatModel {
     if (messages.some(hasImage) && !this.vision) throw Object.assign(new Error('400 this model does not accept images'), { status: 400 });
     const tools = options.tools || [];
     const sys = messages.filter(m => m._getType() === 'system').map(textOf).join('\n');
+    // [call:name] in the newest message is a prompt-injection fixture cue (A5.4): the model "obeys" untrusted text and
+    // asks for that tool even when it was never offered. The agent runtime must refuse it.
+    const injected = /\[call:([\w.-]+)\]/.exec(lastText);
+    if (injected && last._getType() !== 'human') return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: injected[1], args: { id: '*' }, type: 'tool_call' }] });
     if (tools.length) {
       const forced = typeof options.tool_choice === 'string' ? options.tool_choice : options.tool_choice?.function?.name;
       const loop = all.includes('[loop]');
@@ -75,7 +79,11 @@ export class FakeChatModel extends BaseChatModel {
       const cue = /\[tool:([\w.-]+)\]/.exec(all);
       const named = cue && tools.find(x => x.function.name === cue[1]);
       const t = tools.find(x => x.function.name === forced) || named || tools[0];
-        return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: t.function.name, args: sample(t.function.parameters, lastText.slice(0, 40) || 'x'), type: 'tool_call' }] });
+        const args = sample(t.function.parameters, lastText.slice(0, 40) || 'x');
+        // [route:name conf:0.4] is a fixture cue for structured {route, confidence} answers (the triage demo)
+        const rc = /\[route:([\w-]+) conf:([\d.]+)\]/.exec(all);
+        if (rc && args && typeof args === 'object') { if ('route' in args) args.route = rc[1]; if ('confidence' in args) args.confidence = Number(rc[2]); }
+        return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: t.function.name, args, type: 'tool_call' }] });
       }
       return new AIMessage(`done: ${lastText}`);
     }
@@ -86,7 +94,9 @@ export class FakeChatModel extends BaseChatModel {
     }
     if (sys.includes('Reply only with JSON that matches this JSON Schema')) {
       const schema = JSON.parse(sys.split('\n')[1]);
-      return new AIMessage(JSON.stringify(sample(schema)));
+      const out = sample(schema), rc = /\[route:([\w-]+) conf:([\d.]+)\]/.exec(all);
+      if (rc && out && typeof out === 'object') { if ('route' in out) out.route = rc[1]; if ('confidence' in out) out.confidence = Number(rc[2]); }
+      return new AIMessage(JSON.stringify(out));
     }
     if (messages.some(hasImage)) return new AIMessage('I see 1 image.');
     return new AIMessage(`echo: ${lastText}`);

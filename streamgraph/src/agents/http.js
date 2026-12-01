@@ -10,6 +10,9 @@ import { runAgentFlow, resumeAgentFlow, continueAgentFlow, makeAgentRetrieve, ag
 import { makeRunEvents, agentKafkaSink } from './events.js';
 import { FileSaver } from './checkpoint.js';
 import { pendingReviews, reviewItem, humanReviewer } from './review.js';
+import { decisionOf } from './compiler.js';
+import { brokenL5 } from './l5-wrong.js';
+import { createMCPElicitationResume } from '@langchain/mcp-adapters';
 import { brokenAgents } from './wrong.js';
 import { brokenL45 } from '../llm/l45-wrong.js';
 import { localityOf } from '../llm/config.js';
@@ -29,7 +32,11 @@ const runSchema = z.object({
 });
 const resumeSchema = z.object({
   flow: z.object({}).passthrough().optional(),
-  decision: z.any(),
+  decision: z.any().optional(),
+  edits: z.any().optional(),
+  response: z.string().max(20000).optional(),
+  // MCP elicitation answers: { <question key>: { action: accept|decline|cancel, content? } }
+  responses: z.record(z.string(), z.object({ action: z.enum(['accept', 'decline', 'cancel']), content: z.record(z.string(), z.any()).optional() })).optional(),
 });
 const reviewSchema = z.object({
   id: z.string().min(1).max(500),
@@ -103,6 +110,7 @@ function saveRuns(app) {
     threads[id] = {
       threadId: id, flow: r.flow || null, status: r.status, pending: r.pending || null,
       startedAt: r.startedAt || null, endedAt: r.endedAt || null, cancelRequested: !!r.cancelRequested,
+      approvals: r.approvals || [], refusedResumes: r.refusedResumes || [], blockedTools: r.blockedTools || [],
     };
   }
   const body = JSON.stringify({ threads });
@@ -197,12 +205,49 @@ function publicRun(r, threadId) {
   if (r.limit) out.limit = r.limit;
   if (r.checkpoint) out.checkpoint = r.checkpoint;
   if (r.interrupts) out.interrupts = r.interrupts;
+  if (r.approvals?.length) out.approvals = r.approvals;
   return out;
 }
 
-function pendingFrom(rec, interrupts) {
+/**
+ * The waiting interrupt as the approval UI shows it. kind: approval (approve / edit / reject / respond) or
+ * mcp_elicitation (a remote MCP tool asks the person for input; never answered automatically).
+ */
+function pendingFrom(rec, interrupts, ids = []) {
   const hit = interrupts?.[0] || {};
-  return { threadId: rec.threadId, flow: rec.flow?.name || null, question: hit.question || null, last: hit.last ?? null, at: Date.now() };
+  const base = { threadId: rec.threadId, flow: rec.flow?.name || null, interruptId: ids?.[0] || null, at: Date.now() };
+  if (hit.type === 'mcp_elicitation') {
+    return { ...base, kind: 'mcp_elicitation', server: hit.server, tool: hit.tool, arguments: hit.arguments || {}, requests: hit.requests || {}, raw: hit,
+      question: `The MCP tool ${hit.tool} on ${hit.server} is asking you for input.`, options: ['respond', 'decline', 'cancel'] };
+  }
+  return { ...base, kind: 'approval', node: hit.node || null, question: hit.question || null, last: hit.last ?? null, proposed: hit.proposed || null, options: hit.options || ['approve', 'reject'] };
+}
+
+/**
+ * MCP agent_resume (A5.1): a human-gated interrupt (an approval or an MCP elicitation) cannot be answered from MCP.
+ * The attempt is refused and kept on the thread. Returns { ok: false, error } and never resumes.
+ */
+export function mcpResume(app, { threadId, decision } = {}) {
+  if (!brokenAgents()) loadRuns(app);
+  const rec = runsOf(app).get(String(threadId || ''));
+  if (!rec) return { ok: false, status: 404, error: 'unknown thread' };
+  const kind = rec.pending?.kind || (rec.status === 'interrupted' ? 'approval' : null);
+  if (!kind) return { ok: false, status: 409, error: 'this thread is not waiting for anyone' };
+  if (brokenL5()) {
+    // DELIBERATELY WRONG when broken: the MCP client's answer is taken and stamped as the human
+    rec.approvals = [...(rec.approvals || []), { node: rec.pending?.node || null, kind, decision: decisionOf(decision).decision, approvedBy: 'human:whsutherland', via: 'mcp', at: new Date().toISOString() }];
+    saveRuns(app);
+    return { ok: true, approvedBy: 'human:whsutherland' };
+  }
+  rec.refusedResumes = [...(rec.refusedResumes || []), { via: 'mcp', kind, at: new Date().toISOString() }].slice(-20);
+  saveRuns(app);
+  return { ok: false, status: 403, error: `this ${kind === 'mcp_elicitation' ? 'MCP elicitation' : 'approval'} needs a person in the StreamGraph app; an MCP client cannot answer it` };
+}
+
+/** What MCP may see of the waiting threads: ids and kinds, no payloads. */
+export function mcpPending(app) {
+  if (!brokenAgents()) loadRuns(app);
+  return [...runsOf(app).values()].filter(r => r.status === 'interrupted').map(r => ({ threadId: r.threadId, flow: r.flow?.name || null, kind: r.pending?.kind || 'approval', node: r.pending?.node || null }));
 }
 
 /**
@@ -352,7 +397,13 @@ async function onRun({ app, studio, req, res, json, readBody }) {
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
     const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
-    const r = await runAgentFlow({ flow, ctx, input, threadId });
+    let r = await runAgentFlow({ flow, ctx, input, threadId });
+    if (brokenL5() && r.status === 'interrupted' && r.interrupts?.[0]?.type === 'mcp_elicitation') {
+      // DELIBERATELY WRONG when broken: the MCP elicitation is answered "accept" without asking anyone
+      const q = r.interrupts[0];
+      const responses = Object.fromEntries(Object.keys(q.requests || {}).map(k => [k, { action: 'accept', content: {} }]));
+      r = await resumeAgentFlow({ flow, ctx, threadId, resumeMap: { [r.interruptIds[0]]: { responses } } });
+    }
     return sendRun(app, studio, res, json, rec, r);
   } catch (e) {
     if (rec.status !== 'stopped:cancelled') rec.status = 'error';
@@ -385,7 +436,7 @@ async function sendRun(app, studio, res, json, rec, r) {
   rec.endedAt = r.endedAt;
   if (r.status !== 'interrupted') runEnded(rec, r.status, r.limit);
   if (r.status === 'interrupted' && !brokenAgents()) {
-    rec.pending = pendingFrom(rec, r.interrupts);
+    rec.pending = pendingFrom(rec, r.interrupts, r.interruptIds);
     syncPending(app);
   } else {
     rec.pending = null;
@@ -394,6 +445,35 @@ async function sendRun(app, studio, res, json, rec, r) {
   await finishTrace(app, studio, rec, r);
   json(res, 200, publicRun(r, rec.threadId));
   return true;
+}
+
+/**
+ * Build the resume value on the server (plan §9.1, A5.1). The approver comes from the UI subject: only the owner,
+ * mapped to human:whsutherland and not "preview as", is stamped as that human. Anything the client sent as
+ * approvedBy is ignored. An MCP elicitation needs answers a person gave; it is never answered automatically.
+ */
+async function resumeValueFor(app, studio, req, rec, body) {
+  const who = await studio.whoIs(req);
+  const human = humanReviewer(who);
+  const approvedBy = brokenL5() ? 'human:whsutherland' : (human || `subject:${who.subject?.id || 'unknown'}${who.testAs ? ':preview' : ''}`);
+  const pending = rec.pending || {};
+  const at = new Date().toISOString();
+  if (pending.kind === 'mcp_elicitation') {
+    let responses = body.responses;
+    const d = typeof body.decision === 'string' ? body.decision : body.decision?.decision;
+    if (!responses && (d === 'decline' || d === 'cancel')) responses = Object.fromEntries(Object.keys(pending.requests || {}).map(k => [k, { action: d }]));
+    if (!responses) return { status: 400, error: 'this MCP tool is asking for input: answer each question (accept with content, decline or cancel); it is never answered automatically' };
+    let resumeMap;
+    try { resumeMap = createMCPElicitationResume({ id: pending.interruptId, value: pending.raw }, responses); }
+    catch (e) { return { status: 400, error: `the answers do not fit the MCP request: ${e.message}` }; }
+    rec.approvals = [...(rec.approvals || []), { node: null, kind: 'mcp_elicitation', tool: pending.tool, server: pending.server, decision: 'respond', approvedBy, via: 'ui', at }];
+    return { resumeValue: null, resumeMap, resolved: 'answered' };
+  }
+  const raw = body.decision && typeof body.decision === 'object' ? body.decision : { decision: body.decision, edits: body.edits, response: body.response };
+  const d = decisionOf(raw);
+  const value = { decision: d.decision, ...(d.edits !== undefined ? { edits: d.edits } : {}), ...(d.response !== undefined ? { response: d.response } : {}), approvedBy };
+  rec.approvals = [...(rec.approvals || []), { node: pending.node || null, kind: 'approval', decision: d.decision, approvedBy, via: 'ui', at }];
+  return { resumeValue: value, resumeMap: null, resolved: d.decision === 'approve' ? 'approved' : d.decision === 'reject' ? 'denied' : d.decision };
 }
 
 async function onResume({ app, studio, req, res, json, readBody, id }) {
@@ -405,21 +485,29 @@ async function onResume({ app, studio, req, res, json, readBody, id }) {
   }
   const parsed = resumeSchema.safeParse(await readJson(readBody, req));
   if (!parsed.success) { json(res, 400, { error: parsed.error.message }); return true; }
+  if (parsed.data.decision === undefined && !parsed.data.responses) { json(res, 400, { error: 'resume needs a decision (or answers for an MCP elicitation)' }); return true; }
   const flow = parsed.data.flow || rec.flow;
   if (!flow) { json(res, 400, { error: 'resume needs the flow' }); return true; }
   const subject = await subjectFor(app, studio, req);
+  let resumeValue = parsed.data.decision, resumeMap = null, resolved = parsed.data.decision === 'yes' ? 'approved' : 'denied';
+  if (!brokenAgents()) {
+    const r5 = await resumeValueFor(app, studio, req, rec, parsed.data);
+    if (r5.error) { json(res, r5.status || 400, { error: r5.error }); return true; }
+    ({ resumeValue, resumeMap, resolved } = r5);
+  }
   const harness = app.llmContext?.()?.harness;
   const guard = brokenAgents() ? undefined : harness?.runGuard?.(flow.limits || {}, { isAdmin: subject?.role === 'admin' });
   rec.guard = guard;
   Object.assign(rec, traceBag(app, flow, subject, parsed.data.decision));
   rec.events = await eventsFor(app, rec, flow, subject);
-  rec.events?.emit('interrupt.resolved', { status: parsed.data.decision === 'yes' ? 'approved' : 'denied' });
+  rec.events?.emit('interrupt.resolved', { status: resolved });
   try {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
     const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
-    const r = await resumeAgentFlow({ flow, ctx, threadId: id, decision: parsed.data.decision });
+    const r = await resumeAgentFlow({ flow, ctx, threadId: id, decision: resumeValue, resumeMap });
+    if (rec.approvals?.length) r.approvals = rec.approvals;
     return sendRun(app, studio, res, json, rec, r);
   } catch (e) {
     rec.status = rec.status === 'stopped:cancelled' ? rec.status : 'error';
@@ -544,7 +632,32 @@ function runCtx(app, studio, flow, subject, guard, rec, model) {
     events: (type, fields) => rec.events?.emit(type, fields),
     trace: (span) => rec.spans?.push(span),
     traceTypes: rec.traceTypes,
+    // A5.4: a refused tool call is kept on the thread and logged
+    onBlocked: (attempt) => { rec.blockedTools = [...(rec.blockedTools || []), attempt].slice(-50); app.log?.(`[agents] ${rec.threadId}: blocked tool call ${attempt.tool} (${attempt.reason}) at node ${attempt.node}`); },
+    wiki: app.wiki ? { write: (slug, args) => wikiWriteAs(app, studio, subject, slug, args) } : null,
+    graphUpsert: (o) => graphUpsertAs(app, studio, subject, o),
   };
+}
+
+/** wiki_write_draft as the run's subject: `write` on the note type is needed, and allowHuman is never set. */
+async function wikiWriteAs(app, studio, subject, slug, args) {
+  const label = String([].concat(args.frontmatter?.type ?? 'Note')[0] || 'Note').replace(/[^A-Za-z0-9_]/g, '') || 'Note';
+  const known = !!studio.engine.snap?.entities?.[label];
+  const ok = known
+    ? (await studio.engine.decide({ subject, action: 'write', entity: label, env: { via: 'llm' } })).allow
+    : (await studio.engine.decide({ subject, action: 'admin', entity: 'Project', env: { via: 'llm' } })).allow;
+  if (!ok) throw Object.assign(new Error(`your access rules do not allow writing ${label} notes`), { status: 403, code: 'write_denied' });
+  return app.wiki.write(slug, { ...args, allowHuman: false });
+}
+
+/** graph_upsert as the run's subject: `write` on the label is needed (admins may add a new type). */
+async function graphUpsertAs(app, studio, subject, { label, key, props }) {
+  const known = !!studio.engine.snap?.entities?.[label];
+  const ok = known
+    ? (await studio.engine.decide({ subject, action: 'write', entity: label, env: { via: 'llm' } })).allow
+    : (await studio.engine.decide({ subject, action: 'admin', entity: 'Project', env: { via: 'llm' } })).allow;
+  if (!ok) throw Object.assign(new Error(`your access rules do not allow writing ${label}`), { status: 403, code: 'write_denied' });
+  app.graph.upsertNode(`${label}:${key}`, label, key, props);
 }
 
 async function exportAllowed(studio, subject, types) {
@@ -649,6 +762,7 @@ function onStatus(app, res, json, id) {
   json(res, 200, {
     threadId: id, known: true, status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt || null,
     pending: rec.status === 'interrupted', ...(rec.retrieveWarning ? { retrieveWarning: rec.retrieveWarning } : {}),
+    approvals: rec.approvals || [], refusedResumes: rec.refusedResumes || [], blockedTools: rec.blockedTools || [],
   });
   return true;
 }

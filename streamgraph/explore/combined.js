@@ -22,6 +22,7 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
   // Sources: config.wiki.vaults, STREAMGRAPH_WIKI=dir[,slug=dir], --wiki <dir> (repeatable), and vaults added in the app.
   const { wikiFromConfig } = await import('../src/wiki/service.js');
   const wiki = wikiFromConfig({ graph: sg.app.graph, dataDir: dir, config, extraDirs: wikiDirs, log });
+  sg.app.wiki = wiki; // agent wiki_write_draft steps write through this service (src/agents/http.js)
   const neoCfg = readNeo4jConfig(config);
   if (neoCfg.enabled) {
     wiki.neo4j = new WikiNeo4jSync(neoCfg);

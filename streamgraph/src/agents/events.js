@@ -19,9 +19,9 @@ export const SSE_NAMES = {
   'node.started': 'agent.node.start', 'node.finished': 'agent.node.end', 'node.failed': 'agent.node.error',
   'interrupt.raised': 'agent.interrupt', 'interrupt.resolved': 'agent.interrupt.resolved',
   'run.started': 'agent.run.start', 'run.finished': 'agent.run.end', 'run.stopped': 'agent.run.stopped',
-  'run.cancelled': 'agent.run.cancelled', 'budget.exceeded': 'agent.cost',
+  'run.cancelled': 'agent.run.cancelled', 'budget.exceeded': 'agent.cost', 'tool.blocked': 'agent.tool.blocked',
 };
-const FIELDS = ['node', 'nodeType', 'status', 'limit', 'code', 'ms'];
+const FIELDS = ['node', 'nodeType', 'status', 'limit', 'code', 'ms', 'tool'];
 
 /** -> { ok: true } | { ok: false, reason } */
 export function validateAgentRunEvent(e) {

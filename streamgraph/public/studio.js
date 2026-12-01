@@ -636,17 +636,45 @@ async function agents() {
     finally { $('#m-probe').disabled = false; }
   };
   const loadPending = async () => {
+    // Approval UI (plan §9.1, L5): Approve / Edit / Reject / Respond, and MCP elicitation forms. Nothing here is
+    // answered automatically; the server stamps the approver from who is signed in (only the owner is human:).
+    const fieldOf = (key, q) => Object.entries(q.requestedSchema?.properties || {}).map(([f, sc]) => {
+      const name = `el-${esc(key)}-${esc(f)}`, label = esc(sc.title || f);
+      if (Array.isArray(sc.enum)) return `<label>${label}</label><select data-el="${esc(key)}" data-f="${esc(f)}" id="${name}">${sc.enum.map(v => `<option>${esc(v)}</option>`).join('')}</select>`;
+      if (sc.type === 'boolean') return `<label><input type="checkbox" data-el="${esc(key)}" data-f="${esc(f)}" data-t="boolean"> ${label}</label>`;
+      return `<label>${label}</label><input data-el="${esc(key)}" data-f="${esc(f)}" data-t="${esc(sc.type || 'string')}" size="40">`;
+    }).join('');
     try {
       const r = await api('/api/agents/pending');
       const rows = r.pending || [];
-      $('#pending').innerHTML = rows.length ? rows.map(p => `<div class="card" style="margin:8px 0"><b>${esc(p.threadId)}</b> <span class="fchip">${esc(p.flow || 'agent')}</span><p>${esc(p.question || 'Approve the proposed action?')}</p><pre class="small">${esc(typeof p.last === 'string' ? p.last : JSON.stringify(p.last || ''))}</pre>
-        <button class="good" data-yes="${esc(p.threadId)}">Yes</button> <button class="danger" data-no="${esc(p.threadId)}">No</button></div>`).join('') : '<p class="muted">Nothing waiting.</p>';
-      document.querySelectorAll('[data-yes],[data-no]').forEach(b => b.onclick = async () => {
-        const id = b.dataset.yes || b.dataset.no;
-        const decision = b.dataset.yes ? 'yes' : 'no';
-        b.disabled = true;
-        try { await api(`/api/agents/${encodeURIComponent(id)}/resume`, { decision }); } catch (e) { alert(e.message); }
-        loadPending(); loadThreads();
+      $('#pending').innerHTML = rows.length ? rows.map(p => p.kind === 'mcp_elicitation'
+        ? `<div class="card" style="margin:8px 0" data-th="${esc(p.threadId)}"><b>${esc(p.threadId)}</b> <span class="fchip">MCP input</span><p>${esc(p.question)}</p>
+          <pre class="small">${esc(JSON.stringify(p.arguments || {}))}</pre>
+          ${Object.entries(p.requests || {}).map(([k, q]) => `<div data-q="${esc(k)}" data-mode="${esc(q.mode || 'form')}"><p>${esc(q.message || k)}</p>${q.mode === 'url' ? `<p class="small">${esc(q.url || '')}</p>` : fieldOf(k, q)}</div>`).join('')}
+          <button class="good" data-elok="${esc(p.threadId)}">Send answers</button> <button data-eldec="${esc(p.threadId)}">Decline</button> <button class="danger" data-elcan="${esc(p.threadId)}">Cancel</button></div>`
+        : `<div class="card" style="margin:8px 0" data-th="${esc(p.threadId)}"><b>${esc(p.threadId)}</b> <span class="fchip">${esc(p.flow || 'agent')}</span><p>${esc(p.question || 'Approve the proposed action?')}</p>
+          <pre class="small">${esc(p.proposed ? JSON.stringify(p.proposed, null, 2) : (typeof p.last === 'string' ? p.last : JSON.stringify(p.last || '')))}</pre>
+          <textarea data-edit="${esc(p.threadId)}" placeholder="Edit the proposal (text, or JSON {&quot;args&quot;: {...}} for a tool call) or write a response" style="width:100%;height:60px"></textarea>
+          <button class="good" data-act="approve" data-id="${esc(p.threadId)}">Approve</button> <button data-act="edit" data-id="${esc(p.threadId)}">Edit and approve</button> <button data-act="respond" data-id="${esc(p.threadId)}">Respond</button> <button class="danger" data-act="reject" data-id="${esc(p.threadId)}">Reject</button></div>`).join('') : '<p class="muted">Nothing waiting.</p>';
+      const send = async (b, id, body) => { b.disabled = true; try { await api(`/api/agents/${encodeURIComponent(id)}/resume`, body); } catch (e) { alert(e.message); } loadPending(); loadThreads(); };
+      document.querySelectorAll('[data-act]').forEach(b => b.onclick = () => {
+        const id = b.dataset.id, act = b.dataset.act, text = document.querySelector(`[data-edit="${CSS.escape(id)}"]`)?.value || '';
+        let edits = text; try { const j = JSON.parse(text); if (j && typeof j === 'object') edits = j; } catch { /* plain text */ }
+        if (act === 'edit' && !text.trim()) return alert('Write the edited proposal first.');
+        if (act === 'respond' && !text.trim()) return alert('Write your response first.');
+        send(b, id, act === 'edit' ? { decision: 'edit', edits } : act === 'respond' ? { decision: 'respond', response: text } : { decision: act });
+      });
+      document.querySelectorAll('[data-elok],[data-eldec],[data-elcan]').forEach(b => b.onclick = () => {
+        const id = b.dataset.elok || b.dataset.eldec || b.dataset.elcan;
+        if (!b.dataset.elok) return send(b, id, { decision: b.dataset.eldec ? 'decline' : 'cancel' });
+        const card = document.querySelector(`[data-th="${CSS.escape(id)}"]`), responses = {};
+        card.querySelectorAll('[data-q]').forEach(q => { responses[q.dataset.q] = q.dataset.mode === 'url' ? { action: 'accept' } : { action: 'accept', content: {} }; });
+        card.querySelectorAll('[data-el]').forEach(i => {
+          const k = i.dataset.el, f = i.dataset.f, t = i.dataset.t;
+          const v = t === 'boolean' ? i.checked : (t === 'number' || t === 'integer') ? Number(i.value) : i.value;
+          (responses[k] ||= { action: 'accept', content: {} }).content[f] = v;
+        });
+        send(b, id, { decision: 'respond', responses });
       });
     } catch (e) { $('#pending').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
   };

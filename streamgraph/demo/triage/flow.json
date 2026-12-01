@@ -1,0 +1,15 @@
+{
+  "name": "support-triage",
+  "kind": "agent",
+  "nodes": [
+    { "id": "classify", "type": "llm_router", "config": { "routes": ["billing", "technical", "account", "other"], "output": "triage", "instructions": "billing: invoices, charges, refunds. technical: bugs and errors. account: access, ownership, permissions. other: anything else." } },
+    { "id": "draft_reply", "type": "model", "config": { "output": "reply" } },
+    { "id": "escalate", "type": "approve", "config": { "question": "Low confidence: check the route, then approve, edit, respond with guidance, or reject." } }
+  ],
+  "edges": [
+    { "from": "classify", "to": "draft_reply", "when": "triage.confidence >= 0.8" },
+    { "from": "classify", "to": "escalate" },
+    { "from": "escalate", "to": "draft_reply" }
+  ],
+  "limits": { "maxSteps": 8, "maxToolCalls": 0, "maxWallSeconds": 300 }
+}
