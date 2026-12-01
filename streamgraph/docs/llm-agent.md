@@ -37,6 +37,37 @@ Retrieved text is the graph's own text search plus, when an OpenSearch sink is c
 
 The vectors themselves come from the ETL `embed` step. The graph mapper copies a numeric array listed in `_llm.fields` onto the node even when the mapping does not name that field, and it stamps edges from that record with the same unverified provenance as the nodes. The OpenSearch sync-out sink writes each vector to a sibling index, `<text-index>-knn`. When the cluster accepts a `knn_vector` field (Lucene HNSW), queries use the k-NN API. The Linux min distribution of OpenSearch does not include that plugin, so the same vectors are stored as floats and ranked in this process. Either way a query returns the nearest nodes. A hidden embedding is not indexed: the sink user is the sync-out "send as" user, and masked values never leave as vectors.
 
+### Vector stores and graph-RAG (L4)
+
+A `retrieve` node takes `config.mode`: `auto` (the default: vectors plus graph text), `vector`, `hybrid`, `text` or `graph`. `config.cite: true` puts each passage's source in front of it so the model can cite it. `validateFlow` rejects any other mode, and any `maxNodes` over 200, `hops` over 3, `seeds` over 20 or `maxEstMs` over 60000.
+
+- **Where vectors come from.** OpenSearch k-NN is tried first. When no OpenSearch sink is configured, or OpenSearch does not answer, the local store answers instead (`SgLocalVectorStore` in `src/search/vector-store.js`). The local store is `data/agent-vectors.db` and uses `node:sqlite`, which is built into Node, so there is no new dependency. It is filled from the embed-step vectors on graph nodes and re-synced when the graph changes. The text it stores is what the sync-out user may see. `knnPluginAvailable(client)` reads `GET _cat/plugins` to see whether the k-NN plugin is installed. Without it, the same vectors are ranked exactly in this process. Both stores are LangChain `VectorStore`s, and the local one also has `textSearch` (minisearch) and `hybridSearch` (reciprocal-rank fusion).
+- **Access control.** Access is checked twice. First, the types the caller may `read` go into the query: a `terms acl.label` filter in OpenSearch, and `label IN (...)` locally. Second, every hit is checked again and re-read from the graph as the caller sees it. A hit with no type is dropped.
+- **One embedding model per index (A4.3).** The OpenSearch index records `{embedModel, dims}` in `mappings._meta`, and the local store records them in its `meta` table.
+  - A query from another model is refused with `embed_model_mismatch`. Retrieval then falls back to graph text, and the run record gets `retrieveWarning`. The two vector spaces are never mixed.
+  - When the embed step re-runs with a new model, the newest vector sets the model. The index is rebuilt for that model (the OpenSearch index is dropped and created again). Vectors from the old model are refused until they are re-embedded.
+  - `SgLocalVectorStore.reindex(embeddings)` re-embeds every stored text with a new model.
+- **Graph mode (A4.4).** A text search finds up to 3 seeds, and the walk visits the neighbourhood around them. Each node and edge type is checked for `read`. A node the caller can't read is neither returned nor walked through. Each hit carries its links as text, for example `HAS -> Leaf 3`.
+  - The walk stops at `maxNodes` nodes (default 25, hard cap 200) and `hops` hops (default 1, max 3).
+  - While `estimateNeighborhood` (`explore/shared/cost.js`) puts the cost over `maxEstMs` (default 2000), the number of hops is reduced.
+- **Loaders.** `loadFolder(folder, { label, prefix, include, chunkSize, chunkOverlap })` in `src/agents/loaders.js` reads files through `src/documents`: types are checked, sizes are limited, and nothing inside a file runs. It splits the text with `RecursiveCharacterTextSplitter` (`@langchain/textsplitters`, MIT). Each chunk has a label, a source path and a `#n` key. Files that can't be read are listed in `failed`.
+
+`npm run demo:qa` is the document Q&A demo (`demo/qa/run.mjs`).
+- **Sources:** `demo/wiki`, the maritime pack README, and one restricted incident report, which is typed `IncidentReport` (PII, classification 2).
+- **Pipeline:** the documents are split into chunks and stored in `<data>/qa-vectors.db`. An agent flow then runs `retrieve` (`hybrid`, `cite`) followed by `model`.
+- **Models:** local Ollama by default (a chat model plus an embedding model such as `nomic-embed-text`), or `--fake` for deterministic offline models.
+- **Access:** `--as analyst` can't retrieve the incident report.
+- **Changing the embedding model:** the stored chunks are re-embedded before the first question.
+- **Answers:** each answer lists its sources and is marked as generated and unverified.
+
+`npm run test:l4` runs `test/l4.test.js` and `test/wrong-l4.test.js`. The second reruns the first with `STREAMGRAPH_L4=broken`, a build with these faults:
+- no ACL filter and no re-check;
+- models mixed instead of refused and re-indexed;
+- an uncapped graph walk that ignores ABAC;
+- no local store.
+
+It passes only if that build fails.
+
 Tool results and retrieved text are wrapped as `<untrusted-data>`.
 
 `approve` calls LangGraph `interrupt()`. `invoke` does not throw. The run returns `status: "interrupted"` and `interrupts` (the question and the last message). Resume posts `decision: "yes"` to continue, or anything else to stop with `stopped:approval_denied`.
