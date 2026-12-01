@@ -3,6 +3,9 @@ import { brokenL45 } from '../llm/l45-wrong.js';
 
 const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink', 'branch']);
 
+/** Retrieval modes (plan §10): auto = OpenSearch k-NN, then the local store, plus graph text; graph = neighbourhood (A4.4). */
+export const RETRIEVE_MODES = ['auto', 'text', 'vector', 'hybrid', 'graph'];
+
 const typeOf = s => s?.type || s?.kind || (s?.id === 'model' ? 'model' : '');
 
 /** An agent flow is `kind: "agent"`, or a node list of agent types with no ETL steps. ETL flows stay on validateFlow's step checks. */
@@ -50,6 +53,15 @@ export function validateAgentFlow(flow) {
     if (typeOf(s) !== 'model') continue;
     try { checkNodeModelConfig(s.config); checkNodeModelConfig(s.config?.model); }
     catch (e) { errs.push(`Step ${s.id || '?'}: ${e.message}`); }
+  }
+  for (const s of steps) {
+    if (typeOf(s) !== 'retrieve' || !s.config) continue;
+    const c = s.config;
+    if (c.mode != null && !RETRIEVE_MODES.includes(c.mode)) errs.push(`Step ${s.id}: retrieve mode must be one of ${RETRIEVE_MODES.join(', ')}`);
+    for (const [k, max] of [['maxNodes', 200], ['hops', 3], ['seeds', 20], ['maxEstMs', 60000]]) {
+      if (c[k] != null && !(Number.isInteger(c[k]) && c[k] >= 1 && c[k] <= max)) errs.push(`Step ${s.id}: retrieve ${k} must be a whole number from 1 to ${max}`);
+    }
+    if (c.cite != null && typeof c.cite !== 'boolean') errs.push(`Step ${s.id}: retrieve cite must be true or false`);
   }
   for (const flag of ['retrieve', 'approve', 'sink', 'branch']) {
     if (flow[flag] != null && typeof flow[flag] !== 'boolean') errs.push(`Agent flow ${flag} must be true or false`);

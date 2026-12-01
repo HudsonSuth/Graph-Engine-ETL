@@ -14,7 +14,9 @@ import { brokenL45 } from '../llm/l45-wrong.js';
 import { localityOf } from '../llm/config.js';
 import { validateFlow } from '../flow.js';
 import { OpenSearchClient, indexName } from '../search/opensearch.js';
-import { knnQuery } from '../search/knn.js';
+import { VectorIndex } from '../search/knn.js';
+import { SgLocalVectorStore } from '../search/vector-store.js';
+import { dirname, join } from 'node:path';
 import { createSchedule, deleteSchedule, loadSchedules, publicSchedule, updateSchedule } from './schedule.js';
 import { appendTrace, loadTraces, maybeSendLangSmith, silenceLangChainTracing, tracingPrefs } from './trace.js';
 
@@ -127,7 +129,38 @@ function vectorSearchOf(app, studio) {
   const password = studio.secrets?.()?.[`sink_${s.id}`] || undefined;
   const client = new OpenSearchClient({ ...(s.settings || {}), password }, { fetchImpl: app.searchFetch, timeoutMs: 3000 });
   const index = `${indexName(s.settings || {})}-knn`;
-  return (vector, k) => knnQuery(client, index, vector, k);
+  const key = `${s.id}|${index}`;
+  if (app.agentVectorIndex?.key !== key) app.agentVectorIndex = { key, vi: new VectorIndex(client, index) };
+  const vi = app.agentVectorIndex.vi;
+  return (vector, k, opts) => vi.search(vector, k, opts); // ACL label filter + embed-model check (plan §10, A4.2, A4.3)
+}
+
+/**
+ * The local vector store (plan §10 fallback, A4.1): data/agent-vectors.db, filled from the embed-step vectors on graph
+ * nodes. Used when no OpenSearch sink is configured or OpenSearch does not answer. Re-synced when the graph changed.
+ */
+function localStoreOf(app, studio) {
+  if (!app.graph) return null;
+  if (!app.agentLocalVectors) {
+    const file = app.agentCheckpointFile ? join(dirname(app.agentCheckpointFile), 'agent-vectors.db') : ':memory:';
+    app.agentLocalVectors = { store: new SgLocalVectorStore(null, { file }), version: -1 };
+  }
+  return app.agentLocalVectors;
+}
+async function syncLocal(app, studio) {
+  const L = localStoreOf(app, studio);
+  if (!L) return null;
+  const v = `${app.graph.version}|${app.graph.counts?.().nodes}`;
+  if (L.version !== v) {
+    const engine = studio.engine;
+    await L.store.syncFromGraph(app.graph, { engine, viewAs: engine?.subject?.('sync-service') || null });
+    L.version = v;
+  }
+  return L.store;
+}
+function embedModelOf(app, flow) {
+  const cfg = app.llmContext?.()?.harness?.models?.() || {};
+  return flow?.models?.embed || cfg.defaults?.embed || null;
 }
 async function embedFor(app, flow, subject, text) {
   if (typeof app.embedQuery === 'function') return app.embedQuery(text, { flow, subject });
@@ -138,11 +171,18 @@ async function embedFor(app, flow, subject, text) {
   });
   return emb.embedQuery(String(text || ''));
 }
-function retrieveFor(app, studio, flow, subject) {
+function retrieveFor(app, studio, flow, subject, rec) {
   if (brokenAgents()) return makeAgentRetrieve({ graph: app.graph });
   const search = vectorSearchOf(app, studio);
-  const embed = (search || typeof app.embedQuery === 'function') ? (text => embedFor(app, flow, subject, text)) : null;
-  return makeAgentRetrieve({ graph: app.graph, engine: studio.engine, subject, search, embed, k: 8 });
+  const hasVectors = () => { try { return !!app.graph?.db?.prepare("SELECT 1 FROM nodes WHERE props LIKE '%llm_fields%' LIMIT 1").get(); } catch { return false; } };
+  const useLocal = typeof app.embedQuery === 'function' || !!embedModelOf(app, flow) && hasVectors();
+  const embed = (search || typeof app.embedQuery === 'function' || useLocal) ? (text => embedFor(app, flow, subject, text)) : null;
+  const inner = makeAgentRetrieve({
+    graph: app.graph, engine: studio.engine, subject, search, embed, k: 8, embedModel: embedModelOf(app, flow),
+    local: useLocal ? { similaritySearchVectorWithScore: async (...a) => (await syncLocal(app, studio))?.similaritySearchVectorWithScore(...a) || [] } : null,
+    onMismatch: e => { if (rec) rec.retrieveWarning = e.message; },
+  });
+  return inner;
 }
 
 function publicRun(r, threadId) {
@@ -429,7 +469,7 @@ function runCtx(app, studio, flow, subject, guard, rec, model) {
     model, modelFor: modelFor(app, flow, guard, subject), guard,
     checkpointer: brokenAgents() ? undefined : checkpointOf(app),
     compiledCache: graphsOf(app),
-    retrieve: retrieveFor(app, studio, flow, subject),
+    retrieve: retrieveFor(app, studio, flow, subject, rec),
     graph: app.graph,
     tools: app.agentTools || [],
     trace: (span) => rec.spans?.push(span),
@@ -538,7 +578,7 @@ function onStatus(app, res, json, id) {
   if (!rec) { json(res, 404, { error: 'unknown thread', threadId: id, known: false }); return true; }
   json(res, 200, {
     threadId: id, known: true, status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt || null,
-    pending: rec.status === 'interrupted',
+    pending: rec.status === 'interrupted', ...(rec.retrieveWarning ? { retrieveWarning: rec.retrieveWarning } : {}),
   });
   return true;
 }

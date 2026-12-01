@@ -95,7 +95,9 @@
     "test:model": "node test/llm/conformance.mjs",
     "model-bridge": "node explore/server/model-bridge.js",
     "test:llm-etl": "node --test --test-force-exit --test-concurrency=1 test/llm-etl.test.js test/wrong-llm-etl.test.js test/offline-child.test.js",
-    "demo:summarizer": "node demo/summarizer/run.mjs"
+    "demo:summarizer": "node demo/summarizer/run.mjs",
+    "demo:qa": "node demo/qa/run.mjs",
+    "test:l4": "node --test --test-force-exit --test-concurrency=1 test/l4.test.js test/wrong-l4.test.js"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",

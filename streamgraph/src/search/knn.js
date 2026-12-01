@@ -5,6 +5,16 @@
 // as floats and ranked here. Either way the caller gets the nearest nodes. A cluster that is down throws,
 // and agent retrieval falls back to the graph's text search.
 import { brokenL45 } from '../llm/l45-wrong.js';
+import { brokenL4 } from '../agents/l4-wrong.js';
+
+/** A query or a batch from another embedding model than the index (plan §10, A4.3). */
+export class EmbedMismatchError extends Error {
+  constructor(have, want, what = 'vectors') {
+    super(`${what} come from embedding model ${want.embedModel || '?'} (${want.dims ?? '?'} dims), but this index holds ${have.embedModel || '?'} (${have.dims ?? '?'} dims); re-index before mixing them`);
+    this.code = 'embed_model_mismatch'; this.have = have; this.want = want; this.needsReindex = true;
+  }
+}
+const sameModel = (a, b) => (!a?.embedModel || !b?.embedModel || a.embedModel === b.embedModel) && (a?.dims == null || b?.dims == null || a.dims === b.dims);
 
 export const isVector = v => Array.isArray(v) && v.length >= 2 && v.every(n => typeof n === 'number' && Number.isFinite(n));
 
@@ -48,10 +58,11 @@ const textOf = node => {
   return [node.label, node.key, ...bits].filter(Boolean).join(' — ');
 };
 
-export function knnMapping(dim) {
+export function knnMapping(dim, embedModel = null) {
   return {
     settings: { index: { knn: true, number_of_shards: 1, number_of_replicas: 0 } },
     mappings: {
+      _meta: { embedModel, dims: dim },
       properties: {
         kind: { type: 'keyword' }, node_id: { type: 'keyword' }, label: { type: 'keyword' },
         key: { type: 'keyword' }, text: { type: 'text' }, run: { type: 'long' },
@@ -62,10 +73,11 @@ export function knnMapping(dim) {
   };
 }
 
-export function exactMapping() {
+export function exactMapping(dim = null, embedModel = null) {
   return {
     settings: { number_of_shards: 1, number_of_replicas: 0 },
     mappings: {
+      _meta: { embedModel, dims: dim },
       properties: {
         kind: { type: 'keyword' }, node_id: { type: 'keyword' }, label: { type: 'keyword' },
         key: { type: 'keyword' }, text: { type: 'text' }, run: { type: 'long' },
@@ -81,27 +93,45 @@ function hitOf(h, score) {
   return { node_id: s.node_id || null, label: s.label || null, key: s.key || null, text: s.text || '', entity: s.label || null, score: score ?? h?._score ?? 0 };
 }
 
-/** Nearest nodes for one vector. Throws when the index is missing or the cluster does not answer. */
-export async function knnQuery(client, index, vector, k = 8) {
+/**
+ * Nearest nodes for one vector. Throws when the index is missing or the cluster does not answer.
+ * opts.labels: the entity types the caller may read (plan §10 layer 1: the ACL filter goes into the query; an empty
+ * list returns nothing). The caller still re-checks `read` on each hit (layer 2, src/agents/rag.js).
+ */
+export async function knnQuery(client, index, vector, k = 8, { labels = null } = {}) {
   const size = Math.max(1, Math.min(Number(k) || 8, 50));
   if (!isVector(vector)) return [];
+  const allow = brokenL4() ? null : labels; // DELIBERATELY WRONG when broken: no ACL filter in the query
+  if (allow && !allow.length) return [];
+  const filter = allow ? { terms: { 'acl.label': allow } } : null;
   try {
-    const r = await client.req('POST', `/${index}/_search`, { size, query: { knn: { embedding: { vector, k: size } } } });
-    return (r.hits?.hits || []).map(h => hitOf(h));
+    const r = await client.req('POST', `/${index}/_search`, { size, query: { knn: { embedding: { vector, k: size, ...(filter ? { filter } : {}) } } } });
+    return (r.hits?.hits || []).map(h => hitOf(h)).filter(h => !allow || allow.includes(h.label));
   } catch (e) {
     if (!e.status || e.status === 404) throw e;
-    const r = await client.req('POST', `/${index}/_search`, { size: 1000, query: { match_all: {} } });
+    const r = await client.req('POST', `/${index}/_search`, { size: 1000, query: filter ? { bool: { filter: [filter] } } : { match_all: {} } });
     return (r.hits?.hits || [])
       .map(h => hitOf(h, cosine(vector, h._source?.embedding || [])))
-      .filter(h => h.node_id)
+      .filter(h => h.node_id && (!allow || allow.includes(h.label)))
       .sort((a, b) => b.score - a.score)
       .slice(0, size);
   }
 }
 
 export class VectorIndex {
-  constructor(client, index) { this.client = client; this.index = index; this.mode = null; this.dim = null; this.ready = false; }
-  async ensure(dim) {
+  constructor(client, index) { this.client = client; this.index = index; this.mode = null; this.dim = null; this.embedModel = null; this.ready = false; this.reindexed = null; this.refused = 0; this.metaRead = false; }
+  /** { embedModel, dims } recorded in the index mapping's _meta (null fields when unknown). */
+  async readMeta() {
+    if (this.metaRead) return { embedModel: this.embedModel, dims: this.dim };
+    try {
+      const r = await this.client.req('GET', `/${this.index}/_mapping`);
+      const m = r?.[this.index]?.mappings?._meta;
+      if (m) { this.embedModel = m.embedModel ?? this.embedModel; this.dim = m.dims ?? this.dim; }
+      this.metaRead = true;
+    } catch (e) { if (e.status === 404) this.metaRead = true; else throw e; }
+    return { embedModel: this.embedModel, dims: this.dim };
+  }
+  async ensure(dim, embedModel = null) {
     if (this.ready) {
       if (this.dim != null && dim !== this.dim) throw new Error(`embedding dimension is ${dim}; the k-NN index ${this.index} was created for ${this.dim}`);
       return;
@@ -109,18 +139,30 @@ export class VectorIndex {
     const exists = await this.client.req('HEAD', `/${this.index}`, null, { ok404: true });
     if (!exists) {
       try {
-        await this.client.req('PUT', `/${this.index}`, knnMapping(dim));
+        await this.client.req('PUT', `/${this.index}`, knnMapping(dim, embedModel));
         this.mode = 'knn';
       } catch (knnErr) {
         if (/resource_already_exists/.test(knnErr.message)) this.mode = 'knn';
         else {
-          try { await this.client.req('PUT', `/${this.index}`, exactMapping()); this.mode = 'exact'; }
+          try { await this.client.req('PUT', `/${this.index}`, exactMapping(dim, embedModel)); this.mode = 'exact'; }
           catch { throw knnErr; }
         }
       }
-    } else this.mode = this.mode || 'knn';
-    this.dim = dim;
+      this.embedModel = embedModel;
+      this.metaRead = true;
+    } else {
+      this.mode = this.mode || 'knn';
+      await this.readMeta().catch(() => {});
+    }
+    this.dim = this.dim ?? dim;
     this.ready = true;
+  }
+  /** The re-index job for a new embedding model: drop the k-NN index so it is rebuilt for that model (A4.3). */
+  async rebuild(to) {
+    const from = { embedModel: this.embedModel, dims: this.dim };
+    await this.client.req('DELETE', `/${this.index}`, null, { ok404: true });
+    this.ready = false; this.dim = null; this.embedModel = null; this.metaRead = false;
+    this.reindexed = { from, to, at: new Date().toISOString() };
   }
   async #drop(nodes) {
     if (!nodes.length) return;
@@ -139,9 +181,24 @@ export class VectorIndex {
       else drops.push(n);
     }
     if (!upserts.length) { await this.#drop(drops); return; }
+    // One embedding model per index (A4.3). A batch that is wholly from a new model rebuilds the index for it; a
+    // vector from any other model than the index's is refused (and its old vector dropped), never mixed in.
+    const modelOf = u => ({ embedModel: u.n.props?.llm_model || null, dims: u.v.vector.length });
+    if (!brokenL4()) {
+      await this.readMeta().catch(() => {});
+      const have = { embedModel: this.embedModel, dims: this.dim };
+      // the newest vector in the batch (generated last) names the model the index should hold
+      const newest = [...upserts].sort((a, b) => String(b.n.props?.generated_at || '').localeCompare(String(a.n.props?.generated_at || '')))[0];
+      if ((have.embedModel || have.dims != null) && !sameModel(have, modelOf(newest))) await this.rebuild(modelOf(newest));
+      const target = (this.embedModel || this.dim != null) ? { embedModel: this.embedModel, dims: this.dim } : modelOf(newest);
+      for (let i = upserts.length - 1; i >= 0; i--) {
+        if (!sameModel(target, modelOf(upserts[i]))) { drops.push(upserts[i].n); upserts.splice(i, 1); this.refused++; }
+      }
+      if (!upserts.length) { await this.#drop(drops); return; }
+    }
     const dim = upserts[0].v.vector.length;
     if (upserts.some(u => u.v.vector.length !== dim)) throw new Error('this batch mixes embedding dimensions');
-    await this.ensure(dim);
+    await this.ensure(dim, upserts[0].n.props?.llm_model || null);
     await this.#drop(drops);
     const entOf = label => engine?.snap?.entities?.[label] || {};
     const lines = [];
@@ -164,5 +221,14 @@ export class VectorIndex {
     if (!(await this.client.req('HEAD', `/${this.index}`, null, { ok404: true }))) return;
     await this.client.req('POST', `/${this.index}/_delete_by_query?refresh=true&conflicts=proceed`, { query: { range: { run: { lt: run } } } });
   }
-  async search(vector, k) { return knnQuery(this.client, this.index, vector, k); }
+  /** opts: { labels, embedModel }. A query embedded by another model than the index is refused (A4.3). */
+  async search(vector, k, { labels = null, embedModel = null } = {}) {
+    if (!brokenL4() && embedModel) {
+      this.metaRead = false; // the sink may have rebuilt the index for a new model since the last query
+      const have = await this.readMeta();
+      const want = { embedModel, dims: isVector(vector) ? vector.length : null };
+      if (!sameModel(have, want)) throw new EmbedMismatchError(have, want, 'the query vector and this index');
+    }
+    return knnQuery(this.client, this.index, vector, k, { labels });
+  }
 }
