@@ -170,7 +170,7 @@ describe('L6–L9 agent studio, traces, schedules and evals', { concurrency: 1 }
     assert.equal(put.status, 200, JSON.stringify(put.json));
     assert.deepEqual(put.json.errors, []);
     const got = await call(S, 'GET', '/api/flow');
-    assert.deepEqual(Object.keys(got.json.agentKinds).sort(), ['approve', 'branch', 'model', 'retrieve', 'sink', 'tools']);
+    assert.deepEqual(Object.keys(got.json.agentKinds).sort(), ['approve', 'branch', 'model', 'retrieve', 'send_map', 'sink', 'tools', 'transform']);
     assert.equal(got.json.kinds.model, 'agent');
     assert.equal(got.json.etlKinds.file, 'source');
     const page = await call(S, 'GET', '/advanced');

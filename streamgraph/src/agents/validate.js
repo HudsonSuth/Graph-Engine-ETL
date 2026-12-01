@@ -1,7 +1,9 @@
 import { checkNodeModelConfig } from '../llm/config.js';
 import { brokenL45 } from '../llm/l45-wrong.js';
+import { checkSyntax } from '../expr.js';
+import { checkStateSchema, writtenKeys } from './state.js';
 
-const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink', 'branch']);
+const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink', 'branch', 'transform', 'send_map']);
 
 /** Retrieval modes (plan §10): auto = OpenSearch k-NN, then the local store, plus graph text; graph = neighbourhood (A4.4). */
 export const RETRIEVE_MODES = ['auto', 'text', 'vector', 'hybrid', 'graph'];
@@ -66,5 +68,42 @@ export function validateAgentFlow(flow) {
   for (const flag of ['retrieve', 'approve', 'sink', 'branch']) {
     if (flow[flag] != null && typeof flow[flag] !== 'boolean') errs.push(`Agent flow ${flag} must be true or false`);
   }
+  errs.push(...l3Checks(flow, steps));
+  return errs;
+}
+
+const posInt = v => Number.isInteger(v) && v > 0;
+const syntax = (where, src) => {
+  if (typeof src !== 'string' || !src.trim()) return `${where} must be a JSONata expression`;
+  const bad = checkSyntax(src);
+  return bad ? `${where}: JSONata error: ${bad}` : null;
+};
+
+/** Plan L3: JSONata routers, maxVisits, transform and send_map nodes, and the state schema. */
+function l3Checks(flow, steps) {
+  const errs = [];
+  const ids = new Set(steps.map(s => s?.id).filter(Boolean));
+  for (const e of flow.edges || []) {
+    if (e?.when != null && e.when !== 'tool_calls') { const m = syntax(`Edge ${e.from} -> ${e.to} when`, e.when); if (m) errs.push(m); }
+    if (e?.maxVisits != null && !posInt(e.maxVisits)) errs.push(`Edge ${e.from} -> ${e.to}: maxVisits must be a positive whole number`);
+  }
+  const nodes = steps.map(s => ({ id: s?.id, type: typeOf(s), config: s?.config || {} }));
+  for (const n of nodes) {
+    if (n.config.maxVisits != null && !posInt(n.config.maxVisits)) errs.push(`Step ${n.id}: maxVisits must be a positive whole number`);
+    if (n.type === 'transform') {
+      const set = n.config.set;
+      if (!set || typeof set !== 'object' || Array.isArray(set) || !Object.keys(set).length) errs.push(`Step ${n.id}: transform needs config.set { key: "<JSONata>" }`);
+      else for (const [k, src] of Object.entries(set)) { const m = syntax(`Step ${n.id} set.${k}`, src); if (m) errs.push(m); }
+    }
+    if (n.type === 'send_map') {
+      const m = syntax(`Step ${n.id} over`, n.config.over); if (m) errs.push(m);
+      const to = n.config.to || (flow.edges || []).find(e => e.from === n.id && !e.when)?.to;
+      if (!to) errs.push(`Step ${n.id}: send_map needs config.to (the worker node)`);
+      else if (!ids.has(to) || to === n.id) errs.push(`Step ${n.id}: send_map worker "${to}" is not another node in the flow`);
+      if (n.config.max != null && !(posInt(n.config.max) && n.config.max <= 100)) errs.push(`Step ${n.id}: max must be a whole number from 1 to 100`);
+    }
+  }
+  if (flow.state == null) for (const k of writtenKeys(nodes).keys()) if (ids.has(k)) errs.push(`Node id "${k}" is also a state key; LangGraph needs them to differ`);
+  errs.push(...checkStateSchema(flow, nodes));
   return errs;
 }

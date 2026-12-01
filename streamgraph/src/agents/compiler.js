@@ -5,16 +5,20 @@
 // Run and resume must share ctx.checkpointer. The server uses a file saver (src/agents/checkpoint.js)
 // so an approval survives a restart. SqliteSaver is not used (native addon). A caller that passes none
 // still gets an in-memory MemorySaver for that call.
-import { StateGraph, MessagesAnnotation, START, END, MemorySaver, Command, interrupt } from '@langchain/langgraph';
+import { StateGraph, START, END, MemorySaver, Command, Send, interrupt } from '@langchain/langgraph';
 import { HumanMessage, SystemMessage, ToolMessage, AIMessage } from '@langchain/core/messages';
 import { StopError } from '../llm/limits.js';
 import { validateFlow } from '../flow.js';
 import { brokenAgents, compileLegacy } from './wrong.js';
 import { brokenL45 } from '../llm/l45-wrong.js';
 import { hitOf } from './rag.js';
+import { evaluate } from '../expr.js';
+import { stateAnnotation, stateChecker, exprView } from './state.js';
+import { brokenL3 } from './l3-wrong.js';
 
 const UNTRUSTED = s => `<untrusted-data>\n${String(s).replace(/<\/?untrusted-data>/g, '')}\n</untrusted-data>`;
 const RETRIES = 3;
+const MAX_FAN = 100;
 
 export function messageText(m) {
   if (m == null) return '';
@@ -89,7 +93,7 @@ function expand(flow, ctx) {
   const raw = flow.nodes || flow.steps || [];
   const nodes = raw.map((n, i) => ({ id: String(n.id || `n${i}`), type: typeOf(n), config: n.config || {} }));
   const has = t => nodes.some(n => n.type === t);
-  const edges = (flow.edges || []).map(e => ({ from: e.from, to: e.to, when: e.when }));
+  const edges = (flow.edges || []).map(e => ({ from: e.from, to: e.to, when: e.when, ...(e.maxVisits != null ? { maxVisits: Number(e.maxVisits) } : {}) }));
   if (edges.length) return { nodes, edges };
   if (flow.retrieve && !has('retrieve')) nodes.push({ id: 'retrieve', type: 'retrieve', config: {} });
   if (flow.branch && !has('branch')) nodes.push({ id: 'branch', type: 'branch', config: {} });
@@ -119,7 +123,36 @@ function handlerFor(node, ctx) {
     case 'model':
       return async (state) => {
         const model = typeof ctx.modelFor === 'function' ? await ctx.modelFor(node) : ctx.model;
-        return { messages: [await callModel(model, state.messages, ctx)] };
+        if (state.__into) {
+          // a send_map worker: the item is the question, and the answer is reduced into the results key, not the chat
+          const item = state.__item;
+          const ask = new HumanMessage(typeof item === 'string' ? item : JSON.stringify(item));
+          const msg = await callModel(model, [...(state.messages || []), ask], ctx);
+          return { [state.__into]: [{ index: state.__index, item, text: messageText(msg) }] };
+        }
+        const msg = await callModel(model, state.messages, ctx);
+        const out = { messages: [msg] };
+        if (typeof node.config.output === 'string' && node.config.output && !msg.tool_calls?.length) out[node.config.output] = messageText(msg);
+        return out;
+      };
+    case 'transform':
+      return async (state) => {
+        // JSONata over state, no model (plan §7.2). Each `set` key gets the value of its expression.
+        const { data, bindings } = exprView(state, messageText);
+        const out = {};
+        for (const [k, src] of Object.entries(node.config.set || {})) out[k] = await evaluate(String(src), data, bindings);
+        return out;
+      };
+    case 'send_map':
+      return async (state) => {
+        // The fan-out list is worked out here and kept in state; the edge out of this node sends one branch per item.
+        const { data, bindings } = exprView(state, messageText);
+        let items = node.config.over == null ? [] : await evaluate(String(node.config.over), data, bindings);
+        if (items == null) items = [];
+        if (!Array.isArray(items)) items = [items];
+        const max = Math.min(Number(node.config.max) || 32, MAX_FAN);
+        if (items.length > max) throw Object.assign(new Error(`send_map "${node.id}" has ${items.length} items, more than its max of ${max}`), { code: 'fanout_too_large' });
+        return { __fan: { [node.id]: JSON.parse(JSON.stringify(items)) } };
       };
     case 'tools':
       return async (state) => {
@@ -171,23 +204,44 @@ function handlerFor(node, ctx) {
 function traced(node, ctx, fn) {
   return async (state) => {
     const t0 = Date.now();
+    ctx.events?.('node.started', { node: node.id, nodeType: node.type });
     try {
       const out = await fn(state);
       ctx.trace?.({ node: node.id, type: node.type, ms: Date.now() - t0, status: 'ok' });
+      ctx.events?.('node.finished', { node: node.id, nodeType: node.type, ms: Date.now() - t0 });
       return out;
     } catch (e) {
       const interrupted = e?.name === 'GraphInterrupt' || Array.isArray(e?.interrupts);
-      ctx.trace?.({ node: node.id, type: node.type, ms: Date.now() - t0, status: interrupted ? 'interrupted' : 'error', ...(interrupted ? {} : { code: String(e?.code || e?.name || 'error').slice(0, 80) }) });
+      const code = String(e?.code || e?.name || 'error').slice(0, 80);
+      ctx.trace?.({ node: node.id, type: node.type, ms: Date.now() - t0, status: interrupted ? 'interrupted' : 'error', ...(interrupted ? {} : { code }) });
+      if (interrupted) ctx.events?.('interrupt.raised', { node: node.id, nodeType: node.type, ms: Date.now() - t0 });
+      else ctx.events?.('node.failed', { node: node.id, nodeType: node.type, ms: Date.now() - t0, code });
       throw e;
     }
   };
+}
+
+/** maxVisits on the node, the state-schema check on its update, and the visit count (plan §6.2 loop limits, A3.3). */
+function counted(node, ctx, fn) {
+  const cap = Number(node.config?.maxVisits) || 0;
+  return async (state) => {
+    if (!brokenL3() && cap > 0 && (state.__visits?.[node.id] || 0) >= cap) throw new StopError('maxVisits', `node ${node.id} ran ${cap} times`);
+    const out = (await fn(state)) || {};
+    ctx.checkState?.(node.id, out);
+    return { ...out, __visits: { [node.id]: 1 } };
+  };
+}
+
+function truthy(v) {
+  if (Array.isArray(v)) return v.length > 0;
+  return Boolean(v);
 }
 
 function wire(graph, nodes, edges, ctx) {
   const byId = new Map(nodes.map(n => [n.id, n]));
   for (const n of nodes) {
     if (!n.type) throw new Error(`Agent node "${n.id}" has no type`);
-    graph.addNode(n.id, traced(n, ctx, handlerFor(n, ctx)));
+    graph.addNode(n.id, traced(n, ctx, counted(n, ctx, handlerFor(n, ctx))));
   }
   const incoming = new Set();
   for (const e of edges) {
@@ -204,14 +258,16 @@ function wire(graph, nodes, edges, ctx) {
     if (!grouped.has(e.from)) grouped.set(e.from, []);
     grouped.get(e.from).push(e);
   }
-  for (const n of nodes) if (!grouped.has(n.id)) graph.addEdge(n.id, END);
+  for (const n of nodes) if (!grouped.has(n.id) && n.type !== 'send_map') graph.addEdge(n.id, END);
+  for (const n of nodes) if (n.type === 'send_map') wireFanOut(graph, n, grouped.get(n.id) || []);
   for (const [from, outs] of grouped) {
+    const src = byId.get(from);
+    if (src?.type === 'send_map') continue;
     const plain = outs.filter(e => !e.when);
     const cond = outs.filter(e => e.when);
-    if (!cond.length && plain.length === 1) { graph.addEdge(from, plain[0].to); continue; }
+    if (!cond.length && plain.length === 1 && !(plain[0].maxVisits > 0)) { graph.addEdge(from, plain[0].to); continue; }
     const dests = [...new Set(outs.map(e => e.to))];
-    const src = byId.get(from);
-    graph.addConditionalEdges(from, state => {
+    graph.addConditionalEdges(from, async state => {
       if (state.messages.at(-1)?.tool_calls?.length) {
         const toolEdge = outs.find(e => e.when === 'tool_calls');
         if (toolEdge) return toolEdge.to;
@@ -221,9 +277,48 @@ function wire(graph, nodes, edges, ctx) {
         const hit = outs.find(e => e.to === choice || e.when === choice);
         if (hit) return hit.to;
       }
-      return (plain[0] || outs.find(e => e.when !== 'tool_calls') || outs[0]).to;
-    }, dests);
+      // maxVisits on an edge caps how many times its target may run; a spent edge is skipped (plan §6.2).
+      const visits = state.__visits || {};
+      const open = e => brokenL3() || !(e.maxVisits > 0) || (visits[e.to] || 0) < e.maxVisits;
+      let spent = false;
+      const labels = src?.type === 'branch' && typeof ctx.route === 'function'; // edges are labels for ctx.route
+      if (!brokenL3() && !labels) {
+        // JSONata routers: the first `when` that is true over the state wins, in edge order (A3.1).
+        const { data, bindings } = exprView(state, messageText);
+        for (const e of cond) {
+          if (e.when === 'tool_calls') continue;
+          if (!open(e)) { spent = true; continue; }
+          let v;
+          try { v = await evaluate(String(e.when), data, bindings); }
+          catch (err) {
+            throw Object.assign(new Error(`edge ${from} -> ${e.to}: when "${e.when}" failed: ${err.message}`), { code: 'route_error' });
+          }
+          if (truthy(v)) return e.to;
+        }
+      }
+      for (const e of plain) { if (open(e)) return e.to; spent = true; }
+      if (spent) throw new StopError('maxVisits', `every way out of ${from} is spent`);
+      // No expression matched and there is no default edge: a JSONata router ends the run. A branch whose edges are
+      // labels for ctx.route keeps the earlier behaviour and takes its first labelled edge.
+      if (!brokenL3() && !labels && cond.some(e => e.when !== 'tool_calls')) return END;
+      // Only a tool_calls edge and the model asked for no tool: the run ends (it used to enter the tools node empty).
+      return (outs.find(e => e.when !== 'tool_calls') || { to: END }).to;
+    }, [...new Set([...dests, END])]);
   }
+}
+
+/** send_map: one LangGraph Send per item to the worker node; the worker's results are reduced into `into` (A3.4). */
+function wireFanOut(graph, node, outs) {
+  const to = node.config.to || outs.find(e => !e.when)?.to;
+  if (!to) throw new Error(`send_map "${node.id}" needs config.to (the worker node)`);
+  const empty = outs.find(e => e.to !== to)?.to || END;
+  const into = node.config.into || 'results';
+  graph.addConditionalEdges(node.id, state => {
+    const items = state.__fan?.[node.id] || [];
+    const list = brokenL3() ? items.slice(0, 1) : items; // DELIBERATELY WRONG when broken: only the first branch runs
+    if (!list.length) return empty;
+    return list.map((item, index) => new Send(to, { ...state, __item: item, __index: index, __into: into, __from: node.id }));
+  }, [...new Set([to, empty])]);
 }
 
 /**
@@ -234,7 +329,8 @@ function wire(graph, nodes, edges, ctx) {
 export async function compileAgentFlow(flow, ctx = {}) {
   if (brokenAgents()) return compileLegacy(flow, ctx);
   const { nodes, edges } = expand(flow, ctx);
-  const graph = new StateGraph(MessagesAnnotation);
+  const graph = new StateGraph(stateAnnotation(flow, nodes));
+  ctx.checkState = stateChecker(flow);
   wire(graph, nodes, edges, ctx);
   const checkpointer = ctx.checkpointer || new MemorySaver();
   return graph.compile({ checkpointer });
@@ -256,6 +352,8 @@ function configFor(threadId, ctx) {
     configurable: { thread_id: threadId },
     recursionLimit: ctx.guard?.limits?.maxSteps ? ctx.guard.limits.maxSteps * 2 + 5 : 50,
     signal: ctx.guard?.signal,
+    // a checkpoint is on disk before the next step starts, so a crash never re-runs a step that finished (A3.2)
+    durability: 'sync',
     metadata: { runId: ctx.runId || null, flow: ctx.flowName || null },
   };
 }
@@ -266,15 +364,24 @@ async function stoppedResult(e, compiled, threadId, startedAt, ctx) {
     || (e?.name === 'GraphRecursionError' ? new StopError('maxSteps') : null)
     || (ctx.guard?.signal?.aborted ? (ctx.guard.stopped || new StopError('cancelled')) : null);
   if (!stop) return null;
-  let messages = [], checkpoint = null;
+  let messages = [], checkpoint = null, state = {};
   try {
     const snap = await compiled.getState({ configurable: { thread_id: threadId } });
     messages = snap?.values?.messages || [];
+    state = stateOf(snap?.values);
     checkpoint = snap?.config?.configurable?.checkpoint_id || null;
   } catch { /* the run stopped before a checkpoint was written */ }
-  const res = { status: stop.status, limit: stop.limit, messages, checkpoint, threadId, ...elapsed(startedAt) };
+  const res = { status: stop.status, limit: stop.limit, messages, state, checkpoint, threadId, ...elapsed(startedAt) };
   ctx.log?.(res);
   return res;
+}
+
+/** Flow state keys (plan L3) without the chat: what transform, model `output` and send_map wrote, plus __visits. */
+function stateOf(values) {
+  if (!values || typeof values !== 'object') return {};
+  const out = {};
+  for (const [k, v] of Object.entries(values)) if (k !== 'messages' && k !== '__fan' && k !== '__interrupt__') out[k] = v;
+  return out;
 }
 
 function finish(r, threadId, startedAt, ctx) {
@@ -286,7 +393,7 @@ function finish(r, threadId, startedAt, ctx) {
       return res;
     }
   }
-  const res = { status: 'completed', messages: r.messages || [], threadId, ...elapsed(startedAt) };
+  const res = { status: 'completed', messages: r.messages || [], state: stateOf(r), threadId, ...elapsed(startedAt) };
   ctx.log?.(res);
   return res;
 }
@@ -334,4 +441,32 @@ export async function resumeAgentFlow({ flow, ctx = {}, threadId, decision }) {
   const compiled = (!brokenAgents() && ctx.compiledCache?.get(threadId)) || await compileAgentFlow(flow, runCtx);
   if (!brokenAgents()) ctx.compiledCache?.set(threadId, compiled);
   return invokeGuarded(compiled, new Command({ resume: decision }), threadId, startedAt, runCtx);
+}
+
+/**
+ * Continue a thread whose process died mid-run (A3.2): resume from its last checkpoint without new input, so steps
+ * that already finished (and their tool side effects) are not run again. A thread waiting on approval stays waiting.
+ */
+export async function continueAgentFlow({ flow, ctx = {}, threadId }) {
+  const errs = validateFlow(flow);
+  if (errs.length) throw new Error(`Invalid agent flow:\n${errs.join('\n')}`);
+  if (!threadId) throw new Error('continue needs a thread id');
+  const startedAt = Date.now();
+  const runCtx = { ...ctx, flowName: flow?.name || null };
+  const compiled = await compileAgentFlow(flow, runCtx);
+  const snap = await compiled.getState({ configurable: { thread_id: threadId } });
+  if (brokenL3()) {
+    // DELIBERATELY WRONG: start again from the first input on a new thread, so finished tools run a second time
+    const first = (snap?.values?.messages || []).find(m => (typeof m?._getType === 'function' ? m._getType() : m?.type) === 'human');
+    return invokeGuarded(compiled, { messages: first ? [first] : [] }, `${threadId}-again`, startedAt, runCtx);
+  }
+  if (!snap?.values?.messages && !snap?.next?.length) throw Object.assign(new Error('no checkpoint for that thread'), { status: 404 });
+  const waiting = (snap.tasks || []).flatMap(t => t.interrupts || []);
+  if (waiting.length) {
+    const res = { status: 'interrupted', interrupts: waiting.map(i => i?.value ?? i), messages: snap.values?.messages || [], threadId, ...elapsed(startedAt) };
+    ctx.log?.(res);
+    return res;
+  }
+  if (!snap.next?.length) return finish({ messages: snap.values?.messages || [] }, threadId, startedAt, runCtx);
+  return invokeGuarded(compiled, null, threadId, startedAt, runCtx);
 }

@@ -1,0 +1,9 @@
+{
+  "query": {
+    "search": [
+      { "title": "Knowledge graph", "snippet": "A <span class=\"searchmatch\">knowledge graph</span> is a knowledge base that uses a graph-structured data model to represent entities and the relations between them." },
+      { "title": "Graph database", "snippet": "A graph database is a database that uses graph structures with nodes, edges, and properties to represent and store data." },
+      { "title": "LangChain", "snippet": "LangChain is a software framework that helps facilitate the integration of large language models into applications." }
+    ]
+  }
+}

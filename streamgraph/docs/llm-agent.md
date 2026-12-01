@@ -1,6 +1,6 @@
 # Agent flows on LangGraph
 
-L3 through L9 are implemented. Multi-agent crews are not: the notes name them and do not define a crew graph, a handoff, or an API, so there is no crew endpoint.
+L3 through L9 are implemented as the studio's own phases (below). The plan's L3 acceptance items (PLAN-LANGCHAIN-LANGGRAPH.md §16, A3.1–A3.5) are covered under "Routers, state, fan-out and events (plan L3)". Multi-agent crews are not: the notes name them and do not define a crew graph, a handoff, or an API, so there is no crew endpoint.
 
 An agent flow is a small graph the server compiles into a LangGraph `StateGraph` and runs against a model from the harness. It is off on a fresh install. Set `agents.enabled` to `true` in `data/models.json` (admin Models API) before any `/api/agents` route will accept a call. The default is false, including for the owner.
 
@@ -76,6 +76,18 @@ Tool results and retrieved text are wrapped as `<untrusted-data>`.
 
 Run metadata (`runId`, flow name) is attached to the LangGraph config. That attachment does not send a trace. Hosted tracing is a separate switch, described under L7. StreamGraph forces `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2` to `false` so LangChain does not post traces on its own.
 
+## Routers, state, fan-out and events (plan L3)
+
+Two more node types: `transform` and `send_map`.
+
+- **JSONata routers (A3.1).** An edge's `when` (other than `tool_calls`) is a JSONata expression over the state, using the existing evaluator in `src/expr.js`. The first true `when`, in edge order, wins; then the first plain edge; with neither, the run ends. Expressions see the flow's state keys and `$last` (text of the last message), `$input` (last human message), `$visits` (runs per node), `$count`, and inside a fan-out branch `$item` and `$index`. A `branch` node called with `ctx.route` still matches labels, as before. `validateFlow` reports JSONata syntax errors.
+- **maxVisits.** `maxVisits` on an edge caps how many times its target node may run; a spent edge is skipped. `config.maxVisits` on a node caps that node. When every way out is spent the run returns `stopped:maxVisits` and keeps its checkpoint, like the other hard stops (D3). The counts live in state (`__visits`), so they survive a checkpoint and a restart.
+- **State (A3.3).** `state` on the flow is a draft-07 JSON Schema for the keys nodes write besides `messages`. `x-reducer` on a property is `replace` (default), `append`, `merge` or `add`. Every node update is checked with Ajv before it is applied: a wrong type, a value out of range, or a key not in the schema fails the step with `code: "state_invalid"`. Writers are `transform` (`config.set: { key: "<JSONata>" }`), a model node's `config.output` (the reply text), and `send_map` results. A node id cannot also be a state key.
+- **Fan-out (A3.4).** `send_map` (`config: { over: "<JSONata list>", to: "<worker node>", into: "results", max: 32 }`) sends one LangGraph `Send` per item to the worker. A model worker answers each item and appends `{ index, item, text }` to `into`; a transform worker writes its `set` keys. `into` uses the `append` reducer, and the node after the worker runs once, after every branch. More than `max` items (at most 100) fails the step.
+- **Events (A3.5, plan §12).** Every run emits `run.started`, `node.started`, `node.finished`, `node.failed`, `interrupt.raised`, `interrupt.resolved`, `run.stopped`, `run.cancelled` and `run.finished`. They go to the studio SSE stream (`/api/events`) as `agent.node.start|end|error`, `agent.interrupt`, `agent.run.start|end|stopped|cancelled`. With `agents.kafka.enabled` in `data/models.json` (brokers from `KAFKA_BROKERS` or `agents.kafka.brokers`) they are also published to the `agent.runs` topic, keyed by thread. Each event is checked against `explore/kafka/schemas/agent-run-events.v1.json`, which allows ids, timing, model name, locality and actor only, so prompts, outputs and keys cannot be in an event. An invalid event is not published; it goes to `graph.dlq` with the reason, like the graph publisher's DLQ. `budget.exceeded` is in the contract but nothing emits it yet.
+- **Crash and continue (A3.2).** Agent runs checkpoint with LangGraph `durability: "sync"`, so a finished step is on disk before the next starts. A thread that was running when the process died is `stalled` after the restart, and `POST /api/agents/:id/continue` resumes it from the last checkpoint: finished steps, including tool calls, are not run again. A thread waiting for approval stays waiting.
+- **Web-search demo (plan §17).** `npm run demo:websearch -- "question"` runs a model with one tool, `web_search`, on the default local Ollama (D2). The tool uses the public Wikipedia search API: no key, no account. The query leaves the machine, so the tool needs ABAC `export` on every type the run retrieved, or on `Project` when it retrieved nothing; without it nothing is sent (`--as sync-service` shows that). `--fake` uses the deterministic fake model and saved results (`demo/websearch/fixture.json`) with no network. The tool is not on the HTTP agent routes: tool allowlists there are plan L6.
+
 ## HTTP
 
 All of these require `agents.enabled`. If `AGENT_TOKEN` is set, every one of them also requires the header `x-agent-token`.
@@ -84,6 +96,7 @@ All of these require `agents.enabled`. If `AGENT_TOKEN` is set, every one of the
 |---|---|---|
 | `POST /api/agents/run` | `agent.run` | Body `{ flow, input, threadId? }`. Runs the flow. |
 | `POST /api/agents/:id/resume` | `agent.approve` | Body `{ decision, flow? }`. Continues a paused thread. |
+| `POST /api/agents/:id/continue` | `agent.run` | Picks up a `stalled` thread (its process died mid-run) from its last checkpoint. Other states are 409. |
 | `GET /api/agents/pending` | `agent.approve` | Threads waiting for approval. |
 | `GET /api/agents/reviews` | `agent.approve` | LLM-generated nodes and edges still at `trust_tier` `unverified`. A type the caller cannot read is left out. |
 | `POST /api/agents/reviews` | `agent.approve` | Body `{ id, kind?, decision, note? }`. `decision` is `approve` or `reject`. |
@@ -155,4 +168,4 @@ Multi-agent crews. The earlier notes name them and do not define how a crew is w
 
 ## Tests
 
-`test/agent-compiler.test.js`, `test/agent-validate.test.js`, `test/agent-rag.test.js`, `test/agent-routes.test.js` and `test/l45.test.js` (HTTP review and restart, offline fake model, mocked OpenSearch). `test/l69.test.js` covers traces, the export gate, schedules and the eval scorer. `test/agent-ui.test.js` opens the Agents screen and the advanced editor in Chrome when one is installed, and skips otherwise. `test/wrong-agents.test.js` reruns the compiler and route suites with `STREAMGRAPH_AGENTS=broken`. `test/wrong-l45.test.js` reruns `test/l45.test.js` with `STREAMGRAPH_L45=broken`. `test/wrong-l69.test.js` reruns `test/l69.test.js` with `STREAMGRAPH_L69=broken`. Each proof passes only when that build fails. They do not call the network.
+`test/agent-compiler.test.js`, `test/agent-validate.test.js`, `test/agent-rag.test.js`, `test/agent-routes.test.js` and `test/l45.test.js` (HTTP review and restart, offline fake model, mocked OpenSearch). `test/l69.test.js` covers traces, the export gate, schedules and the eval scorer. `test/agent-ui.test.js` opens the Agents screen and the advanced editor in Chrome when one is installed, and skips otherwise. `test/wrong-agents.test.js` reruns the compiler and route suites with `STREAMGRAPH_AGENTS=broken`. `test/wrong-l45.test.js` reruns `test/l45.test.js` with `STREAMGRAPH_L45=broken`. `test/wrong-l69.test.js` reruns `test/l69.test.js` with `STREAMGRAPH_L69=broken`. `test/l3.test.js` (`npm run test:l3`) covers the plan-L3 items above, including a child server killed with SIGKILL mid-run and continued; `test/wrong-l3.test.js` reruns it with `STREAMGRAPH_L3=broken` (maxVisits and JSONata ignored, one Send branch, no state check, invalid events published, a crashed thread restarted from its input, web search without the export check). Each proof passes only when that build fails. They do not call the network.

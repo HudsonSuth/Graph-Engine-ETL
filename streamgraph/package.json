@@ -97,6 +97,8 @@
     "test:llm-etl": "node --test --test-force-exit --test-concurrency=1 test/llm-etl.test.js test/wrong-llm-etl.test.js test/offline-child.test.js",
     "demo:summarizer": "node demo/summarizer/run.mjs",
     "demo:qa": "node demo/qa/run.mjs",
+    "demo:websearch": "node demo/websearch/run.mjs",
+    "test:l3": "node --test --test-force-exit --test-concurrency=1 test/l3.test.js test/wrong-l3.test.js",
     "test:l4": "node --test --test-force-exit --test-concurrency=1 test/l4.test.js test/wrong-l4.test.js"
   },
   "dependencies": {
