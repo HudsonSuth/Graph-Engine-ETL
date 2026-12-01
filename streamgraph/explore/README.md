@@ -82,6 +82,8 @@ MCP write tools ─▶ graph.commands ─▶ command workers (shared group, exac
 
 Kafka on Windows is community-supported. If the broker misbehaves (log-cleaner file locks are the usual problem), use WSL2 (`bin/kafka-server-start.sh`), or use option B.
 
+Deleting a topic on a Windows broker can crash it. Kafka renames the log directory to `*-delete` and Windows returns `AccessDeniedException` when a file in that directory is still open. After that, every log directory fails to load and the broker exits. StreamGraph never deletes topics: it creates `graph.changes`, `graph.state`, `graph.commands`, `graph.command-results` and `graph.dlq` if they are missing, and it leaves them in place. Do not run `kafka-topics --delete` against a broker that is also serving this app on Windows.
+
 **Option B: Redpanda.** It is a single binary, but there is no native Windows build: run `rpk container` under WSL2, or install the Linux binary inside WSL2, then point `KAFKA_BROKERS` at `localhost:9092`. The app only uses the Kafka protocol (transactions included), which Redpanda supports.
 
 ### 2. Run Explore in kafka mode
@@ -226,7 +228,14 @@ Turn it on for your own data in `explore.config.json`:
 
 Record properties used: `name`, `email`, `phone`, `address`, `dob` (persons), `name`, `domain`, `phone`, `address` (organisations),
 plus `dataSource`/`recordId`. Per-property comparators/cleaners/thresholds: SPEC §21.4. Kafka mode: one instance runs the
-ER worker (`er.kafka.runWorker`, default true); set it to `false` on viewers.
+ER worker (`er.kafka.runWorker`, default true); set it to `false` on viewers. The worker does not call Splink
+on every fetch. It accumulates records until `er.kafka.matchMaxRecords` (default 50000) or `er.kafka.matchLingerMs`
+(default 500) after the last poll, then one match, and commits the derived events with those offsets in one
+transaction. A single waiting record still matches immediately.
+`ER_KAFKA_MATCH_MAX` and `ER_KAFKA_MATCH_LINGER_MS` override the two limits. A redelivered record whose values
+have not changed is not sent to Splink again (`unchanged` in the engine stats). `worker.redelivered` counts
+those deliveries. They show up when the group rebalances before the offset transaction commits; the session
+timeout is 120s and the worker heartbeats during the match so a long Splink call does not cause that.
 
 Viewer: **Both / Records / Entities** buttons and **Possible matches** checkbox in the left panel (or `?er=entities`), entity
 symbol with a record-count badge, why-panel under Details (select an entity or record; shift-click two records for a pair).

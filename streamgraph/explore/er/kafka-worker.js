@@ -65,6 +65,31 @@ export function shouldFlushDerived({ pending, onlyThis, batchEvents, cap = PUBLI
   return false;
 }
 
+// Kafka fetches are much smaller than an in-process load. Calling Splink on every fetch is most of the
+// Kafka bulk time. Hold record changes until matchMaxRecords or matchLingerMs, then one apply.
+// ER_KAFKA_MATCH_IMPL=wrong matches every poll and drops every other buffered id.
+export const MATCH_MAX_RECORDS = 50000;
+export const MATCH_LINGER_MS = 500;
+export const MATCH_NOW_UNDER = 2;
+
+export function shouldMatchNow({ buffered, maxRecords = MATCH_MAX_RECORDS } = {}) {
+  if (process.env.ER_KAFKA_MATCH_IMPL === 'wrong') return true;
+  if (buffered >= maxRecords) return true;
+  // A single record with nothing else waiting is an interactive update, not a bulk page.
+  if (buffered > 0 && buffered < MATCH_NOW_UNDER) return true;
+  return false;
+}
+
+/** Last change per id wins. A wrong impl drops every other new id. */
+export function pushChange(inbox, change) {
+  const id = change?.op === 'remove' ? change.id : change?.item?.id;
+  if (!id) return { id: null, kept: false };
+  if (process.env.ER_KAFKA_MATCH_IMPL === 'wrong' && inbox.size % 2 === 1) return { id, kept: false, dropped: true };
+  const replaced = inbox.has(id);
+  inbox.set(id, change);
+  return { id, kept: true, replaced };
+}
+
 export class ErKafkaWorker {
   constructor({ ex, er, config, log = () => {} }) {
     Object.assign(this, { ex, er, log });
@@ -74,9 +99,15 @@ export class ErKafkaWorker {
     this.items = new Map(); // record id -> merged item (the worker's own view of record nodes)
     this.seq = 0; this.busy = 0; this.waiters = [];
     this.pending = new Map(); // derived id -> latest event not yet in a committed transaction
+    this.inbox = new Map(); // record id -> latest change not yet given to Splink/Duke
+    this.applied = new Set(); // record ids already applied; a later delivery is a redelivery
     this.held = new Map(); // topic -> partition -> last consumed offset included in that buffer
     this.holdGen = 0; this.flushTimer = null;
-    this.m = { consumed: 0, recordChanges: 0, published: 0, transactions: 0, aborts: 0, bootstrapRecords: 0, bootstrapMs: 0, lastLagMs: null, rebalances: 0, flushes: 0 };
+    this.matchGen = 0; this.matchTimer = null; this.beat = null;
+    const k = er.config?.kafka || {};
+    this.matchMaxRecords = Number(process.env.ER_KAFKA_MATCH_MAX || k.matchMaxRecords || MATCH_MAX_RECORDS);
+    this.matchLingerMs = Number(process.env.ER_KAFKA_MATCH_LINGER_MS || k.matchLingerMs || MATCH_LINGER_MS);
+    this.m = { consumed: 0, recordChanges: 0, published: 0, transactions: 0, aborts: 0, bootstrapRecords: 0, bootstrapMs: 0, lastLagMs: null, rebalances: 0, flushes: 0, matchCalls: 0, redelivered: 0 };
     this.assigned = [];
     this.lock = Promise.resolve(); // one transaction (and one engine.apply) at a time: kafkajs may run eachBatch concurrently
   }
@@ -99,7 +130,7 @@ export class ErKafkaWorker {
     this.er.engine.seed({ assignment, published });
     if (recs.length) { const r = await this.er.engine.apply(recs.map(item => ({ op: 'upsert', item }))); await this.publishOutOfBand(r.events); }
     this.m.bootstrapRecords = recs.length; this.m.bootstrapMs = Math.round(performance.now() - t0);
-    this.consumer = this.kafka.consumer({ groupId: this.groupId, sessionTimeout: 10000, heartbeatInterval: 1000, maxWaitTimeInMs: 50, readUncommitted: false, retry: { retries: 10 } });
+    this.consumer = this.kafka.consumer({ groupId: this.groupId, sessionTimeout: 120000, heartbeatInterval: 3000, maxWaitTimeInMs: 50, readUncommitted: false, retry: { retries: 10 } });
     const joined = new Promise(r => this.consumer.on(this.consumer.events.GROUP_JOIN, e => { this.assigned = e.payload.memberAssignment?.[this.kc.topics.changes] || []; r(); }));
     this.consumer.on(this.consumer.events.REBALANCING, () => this.m.rebalances++);
     await this.consumer.connect();
@@ -118,7 +149,7 @@ export class ErKafkaWorker {
     this.items.set(p.id, it);
     return it;
   }
-  #wake() { if (this.busy || this.pending.size || this.flushTimer) return; const w = this.waiters; this.waiters = []; w.forEach(f => f()); }
+  #wake() { if (this.busy || this.pending.size || this.inbox.size || this.flushTimer || this.matchTimer) return; const w = this.waiters; this.waiters = []; w.forEach(f => f()); }
   onBatch(b) { this.busy++; return this.#serial(() => this.#onBatch(b)).finally(() => { this.busy--; this.#wake(); }); }
   #hold(at) {
     if (!at) return;
@@ -137,6 +168,34 @@ export class ErKafkaWorker {
     this.flushTimer = setTimeout(() => { this.flushTimer = null; this.#serial(() => { if (this.holdGen === gen) return this.#flush(); }).catch(e => this.log(`[er] delayed publish failed: ${e?.message || e}`)).finally(() => this.#wake()); }, PUBLISH_DELAY_MS);
     this.flushTimer.unref?.();
   }
+  #armMatch() {
+    const gen = ++this.matchGen;
+    clearTimeout(this.matchTimer);
+    this.matchTimer = setTimeout(() => { this.matchTimer = null; this.#serial(() => { if (this.matchGen === gen) return this.#matchAndFlush(); }).catch(e => this.log(`[er] delayed match failed: ${e?.message || e}`)).finally(() => this.#wake()); }, this.matchLingerMs);
+    this.matchTimer.unref?.();
+  }
+  /** One Splink/Duke call for everything buffered, then the offset transaction. Heartbeats keep the group alive. */
+  async #matchAndFlush() {
+    clearTimeout(this.matchTimer); this.matchTimer = null;
+    if (!this.inbox.size && !this.held.size) return;
+    const changes = [...this.inbox.values()];
+    if (changes.length) {
+      const beat = setInterval(() => { this.beat?.().catch(() => {}); }, 1000);
+      const eng = this.er.engine;
+      const saved = eng.cfg.maxBatch;
+      eng.cfg.maxBatch = Math.max(saved || 0, changes.length);
+      let out = [];
+      try {
+        this.m.matchCalls++;
+        out = (await eng.apply(changes)).events;
+        if (await this.er.maybeTrain()) out.push(...(await eng.reindex()).events);
+        this.inbox.clear();
+        for (const c of changes) { const id = c.op === 'remove' ? c.id : c.item?.id; if (id) this.applied.add(id); }
+        acceptEvents(this.pending, out);
+      } finally { eng.cfg.maxBatch = saved; clearInterval(beat); }
+    }
+    await this.#flush();
+  }
   /** latest derived events and every offset held for them, in one transaction */
   async #flush() {
     if (!this.pending.size && !this.held.size) return;
@@ -149,6 +208,8 @@ export class ErKafkaWorker {
   async #onBatch({ batch, resolveOffset, heartbeat, isRunning, isStale }) {
     if (!batch.messages.length || !isRunning() || isStale()) return;
     clearTimeout(this.flushTimer); this.flushTimer = null;
+    clearTimeout(this.matchTimer); this.matchTimer = null; this.matchGen++;
+    this.beat = heartbeat;
     try {
       const changes = [];
       let newest = 0;
@@ -164,14 +225,15 @@ export class ErKafkaWorker {
       }
       this.m.recordChanges += changes.length;
       const last = batch.messages.at(-1).offset;
-      const out = changes.length ? (await this.er.engine.apply(changes)).events : [];
-      if (changes.length && await this.er.maybeTrain()) out.push(...(await this.er.engine.reindex()).events);
-      const onlyThis = this.pending.size === 0;
-      acceptEvents(this.pending, out);
+      for (const c of changes) {
+        const pushed = pushChange(this.inbox, c);
+        if (pushed.kept && this.applied.has(pushed.id)) this.m.redelivered++;
+      }
       this.#hold({ topic: batch.topic, partition: batch.partition, offset: last });
       await heartbeat();
-      if (shouldFlushDerived({ pending: this.pending.size, onlyThis, batchEvents: out.length })) await this.#flush();
-      else this.#arm();
+      if (!this.inbox.size) await this.#flush();
+      else if (shouldMatchNow({ buffered: this.inbox.size, maxRecords: this.matchMaxRecords })) await this.#matchAndFlush();
+      else this.#armMatch();
       resolveOffset(last);
       if (newest) this.m.lastLagMs = Date.now() - newest;
     } finally {}
@@ -214,11 +276,12 @@ export class ErKafkaWorker {
     await this.pub.producer.connect();
   }
   publishOutOfBand(events) { return events.length ? this.#serial(() => this.#commit(events, null)) : Promise.resolve(); }
-  idle() { return this.busy || this.pending.size || this.flushTimer ? new Promise(r => this.waiters.push(r)) : Promise.resolve(); }
+  idle() { return this.busy || this.pending.size || this.inbox.size || this.flushTimer || this.matchTimer ? new Promise(r => this.waiters.push(r)) : Promise.resolve(); }
   stats() { return { groupId: this.groupId, assigned: this.assigned, ...this.m }; }
   async close({ crash = false } = {}) {
     clearTimeout(this.flushTimer); this.flushTimer = null; this.holdGen++;
-    if (!crash) await this.#serial(() => this.#flush()).catch(e => this.log(`[er] flush on close failed: ${e?.message || e}`));
+    clearTimeout(this.matchTimer); this.matchTimer = null; this.matchGen++;
+    if (!crash) await this.#serial(() => this.#matchAndFlush()).catch(e => this.log(`[er] flush on close failed: ${e?.message || e}`));
     await this.consumer?.disconnect().catch(() => {}); if (!crash) await this.pub?.close().catch(() => {}); else await this.pub?.producer?.disconnect().catch(() => {});
   }
 }
