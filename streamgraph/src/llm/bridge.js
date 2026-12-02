@@ -9,7 +9,7 @@ import { AIMessageChunk } from '@langchain/core/messages';
 import { createProviderModel, needsKey, headersFor } from './registry.js';
 import { resolveKeyRef, makeRedactor } from './keys.js';
 import { probeModel, UNTESTED_FLAGS, probeStepMs, mcpCallMs } from './probe.js';
-import { invokeWithTools, structuredSafe } from './fallbacks.js';
+import { applyOllamaThink, invokeWithTools, structuredSafe } from './fallbacks.js';
 import { fromWire, aiToWire, classify, ModelError, ACCESS_REQUIRED_MSG } from './wire.js';
 import { priceFor, costOf } from './prices.js';
 import { localityOf } from './config.js';
@@ -68,10 +68,11 @@ export function createModelBridge({ models, secret, env = process.env, prices = 
     }));
 
   const invokeSchema = { model: z.string(), messages: z.array(z.any()), tools: z.array(z.any()).optional(), toolChoice: z.string().optional(), toolCalling: z.boolean().optional(),
-    responseSchema: z.record(z.string(), z.any()).optional(), structuredOutput: z.string().optional(), timeoutMs: z.number().optional() };
+    responseSchema: z.record(z.string(), z.any()).optional(), structuredOutput: z.string().optional(), timeoutMs: z.number().optional(), think: z.boolean().optional() };
   const invoke = async (args, extra, set) => {
     const b = await build(args.model, 'chat', set);
-    const messages = fromWire(args.messages), opts = callOpts(args, extra);
+    applyOllamaThink(b.model, args.think);
+    const messages = fromWire(args.messages), opts = { ...callOpts(args, extra), ...(typeof args.think === 'boolean' ? { think: args.think } : {}) };
     if (args.responseSchema) { const r = await structuredSafe(b.model, messages, args.responseSchema, { structuredOutput: args.structuredOutput || 'native', ...opts }); return { message: aiToWire(r.raw), parsed: r.parsed, method: r.method }; }
     const m = await invokeWithTools(b.model, messages, args.tools, { toolChoice: args.toolChoice, toolCalling: args.toolCalling, ...opts });
     return { message: aiToWire(m) };
@@ -82,6 +83,7 @@ export function createModelBridge({ models, secret, env = process.env, prices = 
     run(async (args, extra, set) => {
       if (args.tools?.length || args.responseSchema) return invoke(args, extra, set); // tool calls / JSON come back whole
       const b = await build(args.model, 'chat', set);
+      applyOllamaThink(b.model, args.think);
       let full = null, n = 0; const token = extra?._meta?.progressToken;
       for await (const c of await b.model.stream(fromWire(args.messages), callOpts(args, extra))) {
         full = full ? full.concat(c) : c; n++;

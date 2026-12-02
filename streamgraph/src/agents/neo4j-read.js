@@ -3,6 +3,7 @@
 // This module never writes. Sessions use READ access mode and executeRead. The password comes from the environment only
 // and is never put in a query, a log line or an error message.
 import neo4j from 'neo4j-driver';
+import { brokenRetrieve } from './retrieve-query.js';
 
 export const DEFAULT_URI = 'bolt://127.0.0.1:7687';
 export const DEFAULT_DATABASE = 'neo4j';
@@ -10,10 +11,12 @@ export const DEFAULT_USER = 'neo4j';
 export const DEFAULT_PASSWORD_ENV = 'NEO4J_PASSWORD';
 
 const WRITE = /\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|LOAD\s+CSV|FOREACH)\b/i;
-const SKIP_LABELS = new Set(['StreamGraph', 'Resource']);
+/** Generic labels lose to a domain label. StreamGraph is the sync-out system label and is treated the same way. */
+export const GENERIC_LABELS = new Set(['Concept', 'Entity', 'Resource', 'Node', 'StreamGraph']);
 
 const HIGH_CYPHER = `MATCH (n)
 WHERE any(term IN $terms WHERE
+  any(lab IN labels(n) WHERE toLower(lab) = term OR toLower(lab) = term + 's' OR toLower(lab) = term + 'es') OR
   toLower(toString(coalesce(n._key, ''))) CONTAINS term OR
   toLower(toString(coalesce(n.name, ''))) CONTAINS term OR
   toLower(toString(coalesce(n.title, ''))) CONTAINS term OR
@@ -129,15 +132,27 @@ function plain(v) {
   return v;
 }
 
-function pickLabel(labels) {
-  const list = Array.isArray(labels) ? labels.map(String) : [];
-  return list.find(l => !SKIP_LABELS.has(l)) || list[0] || 'Node';
+/** Domain label first. Concept, Entity, Resource, Node and StreamGraph are used only when nothing more specific is present.
+ * STREAMGRAPH_RETRIEVE=broken returns the first label, which is how a Concept label used to hide Vessel. */
+export function pickLabel(labels) {
+  const list = Array.isArray(labels) ? labels.map(String).filter(Boolean) : [];
+  if (brokenRetrieve()) return list[0] || 'Node';
+  const specific = list.filter(l => !GENERIC_LABELS.has(l));
+  return specific[0] || list[0] || 'Node';
+}
+
+/** Display key. _key, key and name win; title, resource and heading are the next fallbacks before the element id. */
+export function nodeKey(props, id) {
+  const p = props || {};
+  for (const k of ['_key', 'key', 'name', 'title', 'resource', 'heading']) {
+    if (p[k] != null && p[k] !== '') return String(p[k]);
+  }
+  return String(id);
 }
 
 function nodeFrom(id, labels, props) {
   const p = plain(props) || {};
-  const key = p._key != null && p._key !== '' ? String(p._key) : (p.key != null && p.key !== '' ? String(p.key) : (p.name != null ? String(p.name) : String(id)));
-  return { id: String(id), label: pickLabel(labels), key, props: p };
+  return { id: String(id), label: pickLabel(labels), key: nodeKey(p, id), props: p };
 }
 
 class Neo4jReadAdapter {

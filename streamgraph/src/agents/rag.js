@@ -231,8 +231,11 @@ async function vectorBonuses({ embed, search, local, embedModel, engine, subject
  * `read` (a node the caller cannot read is neither returned nor walked through), masked fields stay `[hidden]`, and
  * the walk is capped: at most `maxNodes` (hard cap 200), at most `hops` (max 3), and hops are cut back while the cost
  * estimate (explore/shared/cost.js estimateNeighborhood) is over `maxEstMs`.
- * Questions are matched as keyword terms. `config.match: 'substring'` keeps the old whole-string search in row order.
+ * Questions are matched as keyword terms. Plurals are stemmed unless `config.stem` is false.
+ * `config.match: 'substring'` keeps the old whole-string search in row order.
  * `config.source: 'neo4j'` reads a live database with parameterized read-only Cypher. Nothing is written there.
+ * Provenance edges (DERIVED_FROM, DERIVES_FROM, and an edge that carries a source) are followed one step past `hops`,
+ * so a vessel reached as a neighbour still brings its source file without raising the hop cap for every edge.
  */
 export async function graphNeighbourhood({ graph, engine, subject, q, config = {}, embed, search, local, embedModel, vectorBonus, neo4jDriver, env } = {}) {
   const wrong = brokenL4();
@@ -255,7 +258,7 @@ export async function graphNeighbourhood({ graph, engine, subject, q, config = {
     let ordered;
     if (substring) ordered = (await adapter.substringSearch(String(q || ''), 50)).map(node => ({ node, score: 1 }));
     else {
-      const stem = config.stem === true;
+      const stem = config.stem !== false;
       const terms = extractTerms(q, { stem });
       if (!terms.length) ordered = [];
       else {
@@ -288,14 +291,17 @@ export async function graphNeighbourhood({ graph, engine, subject, q, config = {
     const rels = new Map();
     let frontier = seeds.map(s => s.id);
     const edgeLimit = Math.min(20000, Math.max(200, (Number.isFinite(maxNodes) ? maxNodes : 200) * 100));
-    for (let h = 0; h < hops && frontier.length; h++) {
-      const frontierSet = new Set(frontier);
+    const expand = async (ids, { provenanceOnly = false, ignoreCap = false } = {}) => {
+      if (!ids.length) return [];
+      const frontierSet = new Set(ids);
       const next = [];
-      const edges = await adapter.edges(frontier, edgeLimit);
+      const edges = await adapter.edges(ids, edgeLimit);
       const seenEdge = new Set();
       for (const e of edges) {
         if (!e || seenEdge.has(e.id)) continue;
         seenEdge.add(e.id);
+        const provEdge = isProvenance(e);
+        if (provenanceOnly && !provEdge) continue;
         if (!(await can(e.type))) continue;
         const origins = [];
         if (frontierSet.has(e.from)) origins.push(e.from);
@@ -305,19 +311,25 @@ export async function graphNeighbourhood({ graph, engine, subject, q, config = {
           const other = seen.get(otherId) || await adapter.getNode(otherId);
           if (!other || !(await can(other.label))) continue;
           if (!seen.has(otherId)) {
-            if (seen.size >= maxNodes) { capped = true; continue; }
+            const finite = Number.isFinite(maxNodes);
+            const atHard = finite && seen.size >= GRAPH_CAPS.hardMaxNodes;
+            const atSoft = finite && seen.size >= maxNodes;
+            if (atHard || (atSoft && !ignoreCap)) { capped = true; continue; }
             seen.set(otherId, other); next.push(otherId);
           }
           const self = seen.get(id);
           const ov = view(other), sv = view(self);
-          const source = edgeSource(e), prov = isProvenance(e);
+          const source = edgeSource(e);
           const out = e.from === id;
-          addRel(rels, id, { dir: out ? 'out' : 'in', type: e.type, other: `${ov.label} ${ov.key}`, source, prov });
-          addRel(rels, otherId, { dir: out ? 'in' : 'out', type: e.type, other: `${sv.label} ${sv.key}`, source, prov });
+          addRel(rels, id, { dir: out ? 'out' : 'in', type: e.type, other: `${ov.label} ${ov.key}`, source, prov: provEdge });
+          addRel(rels, otherId, { dir: out ? 'in' : 'out', type: e.type, other: `${sv.label} ${sv.key}`, source, prov: provEdge });
         }
       }
-      frontier = next;
-    }
+      return next;
+    };
+    for (let h = 0; h < hops && frontier.length; h++) frontier = await expand(frontier);
+    // One extra provenance step from every node already reached. It does not raise `hops` and does not follow other edges.
+    if (seen.size) await expand([...seen.keys()], { provenanceOnly: true, ignoreCap: true });
     const hits = [...seen.values()].map(node => ({ text: formatHit(view(node), rels.get(node.id)), entity: node.label, source: `graph:${node.id}` }));
     return { hits, nodes: seen.size, hops, capped, estimate };
   } finally {

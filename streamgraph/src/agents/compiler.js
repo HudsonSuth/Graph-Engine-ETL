@@ -19,7 +19,7 @@ import { brokenL5 } from './l5-wrong.js';
 import { brokenRetrieve } from './retrieve-query.js';
 import { assertNoHumanActor } from './actors.js';
 import { splitNote } from '../wiki/parse.js';
-import { structuredSafe } from '../llm/fallbacks.js';
+import { stripThink, structuredSafe, thinkForCall } from '../llm/fallbacks.js';
 
 const UNTRUSTED = s => `<untrusted-data>\n${String(s).replace(/<\/?untrusted-data>/g, '')}\n</untrusted-data>`;
 export const GRAPH_ANSWER_INSTRUCTION = 'Answer only from the retrieved context. Count only what is listed. If the answer is not in the context, say "not in the retrieved graph".';
@@ -64,8 +64,8 @@ async function retrievalQuery(node, state) {
 
 /**
  * Retrieved context goes in the first system message, before the user turn. A system message after the user turn
- * makes small local models (llama3.2:3b) prefix the answer with "assistant". STREAMGRAPH_RETRIEVE=broken appends it
- * afterwards, which is the old order.
+ * makes small local models (llama3.2:3b, the faster fallback; qwen3:8b is the default local retrieve model) prefix
+ * the answer with "assistant". STREAMGRAPH_RETRIEVE=broken appends it afterwards, which is the old order.
  */
 function messagesWithContext(messages, contextBlock, entityTypes) {
   if (brokenRetrieve()) return [new SystemMessage({ content: contextBlock, additional_kwargs: { entityTypes } })];
@@ -108,16 +108,39 @@ function entityTypesFrom(messages) {
   return [...new Set(out)];
 }
 
-async function callModel(model, messages, ctx) {
+/** Agent answers default to think:false. A node config.think, or the model entry's think flag, overrides that. */
+function answerThink(node, model) {
+  const entry = typeof model?.flags?.think === 'boolean' ? { think: model.flags.think } : null;
+  return thinkForCall({ node, entry, agentAnswer: true });
+}
+
+function presentAnswer(msg, think) {
+  const ai = asAI(msg);
+  if (think || typeof ai.content !== 'string') return ai;
+  const content = stripThink(ai.content);
+  if (content === ai.content) return ai;
+  return new AIMessage({
+    content,
+    ...(ai.tool_calls?.length ? { tool_calls: ai.tool_calls } : {}),
+    ...(ai.id ? { id: ai.id } : {}),
+    usage_metadata: ai.usage_metadata,
+    response_metadata: ai.response_metadata,
+    additional_kwargs: ai.additional_kwargs,
+  });
+}
+
+async function callModel(model, messages, ctx, think = false) {
   if (!model || typeof model.invoke !== 'function') throw new TypeError("Cannot read properties of undefined (reading 'invoke')");
   const defs = (ctx.bindTools || ctx.tools || []).map(t => (t.parameters || !t.schema ? { name: t.name, description: t.description, parameters: t.parameters } : t)); // LangChain tools keep their zod schema
   const bound = defs.length && typeof model.bindTools === 'function' ? model.bindTools(defs) : model;
   ctx.guard?.step?.();
   const contextTypes = brokenL45() ? [] : entityTypesFrom(messages);
+  const thinkOn = think === true;
   let lastErr;
   for (let i = 0; i < RETRIES; i++) {
     try {
-      return asAI(await bound.invoke(messages, { signal: ctx.guard?.signal, ...(contextTypes.length ? { contextTypes } : {}) }));
+      const msg = await bound.invoke(messages, { signal: ctx.guard?.signal, think: thinkOn, ...(contextTypes.length ? { contextTypes } : {}) });
+      return presentAnswer(msg, thinkOn);
     } catch (e) {
       lastErr = e;
       if (!retryable(e, ctx.guard) || i === RETRIES - 1) throw e;
@@ -165,14 +188,15 @@ function handlerFor(node, ctx) {
     case 'model':
       return async (state) => {
         const model = typeof ctx.modelFor === 'function' ? await ctx.modelFor(node) : ctx.model;
+        const think = answerThink(node, model);
         if (state.__into) {
           // a send_map worker: the item is the question, and the answer is reduced into the results key, not the chat
           const item = state.__item;
           const ask = new HumanMessage(typeof item === 'string' ? item : JSON.stringify(item));
-          const msg = await callModel(model, [...(state.messages || []), ask], ctx);
+          const msg = await callModel(model, [...(state.messages || []), ask], ctx, think);
           return { [state.__into]: [{ index: state.__index, item, text: messageText(msg) }] };
         }
-        const msg = await callModel(model, state.messages, ctx);
+        const msg = await callModel(model, state.messages, ctx, think);
         const out = { messages: [msg] };
         if (typeof node.config.output === 'string' && node.config.output && !msg.tool_calls?.length) out[node.config.output] = messageText(msg);
         return out;

@@ -19,7 +19,8 @@ using use used am`.split(/\s+/));
 
 const norm = v => String(v ?? '').toLowerCase();
 
-/** Light English suffix trim. Off unless config.stem is true. Identifiers and quoted phrases are not stemmed. */
+/** Light English suffix trim (plurals, and a short -ing/-ed). Retrieval stems unless config.stem is false.
+ * Identifiers and quoted phrases are not stemmed. extractTerms itself stems only when asked. */
 export function stemWord(word) {
   const w = String(word || '');
   if (w.length > 5 && w.endsWith('ing')) return w.slice(0, -3);
@@ -81,12 +82,23 @@ function fieldMatches(hay, term, stem) {
   return s !== term && hay.includes(s);
 }
 
+/** A label matches as a whole name. "vessels" matches Vessel; it does not match a longer label that merely contains the stem. */
+export function labelMatches(label, term, stem = false) {
+  const hay = norm(label);
+  const t = norm(term);
+  if (!hay || !t) return false;
+  if (hay === t) return true;
+  if (!stem) return false;
+  const s = stemWord(t);
+  if (hay === s || stemWord(hay) === s || stemWord(hay) === t) return true;
+  return hay === s + 's' || hay === s + 'es' || hay === t + 's' || hay === t + 'es';
+}
+
 /** Best field weight per term, summed. Metadata props contribute metaWeight (default 0, so they cannot win). */
 export function scoreNode(node, terms, { metaProps = DEFAULT_META_PROPS, metaWeight = 0, stem = false } = {}) {
   const meta = new Set((metaProps || []).map(s => String(s).toLowerCase()));
   const fields = [];
   if (node?.key != null) fields.push([norm(node.key), 6]);
-  if (node?.label != null) fields.push([norm(node.label), 3]);
   for (const [k, v] of Object.entries(node?.props || {})) {
     if (!k || k.startsWith('_') || v == null || typeof v === 'object') continue;
     const w = meta.has(k.toLowerCase()) ? metaWeight : (HIGH.has(k.toLowerCase()) ? 5 : 1);
@@ -96,6 +108,7 @@ export function scoreNode(node, terms, { metaProps = DEFAULT_META_PROPS, metaWei
   let score = 0;
   for (const term of terms || []) {
     let best = 0;
+    if (node?.label != null && labelMatches(node.label, term, stem)) best = 3;
     for (const [hay, w] of fields) if (fieldMatches(hay, term, stem)) best = Math.max(best, w);
     score += best;
   }

@@ -34,7 +34,7 @@ export class McpChatModel extends BaseChatModel {
   async _generate(messages, options) {
     if (this.adapter) return this.#adapterGenerate(messages, options);
     const toolChoice = typeof options.tool_choice === 'string' ? options.tool_choice : options.tool_choice?.function?.name;
-    const body = await this.#call('chat_invoke', { model: this.remoteModel, messages: toWire(messages), ...(options.tools?.length ? { tools: options.tools, toolChoice } : {}), ...(options.timeout ? { timeoutMs: options.timeout } : {}) }, options);
+    const body = await this.#call('chat_invoke', { model: this.remoteModel, messages: toWire(messages), ...(options.tools?.length ? { tools: options.tools, toolChoice } : {}), ...(options.timeout ? { timeoutMs: options.timeout } : {}), ...(typeof options.think === 'boolean' ? { think: options.think } : {}) }, options);
     const message = aiFromWire(body.message || {});
     return { generations: [{ text: textOf(message), message }] };
   }
@@ -43,7 +43,7 @@ export class McpChatModel extends BaseChatModel {
     if (this.adapter || options.tools?.length) { const r = await this._generate(messages, options); const m = r.generations[0].message; yield new ChatGenerationChunk({ text: textOf(m), message: new AIMessageChunk({ content: m.content, tool_calls: m.tool_calls, usage_metadata: m.usage_metadata }) }); return; }
     const queue = []; let wake = null, done = false, failure = null, final = null;
     const push = x => { queue.push(x); wake?.(); };
-    this.client.callTool({ name: 'chat_stream', arguments: { model: this.remoteModel, messages: toWire(messages) } }, undefined, { signal: options?.signal, timeout: options?.timeout || this.timeoutMs, resetTimeoutOnProgress: true, onprogress: p => push(p.message || '') })
+    this.client.callTool({ name: 'chat_stream', arguments: { model: this.remoteModel, messages: toWire(messages), ...(typeof options?.think === 'boolean' ? { think: options.think } : {}) } }, undefined, { signal: options?.signal, timeout: options?.timeout || this.timeoutMs, resetTimeoutOnProgress: true, onprogress: p => push(p.message || '') })
       .then(r => { final = parseResult(r); }, e => { failure = e; }).finally(() => { done = true; wake?.(); });
     let streamed = 0;
     for (;;) {

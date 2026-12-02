@@ -95,7 +95,7 @@ test('Neo4j retrieval is parameterized and read-only, and ABAC drops an unreadab
     assert.match(body, /DERIVED_FROM/);
     assert.match(body, /wiki\/readme\.md/);
     assert.doesNotMatch(body, /neo4j-live-secret-phrase/);
-    assert.doesNotMatch(body, /streamgraph\.local/);
+    assert.match(body, /key: component/);
   } finally { console.log = orig; }
   assert.ok(calls.some(c => c.kind === 'session' && c.opts.defaultAccessMode === neo4j.session.READ));
   assert.equal(calls.some(c => c.write), false);
@@ -110,6 +110,66 @@ test('Neo4j retrieval is parameterized and read-only, and ABAC drops an unreadab
   for (const q of seeded) assert.match(q.cypher, /\$terms/);
   assert.ok(seeded.some(q => q.params.terms.includes('streamgraph')));
   assert.equal(logs.join('\n').includes('from-env'), false);
+});
+
+test('Neo4j keyword search matches labels, keeps the domain label, and reaches provenance at hops 1', async () => {
+  const index = { id: 'idx', labels: ['Index'], props: { _key: 'vessels', name: 'Vessels' } };
+  const vessel = { id: 'v1', labels: ['Concept', 'Vessel'], props: { title: 'ABML EVA', mmsi: '229068000' } };
+  const vesselsFile = { id: 'sv', labels: ['Source'], props: { resource: 'demo/maritime/vessels.csv' } };
+  const positionsFile = { id: 'sp', labels: ['Source'], props: { title: 'demo/maritime/positions.csv' } };
+  const port = { id: 'p1', labels: ['Port'], props: { name: 'Norfolk' } };
+  const nodes = [index, vessel, vesselsFile, positionsFile, port];
+  const edges = [
+    { id: 'e-link', type: 'LINKS_TO', from: 'idx', to: 'v1', props: {}, fromLabels: index.labels, fromProps: index.props, toLabels: vessel.labels, toProps: vessel.props },
+    { id: 'e-v', type: 'DERIVES_FROM', from: 'v1', to: 'sv', props: {}, fromLabels: vessel.labels, fromProps: vessel.props, toLabels: vesselsFile.labels, toProps: vesselsFile.props },
+    { id: 'e-p', type: 'DERIVED_FROM', from: 'v1', to: 'sp', props: {}, fromLabels: vessel.labels, fromProps: vessel.props, toLabels: positionsFile.labels, toProps: positionsFile.props },
+    { id: 'e-port', type: 'LINKS_TO', from: 'v1', to: 'p1', props: {}, fromLabels: vessel.labels, fromProps: vessel.props, toLabels: port.labels, toProps: port.props },
+  ];
+  const calls = [];
+  const driver = {
+    session() {
+      calls.push({ kind: 'session', mode: neo4j.session.READ });
+      return {
+        executeRead: async work => work({
+          run: async (cypher, params) => {
+            calls.push({ cypher, params });
+            if (/RETURN count\(n\)/.test(cypher)) return { records: [rec({ c: nodes.length })] };
+            if (/RETURN count\(e\)/.test(cypher)) return { records: [rec({ c: edges.length })] };
+            if (/AS degree/.test(cypher)) return { records: (params.ids || []).map(id => rec({ id, degree: 1 })) };
+            if (/type\(e\)/.test(cypher)) return { records: edges.map(rec) };
+            if (/elementId\(n\) = \$id/.test(cypher)) {
+              const one = nodes.find(n => n.id === params.id);
+              return { records: one ? [rec(one)] : [] };
+            }
+            return { records: nodes.map(n => rec(n)) };
+          },
+        }),
+        executeWrite: async () => { throw new Error('write was called'); },
+        close: async () => {},
+      };
+    },
+    close: async () => {},
+  };
+  const r = await graphNeighbourhood({
+    q: 'vessels',
+    config: { source: 'neo4j', hops: 1, seeds: 1 },
+    neo4jDriver: driver,
+    env: {},
+  });
+  const body = textOf(r.hits);
+  assert.equal(r.hops, 1);
+  assert.match(body, /type: Vessel/);
+  assert.doesNotMatch(body, /type: Concept/);
+  assert.match(body, /ABML EVA/);
+  assert.match(body, /demo\/maritime\/vessels\.csv/);
+  assert.match(body, /demo\/maritime\/positions\.csv/);
+  assert.doesNotMatch(body, /Norfolk/);
+  const seeded = calls.filter(c => Array.isArray(c.params?.terms));
+  assert.ok(seeded.length >= 1);
+  assert.ok(seeded.some(c => /labels\(n\)/.test(c.cypher) && /toLower\(lab\) = term/.test(c.cypher)));
+  assert.equal(seeded.some(c => /toLower\(lab\) CONTAINS/.test(c.cypher)), false);
+  assert.ok(seeded.some(c => c.params.terms.includes('vessel')));
+  assert.equal(calls.some(c => /\b(CREATE|MERGE|DELETE|SET)\b/i.test(c.cypher || '')), false);
 });
 
 test('live Neo4j graph retrieval ranks keywords and applies ABAC without writing', { skip: !process.env.STREAMGRAPH_NEO4J_LIVE, timeout: 120000 }, async () => {

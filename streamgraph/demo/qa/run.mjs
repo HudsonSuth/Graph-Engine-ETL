@@ -54,10 +54,13 @@ function installedTag(tags, want) {
   return null;
 }
 
+/** Installed tags tried when the configured chat model is absent. qwen3:8b is the default; llama3.2:3b is the faster fallback. */
+export const LOCAL_CHAT_PREFERENCE = ['qwen3:8b', 'llama3.2:3b'];
+
 /**
  * Pick the Ollama chat tag. `--ollama-model` wins. Otherwise the configured default (models.json defaults.chat,
- * otherwise local-llama's tag) wins when it is installed. The first non-embedding tag is only a fallback, and the
- * caller logs that choice.
+ * otherwise local-llama's tag) wins when it is installed. Then qwen3:8b, then llama3.2:3b, then the first other
+ * chat tag. The caller logs that choice.
  */
 export function chooseOllamaChat({ tags = [], requested, configured } = {}) {
   const chat = tags.filter(t => !/embed/i.test(t));
@@ -68,7 +71,16 @@ export function chooseOllamaChat({ tags = [], requested, configured } = {}) {
   }
   const preferred = installedTag(tags, configured);
   if (preferred) return { tag: preferred, reason: `configured default${configured ? ` (${configured})` : ''}` };
-  if (!chat.length) return { error: 'Ollama has no chat model. Pull one first, for example: ollama pull llama3.2:3b' };
+  for (const want of LOCAL_CHAT_PREFERENCE) {
+    const tag = installedTag(tags, want);
+    if (!tag) continue;
+    const warning = configured
+      ? `configured chat model "${configured}" is not installed; using "${tag}". Pass --ollama-model or pull ${configured}.`
+      : `no configured chat model; using "${tag}". Pass --ollama-model to choose one.`;
+    const reason = want === 'qwen3:8b' ? 'default local model qwen3:8b' : 'faster fallback llama3.2:3b';
+    return { tag, reason, warning };
+  }
+  if (!chat.length) return { error: 'Ollama has no chat model. Pull one first, for example: ollama pull qwen3:8b (llama3.2:3b is the faster fallback)' };
   const warning = configured
     ? `configured chat model "${configured}" is not installed; using "${chat[0]}". Pass --ollama-model or pull ${configured}.`
     : `no configured chat model; using "${chat[0]}". Pass --ollama-model to choose one.`;
@@ -127,7 +139,9 @@ export async function runQa(o = {}) {
     const chat = choice.tag;
     const emb = await pickEmbed(url, tags, o.embedModel);
     const loc = isLoopback(url) ? { locality: 'local' } : {};
-    cfg.models['local-llama'] = { ...cfg.models['local-llama'], provider: 'ollama', model: chat, baseURL: url, transport: 'inproc', ...loc };
+    const prev = cfg.models['local-llama'] || {};
+    const think = typeof prev.think === 'boolean' ? prev.think : (typeof prev.options?.think === 'boolean' ? prev.options.think : false);
+    cfg.models['local-llama'] = { ...prev, provider: 'ollama', model: chat, baseURL: url, transport: 'inproc', ...loc, options: { ...(prev.options || {}), think } };
     if (!isLoopback(url)) delete cfg.models['local-llama'].locality;
     embedName = `ollama-${emb.replace(/[^\w.-]/g, '-')}`;
     cfg.models[embedName] = { provider: 'ollama', kind: 'embed', model: emb, baseURL: url, transport: 'inproc', ...loc };

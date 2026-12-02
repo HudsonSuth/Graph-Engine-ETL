@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { loadModels, saveModels, localityOf, resolveModelRef, checkNodeModelConfig, effectiveLimits, assertModelsPatchAllowed, validateModels, writeJson } from './config.js';
+import { thinkForCall } from './fallbacks.js';
 import { createProviderModel, baseURLOf, headersFor, HOSTED_PRESETS } from './registry.js';
 import { importCatalog } from './catalog.js';
 import { resolveKeyRef, makeRedactor } from './keys.js';
@@ -124,9 +125,15 @@ export function createHarness({ dataDir, secret, env = process.env, engine, emit
     models: cfg, prices, probes,
     /** Chat model for a flow node. ctx: { flowId, nodeId, subject, flow, node, guard, actor, contextTypes } */
     async getChatModel(ref, ctx = {}) {
-      const { c, name, entry, viaDefault } = lookup(ref, ctx, 'chat');
+      const looked = lookup(ref, ctx, 'chat');
+      const { c, name, viaDefault } = looked;
+      let { entry } = looked;
+      const think = thinkForCall({ node: ctx.node, entry, agentAnswer: ctx.node?.type === 'model' });
+      if (typeof think === 'boolean' && entry.provider === 'ollama' && (entry.kind || 'chat') === 'chat') {
+        entry = { ...entry, options: { ...(entry.options || {}), think } };
+      }
       const redact = makeRedactor(), cached = probes()[name];
-      const flags = WRONG() ? UNTESTED_FLAGS() : { ...(entry.capabilities || {}), ...(cached || {}) };
+      const flags = WRONG() ? UNTESTED_FLAGS() : { ...(entry.capabilities || {}), ...(cached || {}), ...(typeof think === 'boolean' ? { think } : {}) };
       const base = baseURLOf(entry) || entry.url || (entry.provider === 'ollama' ? (ollamaURL || 'http://127.0.0.1:11434') : null);
       return new MeteredModel({ name, model: entry.model, provider: entry.provider, transport: transportOf(entry), locality: localityOf(entry, c), flags, flowId: ctx.flowId, nodeId: ctx.nodeId, actor: ctx.actor, viaDefault, baseHost: base ? new URL(base).host : null },
         { factory: factoryFor(name, entry, 'chat', redact), engine, subject: ctx.subject, guard: ctx.guard, meter, price: priceFor(prices(), entry), redact: s => redactAll(redact(s)), log: safeLog, contextTypes: ctx.contextTypes, flowBudget: ctx.flow?.budget });
