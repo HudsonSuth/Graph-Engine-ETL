@@ -94,6 +94,14 @@ jobs:
             if (n !== 0) process.exit(1);
           } finally { await session.close(); await driver.close(); }
           EOF
+      - name: live graph retrieval (read-only, fixture labels only)
+        env:
+          STREAMGRAPH_NEO4J_LIVE: "1"
+          NEO4J_PASSWORD: ci-only-not-a-secret
+          NEO4J_DATABASE: neo4j
+          NEO4J_URI: bolt://127.0.0.1:7687
+          NEO4J_URL: bolt://127.0.0.1:7687
+        run: node --test --test-force-exit --test-concurrency=1 test/retrieve-neo4j.test.js
 
   opensearch:
     name: OpenSearch tests (3.9.0, k-NN)

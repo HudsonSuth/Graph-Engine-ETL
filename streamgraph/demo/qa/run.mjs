@@ -39,7 +39,7 @@ export const QUESTIONS = [
   'Which ports are in the maritime demo pack?',
   'What happened in the Hampton Roads incident on 1 January 2018?',
 ];
-const SYSTEM = 'Answer the question using only the retrieved context. Cite every fact with its source in square brackets, '
+export const SYSTEM = 'Answer the question using only the retrieved context. Cite every fact with its source in square brackets, '
   + 'for example [wiki/maritime-kb/README.md]. If the context does not answer the question, say you do not know.';
 export const CORPUS = [
   { folder: join(ROOT, 'wiki'), prefix: 'wiki', label: 'WikiPage' },
@@ -47,13 +47,47 @@ export const CORPUS = [
   { folder: join(HERE, 'restricted'), prefix: 'restricted', label: 'IncidentReport' },
 ];
 
-async function pickOllama(url, want, re, what) {
-  let tags;
-  try { const r = await fetch(new URL('/api/tags', url), { signal: AbortSignal.timeout(5000) }); tags = (await r.json()).models?.map(m => m.name) || []; }
-  catch { throw Object.assign(new Error(`default model unreachable: Ollama did not answer at ${url}. Start it (ollama serve), pass --ollama-url, or use --fake. No other model was tried.`), { code: 'unreachable' }); }
-  const list = tags.filter(t => re.test(t));
-  const tag = want ? (tags.includes(want) || tags.includes(`${want}:latest`) ? want : null) : list[0];
-  if (!tag) throw new Error(`Ollama at ${url} has no ${what}${want ? ` named ${want}` : ''}. Pull one first, for example: ollama pull ${what === 'embedding model' ? 'nomic-embed-text' : 'llama3.2:3b'}`);
+function installedTag(tags, want) {
+  if (!want) return null;
+  if (tags.includes(want)) return want;
+  if (tags.includes(`${want}:latest`)) return `${want}:latest`;
+  return null;
+}
+
+/**
+ * Pick the Ollama chat tag. `--ollama-model` wins. Otherwise the configured default (models.json defaults.chat,
+ * otherwise local-llama's tag) wins when it is installed. The first non-embedding tag is only a fallback, and the
+ * caller logs that choice.
+ */
+export function chooseOllamaChat({ tags = [], requested, configured } = {}) {
+  const chat = tags.filter(t => !/embed/i.test(t));
+  if (requested) {
+    const tag = installedTag(tags, requested);
+    if (!tag) return { error: `Ollama has no chat model named ${requested}. Pull it first, for example: ollama pull ${requested}` };
+    return { tag, reason: '--ollama-model' };
+  }
+  const preferred = installedTag(tags, configured);
+  if (preferred) return { tag: preferred, reason: `configured default${configured ? ` (${configured})` : ''}` };
+  if (!chat.length) return { error: 'Ollama has no chat model. Pull one first, for example: ollama pull llama3.2:3b' };
+  const warning = configured
+    ? `configured chat model "${configured}" is not installed; using "${chat[0]}". Pass --ollama-model or pull ${configured}.`
+    : `no configured chat model; using "${chat[0]}". Pass --ollama-model to choose one.`;
+  return { tag: chat[0], reason: 'first installed chat model', warning };
+}
+
+async function ollamaTags(url) {
+  try {
+    const r = await fetch(new URL('/api/tags', url), { signal: AbortSignal.timeout(5000) });
+    return (await r.json()).models?.map(m => m.name) || [];
+  } catch {
+    throw Object.assign(new Error(`default model unreachable: Ollama did not answer at ${url}. Start it (ollama serve), pass --ollama-url, or use --fake. No other model was tried.`), { code: 'unreachable' });
+  }
+}
+
+async function pickEmbed(url, tags, want) {
+  const list = tags.filter(t => /embed/i.test(t));
+  const tag = want ? installedTag(tags, want) : list[0];
+  if (!tag) throw new Error(`Ollama at ${url} has no embedding model${want ? ` named ${want}` : ''}. Pull one first, for example: ollama pull nomic-embed-text`);
   return tag;
 }
 
@@ -74,7 +108,7 @@ export async function runQa(o = {}) {
   const env = { ...process.env }, llmLog = [];
   const h = createHarness({ dataDir, engine, env, ollamaURL: o.ollamaUrl, log: l => llmLog.push(l) });
   const cfg = h.models();
-  let chatName, embedName, note;
+  let chatName, embedName, note, ollamaChat = null, chatReason = null;
   if (o.fake) {
     const fx = await import('../../test/fixtures/fake-chat-model.js');
     env.SG_FAKE_KEY = fx.GOOD_KEY;
@@ -85,14 +119,21 @@ export async function runQa(o = {}) {
     chatName = 'fake-local'; note = 'fake models (deterministic, no network)';
   } else {
     const url = o.ollamaUrl || cfg.models['local-llama']?.baseURL || OLLAMA_URL;
-    const chat = await pickOllama(url, o.ollamaModel, /^(?!.*embed)/i, 'chat model');
-    const emb = await pickOllama(url, o.embedModel, /embed/i, 'embedding model');
+    const tags = await ollamaTags(url);
+    const configured = cfg.models?.[cfg.defaults?.chat]?.model || cfg.models?.['local-llama']?.model || null;
+    const choice = chooseOllamaChat({ tags, requested: o.ollamaModel, configured });
+    if (choice.error) throw new Error(`Ollama at ${url}: ${choice.error}`);
+    if (choice.warning) console.warn(`Document Q&A: ${choice.warning}`);
+    const chat = choice.tag;
+    const emb = await pickEmbed(url, tags, o.embedModel);
     const loc = isLoopback(url) ? { locality: 'local' } : {};
     cfg.models['local-llama'] = { ...cfg.models['local-llama'], provider: 'ollama', model: chat, baseURL: url, transport: 'inproc', ...loc };
     if (!isLoopback(url)) delete cfg.models['local-llama'].locality;
     embedName = `ollama-${emb.replace(/[^\w.-]/g, '-')}`;
     cfg.models[embedName] = { provider: 'ollama', kind: 'embed', model: emb, baseURL: url, transport: 'inproc', ...loc };
-    chatName = 'local-llama'; note = `Ollama ${chat} + ${emb} at ${url}`;
+    chatName = 'local-llama'; ollamaChat = chat; chatReason = choice.reason;
+    note = `Ollama chat model ${chat} (${choice.reason}) + embedding ${emb} at ${url}`;
+    log(`Chat model: ${chat} (${choice.reason})`);
   }
   h.saveModels(cfg, { isAdmin: true }); // this CLI is the admin's own workspace
   log(`Document Q&A · ${note} · as ${as}`);
@@ -145,7 +186,7 @@ export async function runQa(o = {}) {
       answers.push({ question: q, answer, sources, cited, types: [...new Set(hits.map(x => x.entity))], status: r.status, generated: true, verified: false });
       log(`\nQ: ${q}\nA (generated, unverified): ${answer.slice(0, 600)}${answer.length > 600 ? '…' : ''}\nSources: ${sources.join(', ') || '(none readable)'}`);
     }
-    const out = { as, note, chat: chatName, embed: embedName, chunks: docs.length, index: { ...store.meta(), count: store.count(), built: indexed, reindexed }, skipped, failed, answers, warnings, seconds: (Date.now() - t0) / 1000, harnessLog: llmLog };
+    const out = { as, note, chat: chatName, ...(ollamaChat ? { ollamaChat, chatReason } : {}), embed: embedName, chunks: docs.length, index: { ...store.meta(), count: store.count(), built: indexed, reindexed }, skipped, failed, answers, warnings, seconds: (Date.now() - t0) / 1000, harnessLog: llmLog };
     if (o.json) writeFileSync(o.json, JSON.stringify(out, null, 2));
     return out;
   } finally { store.close(); await h.close(); }

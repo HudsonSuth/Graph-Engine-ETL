@@ -99,6 +99,10 @@ export class FakeChatModel extends BaseChatModel {
       return new AIMessage(JSON.stringify(out));
     }
     if (messages.some(hasImage)) return new AIMessage('I see 1 image.');
+    // Retrieved context is a system message before the user turn. Echo it with the answer so offline demos still cite sources.
+    const blob = messages.map(textOf).join('\n');
+    const at = blob.indexOf('Retrieved context:');
+    if (at >= 0) return new AIMessage(`echo: ${lastText}\n${blob.slice(at)}`);
     return new AIMessage(`echo: ${lastText}`);
   }
   #usage(messages, m) { if (!this.usage) return; const i = Math.ceil(messages.map(textOf).join('').length / 4), o = Math.ceil(textOf(m).length / 4) + (m.tool_calls?.length ? 5 : 0); m.usage_metadata = { input_tokens: i, output_tokens: o, total_tokens: i + o }; }
