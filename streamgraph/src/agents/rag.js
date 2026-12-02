@@ -4,17 +4,22 @@
 import { brokenL45 } from '../llm/l45-wrong.js';
 import { brokenL4 } from './l4-wrong.js';
 import { estimateNeighborhood, shapeOf } from '../../explore/shared/cost.js';
-
-const MASK = '[hidden]';
+import { MASK } from '../abac/engine.js';
+import { extractTerms, metaList, metaWeightOf, rankCandidates, substringMode } from './retrieve-query.js';
+import { openNeo4jAdapter } from './neo4j-read.js';
 
 function snippet(r) {
   if (typeof r === 'string') return r;
   if (!r || typeof r !== 'object') return String(r ?? '');
+  // Masked values stay in the text as [hidden] so the model can see that a field exists and was withheld.
   const props = Object.entries(r.props || {})
-    .filter(([k, v]) => !k.startsWith('_') && !Array.isArray(v) && v !== MASK && v != null && typeof v !== 'object')
-    .map(([k, v]) => `${k}: ${v}`).join('; ');
+    .filter(([k, v]) => !k.startsWith('_') && !Array.isArray(v) && v != null && typeof v !== 'object')
+    .map(([k, v]) => `${k}: ${v === MASK ? '[hidden]' : v}`).join('; ');
   const head = [r.label, r.key].filter(Boolean).join(' ');
-  return props ? `${head} — ${props}` : (head || r.id || JSON.stringify(r));
+  const typed = (r.label || r.key) ? `type: ${r.label || ''}; key: ${r.key ?? ''}` : '';
+  const body = [typed, props].filter(Boolean).join('; ');
+  if (head && body) return `${head} — ${body}`;
+  return head || body || r.id || JSON.stringify(r);
 }
 
 export function hitOf(d) {
@@ -112,71 +117,212 @@ function docHits(list) {
   return (list || []).map(x => (Array.isArray(x) ? x[0] : x)).map(d => ({ text: d.pageContent, entity: d.metadata?.label || null, label: d.metadata?.label || null, source: d.metadata?.source || null, node_id: String(d.metadata?.source || '').startsWith('graph:') ? d.metadata.source.slice(6) : null }));
 }
 
-const GRAPH_CAPS = { maxNodes: 25, hardMaxNodes: 200, hops: 1, maxHops: 3, seeds: 3, maxEstMs: 2000 };
+const GRAPH_CAPS = { maxNodes: 25, hardMaxNodes: 200, hops: 1, maxHops: 3, seeds: 3, maxEstMs: 2000, scan: 500, scanHard: 5000 };
+const PROVENANCE = /^(derived_from|derives_from|source|sourced_from|has_source|provenance|from_source)$/i;
+
+function memoryAdapter(graph) {
+  const edgesOf = graph.db.prepare('SELECT id FROM edges WHERE src=? OR dst=?');
+  return {
+    async counts() { return graph.counts(); },
+    async degrees(ids) { return ids.map(id => edgesOf.all(id, id).length); },
+    async substringSearch(q, limit) { return graph.search(String(q || ''), limit) || []; },
+    async keywordCandidates() { return graph.nodes(); },
+    async edges(ids) {
+      const out = [];
+      const seen = new Set();
+      for (const id of ids) for (const row of edgesOf.all(id, id)) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        const e = graph.getEdge(row.id);
+        if (e) out.push(e);
+      }
+      return out;
+    },
+    async getNode(id) { return graph.getNode(id); },
+    async close() {},
+  };
+}
+
+async function openAdapter({ graph, config, neo4jDriver, env }) {
+  const source = config.source || 'graph';
+  switch (source) {
+    case 'graph':
+      if (!graph || typeof graph.search !== 'function' || !graph.db) return null;
+      return memoryAdapter(graph);
+    case 'neo4j':
+      return openNeo4jAdapter({ config, env, driver: neo4jDriver || null });
+    default: {
+      const unexpected = source;
+      throw new Error(`Unknown retrieve source "${unexpected}"`);
+    }
+  }
+}
+
+function edgeSource(e) {
+  const p = e?.props || {};
+  for (const k of ['source', 'provenance', 'url']) {
+    if (typeof p[k] === 'string' && p[k] && p[k] !== MASK) return p[k];
+  }
+  return '';
+}
+
+function isProvenance(e) {
+  if (PROVENANCE.test(String(e?.type || ''))) return true;
+  return edgeSource(e) !== '';
+}
+
+function addRel(rels, id, rel) {
+  if (!rels.has(id)) rels.set(id, []);
+  const list = rels.get(id);
+  const sig = `${rel.dir}|${rel.type}|${rel.other}|${rel.source || ''}`;
+  if (list.some(r => r.sig === sig)) return;
+  list.push({ ...rel, sig });
+}
+
+function relText(r) {
+  return `${r.dir} ${r.type} ${r.dir === 'in' ? '<-' : '->'} ${r.other}${r.source ? ` (source: ${r.source})` : ''}`;
+}
+
+function formatHit(viewNode, relList) {
+  const lines = [...(relList || [])].sort((a, b) => a.sig.localeCompare(b.sig));
+  const links = lines.map(relText);
+  const prov = lines.filter(r => r.prov).map(relText);
+  let text = snippet(viewNode);
+  if (links.length) text += ` | links: ${links.join('; ')}`;
+  if (prov.length) text += ` | provenance: ${prov.join('; ')}`;
+  return text;
+}
+
+async function vectorBonuses({ embed, search, local, embedModel, engine, subject, graph, text }) {
+  if (typeof embed !== 'function') return new Map();
+  let vec;
+  try { vec = await embed(String(text || '')); }
+  catch { return new Map(); }
+  const labels = engine && subject ? await readableLabels(engine, subject, graph).catch(() => null) : null;
+  const opts = { labels, embedModel };
+  const bonus = new Map();
+  const take = hits => {
+    for (const h of hits || []) {
+      const pair = Array.isArray(h);
+      const doc = pair ? h[0] : h;
+      const score = pair ? Number(h[1]) : Number(doc?.score ?? h?.score);
+      const src = doc?.metadata?.source || doc?.source || '';
+      const id = doc?.metadata?.id || doc?.node_id || (String(src).startsWith('graph:') ? String(src).slice(6) : null);
+      if (!id || !Number.isFinite(score)) continue;
+      const prev = bonus.get(id);
+      if (prev == null || score > prev) bonus.set(id, score);
+    }
+  };
+  if (typeof search === 'function') {
+    try {
+      const hits = await search(vec, 20, opts);
+      if (Array.isArray(hits) && hits.length) { take(hits); return bonus; }
+    } catch { /* the local store is the fallback */ }
+  }
+  if (local && typeof local.similaritySearchVectorWithScore === 'function') {
+    try { take(await local.similaritySearchVectorWithScore(vec, 20, opts)); }
+    catch { /* text ranking stands */ }
+  }
+  return bonus;
+}
 
 /**
- * Graph-RAG (plan §10, A4.4): seed text search, then the neighbourhood around the seeds. Every node and edge type is
- * checked for `read` (nodes the caller cannot read are neither returned nor walked through), masked fields stay
- * masked, and the walk is capped: at most `maxNodes` (hard cap 200), at most `hops` (max 3), and hops are cut back
- * while the cost estimate (explore/shared/cost.js estimateNeighborhood) is over `maxEstMs`.
+ * Graph-RAG (plan §10, A4.4): rank seed nodes, then walk the neighbourhood. Every node and edge type is checked for
+ * `read` (a node the caller cannot read is neither returned nor walked through), masked fields stay `[hidden]`, and
+ * the walk is capped: at most `maxNodes` (hard cap 200), at most `hops` (max 3), and hops are cut back while the cost
+ * estimate (explore/shared/cost.js estimateNeighborhood) is over `maxEstMs`.
+ * Questions are matched as keyword terms. `config.match: 'substring'` keeps the old whole-string search in row order.
+ * `config.source: 'neo4j'` reads a live database with parameterized read-only Cypher. Nothing is written there.
  */
-export async function graphNeighbourhood({ graph, engine, subject, q, config = {} }) {
+export async function graphNeighbourhood({ graph, engine, subject, q, config = {}, embed, search, local, embedModel, vectorBonus, neo4jDriver, env } = {}) {
   const wrong = brokenL4();
   const maxNodes = wrong ? Infinity : Math.min(Number(config.maxNodes) || GRAPH_CAPS.maxNodes, GRAPH_CAPS.hardMaxNodes);
   let hops = Math.max(1, Math.min(Number(config.hops) || GRAPH_CAPS.hops, GRAPH_CAPS.maxHops));
-  if (!graph || typeof graph.search !== 'function' || !graph.db) return { hits: [], nodes: 0, hops: 0, capped: false, estimate: null };
-  const ok = new Map();
-  const can = async (entity) => {
-    if (wrong || !engine || !subject) return true;
-    if (!ok.has(entity)) ok.set(entity, (await engine.decide({ ...who(subject), action: 'read', entity, env: { via: 'llm' } }).catch(() => ({ allow: false }))).allow);
-    return ok.get(entity);
-  };
-  const seeds = [];
-  for (const n of graph.search(String(q || ''), 50) || []) {
-    if (await can(n.label)) seeds.push(n);
-    if (seeds.length >= (Number(config.seeds) || GRAPH_CAPS.seeds)) break;
-  }
-  const edgesOf = graph.db.prepare('SELECT id FROM edges WHERE src=? OR dst=?');
-  const degree = id => edgesOf.all(id, id).length;
-  const { nodes: n, edges: m } = graph.counts();
-  const shape = shapeOf(n, m);
-  let estimate = estimateNeighborhood(shape, { seedDegrees: seeds.map(s => degree(s.id)), hops, maxNodes });
-  let capped = estimate.truncated;
-  while (!wrong && hops > 1 && estimate.estMs > (Number(config.maxEstMs) || GRAPH_CAPS.maxEstMs)) {
-    hops--; capped = true;
-    estimate = estimateNeighborhood(shape, { seedDegrees: seeds.map(s => degree(s.id)), hops, maxNodes });
-  }
-  const subj = typeof subject === 'string' ? engine?.subject?.(subject) : subject;
-  const view = node => (engine && subj && !wrong && typeof engine.viewNode === 'function' ? engine.viewNode(subj, node) : node);
-  const seen = new Map(seeds.map(s => [s.id, s]));
-  const links = new Map();
-  let frontier = seeds.map(s => s.id);
-  for (let h = 0; h < hops && frontier.length; h++) {
-    const next = [];
-    for (const id of frontier) {
-      for (const { id: eid } of edgesOf.all(id, id)) {
-        const e = graph.getEdge(eid);
-        if (!e || !(await can(e.type))) continue;
-        const otherId = e.from === id ? e.to : e.from;
-        const other = seen.get(otherId) || graph.getNode(otherId);
-        if (!other || !(await can(other.label))) continue;
-        if (!seen.has(otherId)) {
-          if (seen.size >= maxNodes) { capped = true; continue; }
-          seen.set(otherId, other); next.push(otherId);
+  const empty = { hits: [], nodes: 0, hops: 0, capped: false, estimate: null };
+  const adapter = await openAdapter({ graph, config, neo4jDriver, env });
+  if (!adapter) return empty;
+  try {
+    const ok = new Map();
+    const can = async (entity) => {
+      if (wrong || !engine || !subject) return true;
+      if (!ok.has(entity)) ok.set(entity, (await engine.decide({ ...who(subject), action: 'read', entity, env: { via: 'llm' } }).catch(() => ({ allow: false }))).allow);
+      return ok.get(entity);
+    };
+    const subj = typeof subject === 'string' ? engine?.subject?.(subject) : subject;
+    const view = node => (node && engine && subj && !wrong && typeof engine.viewNode === 'function' ? engine.viewNode(subj, node) : node);
+    const seedCap = Math.min(20, Math.max(1, Number(config.seeds) || GRAPH_CAPS.seeds));
+    const substring = substringMode(config);
+    let ordered;
+    if (substring) ordered = (await adapter.substringSearch(String(q || ''), 50)).map(node => ({ node, score: 1 }));
+    else {
+      const stem = config.stem === true;
+      const terms = extractTerms(q, { stem });
+      if (!terms.length) ordered = [];
+      else {
+        const metaProps = metaList(config), metaWeight = metaWeightOf(config);
+        const scan = Math.min(GRAPH_CAPS.scanHard, Math.max(50, Number(config.scanLimit) || GRAPH_CAPS.scan));
+        const candidates = await adapter.keywordCandidates(terms, { metaProps, metaWeight, limit: scan });
+        let bonus = null;
+        if (config.vector !== false) {
+          try { bonus = vectorBonus ? await vectorBonus(terms.join(' ')) : await vectorBonuses({ embed, search, local, embedModel, engine, subject, graph, text: terms.join(' ') }); }
+          catch { bonus = null; }
         }
-        const toNode = e.to === otherId ? other : (seen.get(e.to) || graph.getNode(e.to));
-        const tv = view(toNode);
-        if (!links.has(e.from)) links.set(e.from, new Set());
-        links.get(e.from).add(`${e.type} -> ${tv.label} ${tv.key}`);
+        ordered = rankCandidates(candidates, terms, { metaProps, metaWeight, stem, view, bonus, vectorWeight: config.vectorWeight });
       }
     }
-    frontier = next;
+    const seeds = [];
+    for (const { node } of ordered) {
+      if (await can(node.label)) seeds.push(node);
+      if (seeds.length >= seedCap) break;
+    }
+    const { nodes: n, edges: m } = await adapter.counts();
+    const shape = shapeOf(n, m);
+    const seedDegrees = await adapter.degrees(seeds.map(s => s.id));
+    let estimate = estimateNeighborhood(shape, { seedDegrees, hops, maxNodes });
+    let capped = estimate.truncated;
+    while (!wrong && hops > 1 && estimate.estMs > (Number(config.maxEstMs) || GRAPH_CAPS.maxEstMs)) {
+      hops--; capped = true;
+      estimate = estimateNeighborhood(shape, { seedDegrees, hops, maxNodes });
+    }
+    const seen = new Map(seeds.map(s => [s.id, s]));
+    const rels = new Map();
+    let frontier = seeds.map(s => s.id);
+    const edgeLimit = Math.min(20000, Math.max(200, (Number.isFinite(maxNodes) ? maxNodes : 200) * 100));
+    for (let h = 0; h < hops && frontier.length; h++) {
+      const frontierSet = new Set(frontier);
+      const next = [];
+      const edges = await adapter.edges(frontier, edgeLimit);
+      const seenEdge = new Set();
+      for (const e of edges) {
+        if (!e || seenEdge.has(e.id)) continue;
+        seenEdge.add(e.id);
+        if (!(await can(e.type))) continue;
+        const origins = [];
+        if (frontierSet.has(e.from)) origins.push(e.from);
+        if (frontierSet.has(e.to)) origins.push(e.to);
+        for (const id of origins) {
+          const otherId = e.from === id ? e.to : e.from;
+          const other = seen.get(otherId) || await adapter.getNode(otherId);
+          if (!other || !(await can(other.label))) continue;
+          if (!seen.has(otherId)) {
+            if (seen.size >= maxNodes) { capped = true; continue; }
+            seen.set(otherId, other); next.push(otherId);
+          }
+          const self = seen.get(id);
+          const ov = view(other), sv = view(self);
+          const source = edgeSource(e), prov = isProvenance(e);
+          const out = e.from === id;
+          addRel(rels, id, { dir: out ? 'out' : 'in', type: e.type, other: `${ov.label} ${ov.key}`, source, prov });
+          addRel(rels, otherId, { dir: out ? 'in' : 'out', type: e.type, other: `${sv.label} ${sv.key}`, source, prov });
+        }
+      }
+      frontier = next;
+    }
+    const hits = [...seen.values()].map(node => ({ text: formatHit(view(node), rels.get(node.id)), entity: node.label, source: `graph:${node.id}` }));
+    return { hits, nodes: seen.size, hops, capped, estimate };
+  } finally {
+    await adapter.close();
   }
-  const hits = [...seen.values()].map(node => {
-    const rel = [...(links.get(node.id) || [])];
-    return { text: `${snippet(view(node))}${rel.length ? ` | links: ${rel.join('; ')}` : ''}`, entity: node.label, source: `graph:${node.id}` };
-  });
-  return { hits, nodes: seen.size, hops, capped, estimate };
 }
 
 function dedupe(hits) {
@@ -202,7 +348,7 @@ export function makeAgentRetrieve({ graph, k = 8, engine, subject, search, embed
   const localRetrieve = localSearch ? makeVectorRetrieve({ search: localSearch, embed, k, engine, subject, graph, embedModel }) : null;
   return async (q, config = {}) => {
     const mode = config?.mode || 'auto';
-    if (!brokenL45() && mode === 'graph') return (await graphNeighbourhood({ graph, engine, subject, q, config })).hits;
+    if (!brokenL45() && mode === 'graph') return (await graphNeighbourhood({ graph, engine, subject, q, config, embed, search, local, embedModel })).hits;
     if (!brokenL45() && mode === 'text') return graphRetrieve(q);
     if (!brokenL45() && (mode === 'vector' || mode === 'hybrid' || mode === 'auto') && typeof embed === 'function' && (typeof search === 'function' || localRetrieve)) {
       // OpenSearch k-NN first; the local store when OpenSearch is not configured or does not answer (A4.1).

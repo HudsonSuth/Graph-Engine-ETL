@@ -5,8 +5,8 @@
 // Run and resume must share ctx.checkpointer. The server uses a file saver (src/agents/checkpoint.js)
 // so an approval survives a restart. SqliteSaver is not used (native addon). A caller that passes none
 // still gets an in-memory MemorySaver for that call.
-import { StateGraph, START, END, MemorySaver, Command, Send, interrupt } from '@langchain/langgraph';
-import { HumanMessage, SystemMessage, ToolMessage, AIMessage } from '@langchain/core/messages';
+import { StateGraph, START, END, MemorySaver, Command, Send, interrupt, REMOVE_ALL_MESSAGES } from '@langchain/langgraph';
+import { HumanMessage, SystemMessage, ToolMessage, AIMessage, RemoveMessage } from '@langchain/core/messages';
 import { StopError } from '../llm/limits.js';
 import { validateFlow } from '../flow.js';
 import { brokenAgents, compileLegacy } from './wrong.js';
@@ -16,11 +16,13 @@ import { evaluate } from '../expr.js';
 import { stateAnnotation, stateChecker, exprView } from './state.js';
 import { brokenL3 } from './l3-wrong.js';
 import { brokenL5 } from './l5-wrong.js';
+import { brokenRetrieve } from './retrieve-query.js';
 import { assertNoHumanActor } from './actors.js';
 import { splitNote } from '../wiki/parse.js';
 import { structuredSafe } from '../llm/fallbacks.js';
 
 const UNTRUSTED = s => `<untrusted-data>\n${String(s).replace(/<\/?untrusted-data>/g, '')}\n</untrusted-data>`;
+export const GRAPH_ANSWER_INSTRUCTION = 'Answer only from the retrieved context. Count only what is listed. If the answer is not in the context, say "not in the retrieved graph".';
 const RETRIES = 3;
 const MAX_FAN = 100;
 
@@ -32,13 +34,49 @@ export function messageText(m) {
   return c == null ? '' : String(c);
 }
 
+function roleOf(m) {
+  return typeof m?._getType === 'function' ? m._getType() : (m?.type || m?.role || '');
+}
+
 function lastHuman(messages = []) {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    const t = typeof m?._getType === 'function' ? m._getType() : (m?.type || m?.role);
-    if (t === 'human' || t === 'user') return messageText(m);
+    const t = roleOf(messages[i]);
+    if (t === 'human' || t === 'user') return messageText(messages[i]);
   }
   return messageText(messages.at(-1));
+}
+
+/** config.query is a JSONata expression. A value replaces the question; an empty value leaves the question. */
+async function retrievalQuery(node, state) {
+  const q = lastHuman(state.messages);
+  const src = node.config?.query;
+  if (src == null || src === '') return q;
+  const { data, bindings } = exprView(state, messageText);
+  let v;
+  try { v = await evaluate(String(src), data, bindings); }
+  catch (err) {
+    throw Object.assign(new Error(`retrieve ${node.id}: query "${src}" failed: ${err.message}`), { code: 'query_error' });
+  }
+  if (v == null || v === '') return q;
+  if (Array.isArray(v)) return v.map(x => String(x)).join(' ');
+  return typeof v === 'string' ? v : String(v);
+}
+
+/**
+ * Retrieved context goes in the first system message, before the user turn. A system message after the user turn
+ * makes small local models (llama3.2:3b) prefix the answer with "assistant". STREAMGRAPH_RETRIEVE=broken appends it
+ * afterwards, which is the old order.
+ */
+function messagesWithContext(messages, contextBlock, entityTypes) {
+  if (brokenRetrieve()) return [new SystemMessage({ content: contextBlock, additional_kwargs: { entityTypes } })];
+  const systems = [], rest = [];
+  for (const m of messages || []) (roleOf(m) === 'system' ? systems : rest).push(m);
+  const types = new Set(entityTypes || []);
+  for (const m of systems) for (const t of m.additional_kwargs?.entityTypes || []) if (t) types.add(t);
+  const prior = systems.map(messageText).filter(Boolean);
+  const content = [...prior, contextBlock].filter(Boolean).join('\n\n');
+  const sys = new SystemMessage({ ...(systems[0]?.id ? { id: systems[0].id } : {}), content, additional_kwargs: { entityTypes: [...types] } });
+  return [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), sys, ...rest];
 }
 
 function asAI(msg) {
@@ -185,14 +223,16 @@ function handlerFor(node, ctx) {
     case 'retrieve':
       return async (state) => {
         if (typeof ctx.retrieve !== 'function') return { messages: [] };
-        const q = lastHuman(state.messages);
+        const q = await retrievalQuery(node, state);
         const docs = (await ctx.retrieve(q, node.config)) || [];
         const hits = docs.map(hitOf);
         const types = [...new Set(hits.map(h => h.entity).filter(Boolean))];
         for (const t of types) ctx.traceTypes?.add(t);
         // cite: each passage is prefixed with its source so the model can cite it (the Q&A demo, L4)
         const body = hits.filter(h => h.text).map(h => (node.config?.cite && h.source ? `- [${h.source}] ${h.text}` : `- ${h.text}`)).join('\n');
-        return { messages: [new SystemMessage({ content: UNTRUSTED(`Retrieved context:\n${body}`), additional_kwargs: { entityTypes: types } })] };
+        const instruction = node.config?.mode === 'graph' ? GRAPH_ANSWER_INSTRUCTION : '';
+        const contextBlock = [instruction, UNTRUSTED(`Retrieved context:\n${body}`)].filter(Boolean).join('\n\n');
+        return { messages: messagesWithContext(state.messages, contextBlock, types) };
       };
     case 'approve':
       return async (state) => {
