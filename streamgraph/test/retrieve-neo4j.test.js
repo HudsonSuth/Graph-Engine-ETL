@@ -166,7 +166,8 @@ test('Neo4j keyword search matches labels, keeps the domain label, and reaches p
   assert.doesNotMatch(body, /Norfolk/);
   const seeded = calls.filter(c => Array.isArray(c.params?.terms));
   assert.ok(seeded.length >= 1);
-  assert.ok(seeded.some(c => /labels\(n\)/.test(c.cypher) && /toLower\(lab\)/.test(c.cypher)));
+  assert.ok(seeded.some(c => /labels\(n\)/.test(c.cypher) && /toLower\(lab\) = term/.test(c.cypher)));
+  assert.equal(seeded.some(c => /toLower\(lab\) CONTAINS/.test(c.cypher)), false);
   assert.ok(seeded.some(c => c.params.terms.includes('vessel')));
   assert.equal(calls.some(c => /\b(CREATE|MERGE|DELETE|SET)\b/i.test(c.cypher || '')), false);
 });
@@ -203,9 +204,11 @@ test('live Neo4j graph retrieval ranks keywords and applies ABAC without writing
     assert.match(analystText, /wiki\/readme\.md/);
     assert.doesNotMatch(analystText, /neo4j-live-secret-phrase/);
     assert.doesNotMatch(analystText, /beyond-the-secret/);
+    assert.doesNotMatch(analystText, /streamgraph\.local/);
     const asOwner = textOf((await graphNeighbourhood({ engine, subject: owner, q, config: cfg })).hits);
     assert.match(asOwner, /neo4j-live-secret-phrase/);
     assert.match(asOwner, /beyond-the-secret/);
+    assert.doesNotMatch(asOwner, /streamgraph\.local/);
     const after = Number((await write.run('MATCH (n) RETURN count(n) AS c')).records[0].get('c'));
     assert.equal(after, before);
   } finally {

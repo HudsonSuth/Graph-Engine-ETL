@@ -16,7 +16,7 @@ export const GENERIC_LABELS = new Set(['Concept', 'Entity', 'Resource', 'Node', 
 
 const HIGH_CYPHER = `MATCH (n)
 WHERE any(term IN $terms WHERE
-  any(lab IN labels(n) WHERE toLower(lab) CONTAINS term) OR
+  any(lab IN labels(n) WHERE toLower(lab) = term OR toLower(lab) = term + 's' OR toLower(lab) = term + 'es') OR
   toLower(toString(coalesce(n._key, ''))) CONTAINS term OR
   toLower(toString(coalesce(n.name, ''))) CONTAINS term OR
   toLower(toString(coalesce(n.title, ''))) CONTAINS term OR

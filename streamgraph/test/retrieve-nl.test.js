@@ -6,7 +6,7 @@ import { GraphStore } from '../src/graph.js';
 import { PolicyStore } from '../src/abac/policy.js';
 import { AbacEngine } from '../src/abac/engine.js';
 import { graphNeighbourhood } from '../src/agents/rag.js';
-import { extractTerms, rankCandidates, stemWord } from '../src/agents/retrieve-query.js';
+import { extractTerms, labelMatches, rankCandidates, scoreNode, stemWord } from '../src/agents/retrieve-query.js';
 import { nodeKey, pickLabel } from '../src/agents/neo4j-read.js';
 import { runAgentFlow, messageText } from '../src/agents/compiler.js';
 import { validateFlow } from '../src/flow.js';
@@ -179,6 +179,16 @@ test('a Neo4j password in a flow is rejected and not echoed', () => {
   assert.ok(errs.some(e => /password/i.test(e)));
   assert.ok(!errs.some(e => /super-secret-value/.test(e)));
   assert.ok(validateFlow({ name: 'x', nodes: [{ id: 'r', type: 'retrieve', config: { mode: 'graph', maxNodes: 1000 } }, { id: 'model', type: 'model' }], edges: [] }).some(e => /maxNodes/.test(e)));
+});
+
+test('a stemmed term matches a whole label and not a longer label that contains it', () => {
+  assert.equal(labelMatches('Vessel', 'vessel', true), true);
+  assert.equal(labelMatches('Vessels', 'vessel', true), true);
+  assert.equal(labelMatches('Note', 'notes', true), true);
+  assert.equal(labelMatches('SgNlNote', 'note', true), false);
+  assert.equal(labelMatches('SgNlNote', 'notes', true), false);
+  assert.ok(scoreNode({ id: 'Vessel:eva', label: 'Vessel', key: 'eva', props: { name: 'ABML EVA' } }, ['vessel'], { stem: true }) > 0);
+  assert.equal(scoreNode({ id: 'SgNlNote:beyond', label: 'SgNlNote', key: 'beyond', props: { name: 'Beyond', text: 'beyond-the-secret' } }, ['note', 'component', 'streamgraph'], { stem: true }), 0);
 });
 
 test('plural keywords match singular labels by default', async () => {
