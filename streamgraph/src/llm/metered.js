@@ -12,7 +12,7 @@ import { Embeddings } from '@langchain/core/embeddings';
 import { AIMessageChunk, coerceMessageLikeToMessage } from '@langchain/core/messages';
 import { ChatGenerationChunk } from '@langchain/core/outputs';
 import { RunnableLambda } from '@langchain/core/runnables';
-import { invokeWithTools, structuredSafe } from './fallbacks.js';
+import { applyOllamaThink, invokeWithTools, structuredSafe } from './fallbacks.js';
 import { toolsToWire, textOf, ModelError, safeError, ACCESS_REQUIRED_MSG } from './wire.js';
 import { costOf, estimateTokens } from './prices.js';
 import { WRONG } from './wrong.js';
@@ -71,7 +71,7 @@ export class MeteredModel extends BaseChatModel {
     const s = this.#svc;
     s.guard?.check();
     await localityGate({ locality: this.locality, types: [...(s.contextTypes || []), ...(options?.contextTypes || [])], subject: s.subject, engine: s.engine });
-    return { signal: anySignal(options?.signal, s.guard?.signal), ...(options?.timeout ? { timeout: options.timeout } : {}) };
+    return { signal: anySignal(options?.signal, s.guard?.signal), ...(options?.timeout ? { timeout: options.timeout } : {}), ...(typeof options?.think === 'boolean' ? { think: options.think } : {}) };
   }
   #fail(e) {
     const s = this.#svc;
@@ -95,7 +95,12 @@ export class MeteredModel extends BaseChatModel {
   async _generate(messages, options) {
     const opts = await this.#before(messages, options), t0 = Date.now();
     let m;
-    try { const inner = await this.#factory(); m = await invokeWithTools(inner, messages, options.tools, { toolChoice: typeof options.tool_choice === 'string' ? options.tool_choice : undefined, toolCalling: this.flags.toolCalling, ...opts, onDropped: n => this.#svc.log?.(`llm ${this.actor} dropped a call to non-allowlisted tool "${n}"`) }); MeteredModel.#aborted(opts.signal); }
+    try {
+      const inner = await this.#factory();
+      applyOllamaThink(inner, opts.think);
+      m = await invokeWithTools(inner, messages, options.tools, { toolChoice: typeof options.tool_choice === 'string' ? options.tool_choice : undefined, toolCalling: this.flags.toolCalling, ...opts, onDropped: n => this.#svc.log?.(`llm ${this.actor} dropped a call to non-allowlisted tool "${n}"`) });
+      MeteredModel.#aborted(opts.signal);
+    }
     catch (e) { this.#fail(e); }
     this.#after(m, messages, t0);
     return { generations: [{ text: textOf(m), message: m }] };
@@ -109,6 +114,7 @@ export class MeteredModel extends BaseChatModel {
     let full = null;
     try {
       const inner = await this.#factory();
+      applyOllamaThink(inner, opts.think);
       for await (const c of await inner.stream(messages, opts)) { full = full ? full.concat(c) : c; await runManager?.handleLLMNewToken(textOf(c)); yield new ChatGenerationChunk({ text: textOf(c), message: c }); }
       MeteredModel.#aborted(opts.signal);
     } catch (e) { this.#fail(e); }
@@ -119,6 +125,7 @@ export class MeteredModel extends BaseChatModel {
     let r;
     try {
       const inner = await this.#factory();
+      applyOllamaThink(inner, opts.think);
       r = typeof inner.invokeStructured === 'function' ? await inner.invokeStructured(messages, schema, { structuredOutput: this.flags.structuredOutput, ...opts })
         : await structuredSafe(inner, messages, schema, { structuredOutput: this.flags.structuredOutput || 'native', ...opts });
       MeteredModel.#aborted(opts.signal);

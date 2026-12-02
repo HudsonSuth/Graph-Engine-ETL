@@ -8,12 +8,46 @@ const ajv = new Ajv({ allErrors: true, strict: false });
 export const PROMPT_TOOLS_MARK = 'TOOLS (prompt-based tool calling)';
 export const PROMPT_JSON_MARK = 'Reply only with JSON that matches this JSON Schema';
 
+/** Drop Qwen-style thinking. A closed <think>…</think> block is removed. Text after a bare </think> is kept
+ * (thinking often holds a draft answer). An unclosed <think> at the end is dropped. */
+export function stripThink(text) {
+  let s = String(text ?? '');
+  s = s.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, '');
+  const end = s.toLowerCase().lastIndexOf('</think>');
+  if (end >= 0) s = s.slice(end + '</think>'.length);
+  const open = s.toLowerCase().lastIndexOf('<think>');
+  if (open >= 0) s = s.slice(0, open);
+  return s.trim();
+}
+
+/** ChatOllama reads `think` from the instance, not from invoke options. Set it when the caller asked. */
+export function applyOllamaThink(model, think) {
+  if (typeof think !== 'boolean' || !model) return;
+  const kind = typeof model._llmType === 'function' ? model._llmType() : '';
+  if (kind === 'ollama' || Object.prototype.hasOwnProperty.call(model, 'think')) model.think = think;
+}
+
+/**
+ * `think` from a flow node, a model entry, or the agent-answer default.
+ * Node config wins, then the registry entry, then false when this is the agent answer path.
+ * Returns undefined when nobody set it and this is not the answer path (Ollama keeps its own default).
+ */
+export function thinkForCall({ node, entry, agentAnswer = false } = {}) {
+  const cfg = node?.type ? (node.config || {}) : node;
+  if (cfg && typeof cfg === 'object') {
+    if (typeof cfg.think === 'boolean') return cfg.think;
+    const modelCfg = cfg.model && typeof cfg.model === 'object' ? cfg.model : null;
+    if (typeof modelCfg?.think === 'boolean') return modelCfg.think;
+    if (typeof modelCfg?.options?.think === 'boolean') return modelCfg.options.think;
+  }
+  if (typeof entry?.think === 'boolean') return entry.think;
+  if (typeof entry?.options?.think === 'boolean') return entry.options.think;
+  return agentAnswer ? false : undefined;
+}
+
 /** First balanced JSON object or array in a text (handles ```json fences). */
 export function extractJson(text) {
-  let s = String(text || '');
-  // Reasoning models (qwen3, deepseek-r1...) may put their thinking in the content, ending with </think>, even with
-  // thinking off. Thinking often holds draft JSON, so parse only what comes after the last </think>.
-  const end = s.lastIndexOf('</think>'); if (end >= 0) s = s.slice(end + 8);
+  let s = stripThink(String(text || ''));
   for (let i = 0; i < s.length; i++) {
     if (s[i] !== '{' && s[i] !== '[') continue;
     let depth = 0, inStr = false, esc = false;

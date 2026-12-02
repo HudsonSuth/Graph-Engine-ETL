@@ -19,7 +19,8 @@ using use used am`.split(/\s+/));
 
 const norm = v => String(v ?? '').toLowerCase();
 
-/** Light English suffix trim. Off unless config.stem is true. Identifiers and quoted phrases are not stemmed. */
+/** Light English suffix trim (plurals, and a short -ing/-ed). Retrieval stems unless config.stem is false.
+ * Identifiers and quoted phrases are not stemmed. extractTerms itself stems only when asked. */
 export function stemWord(word) {
   const w = String(word || '');
   if (w.length > 5 && w.endsWith('ing')) return w.slice(0, -3);

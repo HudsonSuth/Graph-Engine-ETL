@@ -65,6 +65,7 @@ export function validateAgentFlow(flow) {
     if (typeOf(s) !== 'model') continue;
     try { checkNodeModelConfig(s.config); checkNodeModelConfig(s.config?.model); }
     catch (e) { errs.push(`Step ${s.id || '?'}: ${e.message}`); }
+    if (s.config?.think != null && typeof s.config.think !== 'boolean') errs.push(`Step ${s.id}: think must be true or false`);
   }
   for (const s of steps) {
     if (typeOf(s) !== 'retrieve' || !s.config) continue;

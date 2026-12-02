@@ -25,7 +25,8 @@ import { messageText } from '../../src/agents/compiler.js';
 import { makeWebSearchTool, exportGate } from '../../src/agents/websearch.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const PREFERRED = ['llama3.1:8b', 'llama3.2:3b', 'qwen3:4b', 'qwen3:8b'];
+// qwen3:8b is the default local chat model. llama3.2:3b is the faster, smaller fallback. llama3.1:8b is the seeded registry model.
+const PREFERRED = ['qwen3:8b', 'llama3.2:3b', 'llama3.1:8b', 'qwen3:4b'];
 
 /** A fetch that answers the search API from fixture.json (no network). */
 export function fixtureFetch(file = join(HERE, 'fixture.json')) {
@@ -60,9 +61,11 @@ export async function runWebSearch(o = {}) {
       catch { throw Object.assign(new Error(`default model unreachable: Ollama did not answer at ${url}. Start it (ollama serve), pass --ollama-url, or use --fake. No other model was tried.`), { code: 'unreachable' }); }
       const chat = tags.filter(t => !/embed/i.test(t));
       tag = [cfg.models['local-llama']?.model, ...PREFERRED].find(t => t && chat.includes(t)) || chat[0];
-      if (!tag) throw new Error(`Ollama at ${url} has no chat models. Pull one first, for example: ollama pull llama3.2:3b`);
+      if (!tag) throw new Error(`Ollama at ${url} has no chat models. Pull one first, for example: ollama pull qwen3:8b (llama3.2:3b is the faster fallback)`);
     }
-    cfg.models['local-llama'] = { ...cfg.models['local-llama'], provider: 'ollama', model: tag, baseURL: url, transport: cfg.models['local-llama']?.transport || 'inproc' };
+    const prev = cfg.models['local-llama'] || {};
+    const think = typeof prev.think === 'boolean' ? prev.think : (typeof prev.options?.think === 'boolean' ? prev.options.think : false);
+    cfg.models['local-llama'] = { ...prev, provider: 'ollama', model: tag, baseURL: url, transport: prev.transport || 'inproc', options: { ...(prev.options || {}), think } };
     if (isLoopback(url)) cfg.models['local-llama'].locality = 'local'; else delete cfg.models['local-llama'].locality;
     modelName = 'local-llama'; note = `Ollama ${tag} at ${url}`;
   }

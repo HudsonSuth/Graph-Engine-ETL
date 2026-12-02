@@ -14,6 +14,8 @@ test('natural-language retrieval suite fails against the old search and message 
     'natural-language graph query finds keyword hits',
     'metadata properties do not outrank name and text',
     'retrieved context is placed before the user message',
+    'plural keywords match singular labels by default',
+    'pickLabel prefers a domain label over Concept',
   ];
   const out = r.out || '';
   for (const name of names) assert.match(out, new RegExp('✖ ' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), name);

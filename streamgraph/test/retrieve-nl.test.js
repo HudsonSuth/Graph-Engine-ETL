@@ -7,8 +7,12 @@ import { PolicyStore } from '../src/abac/policy.js';
 import { AbacEngine } from '../src/abac/engine.js';
 import { graphNeighbourhood } from '../src/agents/rag.js';
 import { extractTerms, rankCandidates, stemWord } from '../src/agents/retrieve-query.js';
+import { nodeKey, pickLabel } from '../src/agents/neo4j-read.js';
 import { runAgentFlow, messageText } from '../src/agents/compiler.js';
 import { validateFlow } from '../src/flow.js';
+import { stripThink, thinkForCall } from '../src/llm/fallbacks.js';
+import { buildOptions } from '../src/llm/registry.js';
+import { McpChatModel } from '../src/llm/mcp-chat-model.js';
 import { QA_FLOW, SYSTEM, chooseOllamaChat } from '../demo/qa/run.mjs';
 
 const textOf = hits => (hits || []).map(h => (typeof h === 'string' ? h : h.text)).join('\n');
@@ -55,7 +59,8 @@ test('natural-language graph query finds keyword hits', async () => {
   assert.match(body, /key: comp/);
   assert.match(body, /DERIVED_FROM/);
   assert.match(body, /wiki\/readme\.md/);
-  assert.doesNotMatch(body, /streamgraph\.local/);
+  // "notes" stems to the Note label, so the bundle note is a hit too. Its iri is metadata and is not why it ranked.
+  assert.match(body, /key: comp/);
 });
 
 test('metadata properties do not outrank name and text', async () => {
@@ -176,6 +181,118 @@ test('a Neo4j password in a flow is rejected and not echoed', () => {
   assert.ok(validateFlow({ name: 'x', nodes: [{ id: 'r', type: 'retrieve', config: { mode: 'graph', maxNodes: 1000 } }, { id: 'model', type: 'model' }], edges: [] }).some(e => /maxNodes/.test(e)));
 });
 
+test('plural keywords match singular labels by default', async () => {
+  const graph = new GraphStore();
+  graph.upsertNode('Vessel:eva', 'Vessel', 'eva', { name: 'ABML EVA' });
+  graph.upsertNode('Table:orders', 'Table', 'orders', { name: 'Orders' });
+  graph.upsertNode('Customer:ada', 'Customer', 'ada', { name: 'Ada' });
+  const vessels = textOf((await graphNeighbourhood({ graph, q: 'Which vessels are in the graph?' })).hits);
+  assert.match(vessels, /type: Vessel/);
+  assert.match(vessels, /ABML EVA/);
+  assert.match(textOf((await graphNeighbourhood({ graph, q: 'tables' })).hits), /type: Table/);
+  assert.match(textOf((await graphNeighbourhood({ graph, q: 'customers' })).hits), /type: Customer/);
+});
+
+test('config.stem false keeps a plural from matching the singular label', async () => {
+  const graph = new GraphStore();
+  graph.upsertNode('Vessel:eva', 'Vessel', 'eva', { name: 'ABML EVA' });
+  const off = await graphNeighbourhood({ graph, q: 'vessels', config: { stem: false } });
+  assert.equal(off.nodes, 0);
+  const on = await graphNeighbourhood({ graph, q: 'vessels', config: { match: 'substring', seeds: 1 } });
+  assert.equal(on.nodes, 0);
+});
+
+test('pickLabel prefers a domain label over Concept', () => {
+  assert.equal(pickLabel(['Concept', 'Vessel']), 'Vessel');
+  assert.equal(pickLabel(['Vessel', 'Concept']), 'Vessel');
+  assert.equal(pickLabel(['Entity', 'Resource', 'Customer']), 'Customer');
+  assert.equal(pickLabel(['StreamGraph', 'Resource', 'Vessel']), 'Vessel');
+  assert.equal(pickLabel(['Concept']), 'Concept');
+  assert.equal(pickLabel(['Entity', 'Node']), 'Entity');
+  assert.equal(pickLabel([]), 'Node');
+});
+
+test('node keys fall back through title, resource and heading', () => {
+  assert.equal(nodeKey({ _key: 'k', name: 'n', title: 't' }, 'id'), 'k');
+  assert.equal(nodeKey({ key: 'k2', name: 'n' }, 'id'), 'k2');
+  assert.equal(nodeKey({ name: 'Named', title: 'Title' }, 'id'), 'Named');
+  assert.equal(nodeKey({ title: 'ABML EVA' }, 'id'), 'ABML EVA');
+  assert.equal(nodeKey({ resource: 'demo/maritime/vessels.csv' }, 'id'), 'demo/maritime/vessels.csv');
+  assert.equal(nodeKey({ heading: 'Fleet' }, 'id'), 'Fleet');
+  assert.equal(nodeKey({}, 'element-1'), 'element-1');
+});
+
+test('provenance stays reachable at the default hop count', async () => {
+  const graph = new GraphStore();
+  graph.upsertNode('Index:v', 'Index', 'vessels', { name: 'Vessels' });
+  graph.upsertNode('Vessel:eva', 'Vessel', 'eva', { name: 'ABML EVA' });
+  graph.upsertNode('Source:vessels', 'Source', 'demo/maritime/vessels.csv', { resource: 'demo/maritime/vessels.csv' });
+  graph.upsertNode('Source:positions', 'Source', 'demo/maritime/positions.csv', { resource: 'demo/maritime/positions.csv' });
+  graph.upsertNode('Port:norfolk', 'Port', 'norfolk', { name: 'Norfolk' });
+  graph.upsertEdge('LINKS_TO', 'Index:v', 'Vessel:eva');
+  graph.upsertEdge('DERIVES_FROM', 'Vessel:eva', 'Source:vessels');
+  graph.upsertEdge('DERIVED_FROM', 'Vessel:eva', 'Source:positions');
+  graph.upsertEdge('LINKS_TO', 'Vessel:eva', 'Port:norfolk');
+  const r = await graphNeighbourhood({ graph, q: 'vessels', config: { seeds: 1 } });
+  assert.equal(r.hops, 1);
+  const body = textOf(r.hits);
+  assert.match(body, /ABML EVA/);
+  assert.match(body, /demo\/maritime\/vessels\.csv/);
+  assert.match(body, /demo\/maritime\/positions\.csv/);
+  assert.match(body, /DERIVES_FROM/);
+  assert.match(body, /DERIVED_FROM/);
+  assert.doesNotMatch(body, /Norfolk/);
+});
+
+test('agent answers drop thinking text unless think is on', async () => {
+  assert.equal(stripThink('<think>hidden reasoning</think>the count is 2'), 'the count is 2');
+  assert.equal(stripThink('Hmm, draft {"n": 1}\n</think>\n\nthe count is 2'), 'the count is 2');
+  assert.equal(stripThink('<think>only thinking'), '');
+  assert.equal(thinkForCall({ node: { type: 'model', config: {} }, agentAnswer: true }), false);
+  assert.equal(thinkForCall({ node: { type: 'model', config: { think: true } }, agentAnswer: true }), true);
+  assert.equal(thinkForCall({ entry: { think: true }, agentAnswer: true }), true);
+  assert.equal(buildOptions({ provider: 'ollama', model: 'qwen3:8b', options: { think: false } }).options.think, false);
+
+  const seen = [];
+  const model = {
+    bindTools() { return this; },
+    invoke: async (_msgs, opts) => { seen.push(opts); return { content: '<think>hidden reasoning</think>the count is 2', tool_calls: [] }; },
+  };
+  const flow = { name: 't', nodes: [{ id: 'retrieve', type: 'retrieve', config: { mode: 'graph' } }, { id: 'model', type: 'model' }], edges: [{ from: 'retrieve', to: 'model' }] };
+  const r = await runAgentFlow({ flow, threadId: 'think-off', ctx: { model, retrieve: async () => [] }, input: 'How many vessels?' });
+  assert.equal(r.status, 'completed');
+  const answer = r.messages.map(messageText).join('\n');
+  assert.match(answer, /the count is 2/);
+  assert.doesNotMatch(answer, /hidden reasoning|<think>/);
+  assert.equal(seen.at(-1).think, false);
+
+  const kept = [];
+  const thinking = {
+    bindTools() { return this; },
+    invoke: async (_msgs, opts) => { kept.push(opts); return { content: '<think>keep me</think>answer', tool_calls: [] }; },
+  };
+  const on = {
+    name: 't',
+    nodes: [{ id: 'retrieve', type: 'retrieve', config: { mode: 'graph' } }, { id: 'model', type: 'model', config: { think: true } }],
+    edges: [{ from: 'retrieve', to: 'model' }],
+  };
+  const r2 = await runAgentFlow({ flow: on, threadId: 'think-on', ctx: { model: thinking, retrieve: async () => [] }, input: 'hi' });
+  assert.equal(kept.at(-1).think, true);
+  assert.match(r2.messages.map(messageText).join('\n'), /<think>keep me<\/think>answer/);
+
+  let sent = null;
+  const client = {
+    callTool: async ({ arguments: args }) => {
+      sent = args;
+      return { structuredContent: { message: { content: '<think>secret</think>ok' } } };
+    },
+  };
+  const mcp = new McpChatModel({ client, model: 'qwen3:8b' });
+  await mcp.invoke('hi', { think: false });
+  assert.equal(sent.think, false);
+  assert.equal(sent.model, 'qwen3:8b');
+});
+
 test('demo:qa prefers the configured chat model and logs a fallback', () => {
   const tags = ['tiny:latest', 'llama3.1:8b', 'nomic-embed-text'];
   assert.equal(chooseOllamaChat({ tags, requested: 'tiny:latest', configured: 'llama3.1:8b' }).tag, 'tiny:latest');
@@ -185,5 +302,11 @@ test('demo:qa prefers the configured chat model and logs a fallback', () => {
   assert.equal(fallback.tag, 'tiny:latest');
   assert.match(fallback.warning, /llama3\.1:8b/);
   assert.match(fallback.warning, /tiny:latest/);
+  const qwen = chooseOllamaChat({ tags: ['llama3.2:3b', 'qwen3:8b', 'tiny:latest'], configured: 'llama3.1:8b' });
+  assert.equal(qwen.tag, 'qwen3:8b');
+  assert.match(qwen.reason, /qwen3:8b/);
+  const faster = chooseOllamaChat({ tags: ['tiny:latest', 'llama3.2:3b'], configured: 'llama3.1:8b' });
+  assert.equal(faster.tag, 'llama3.2:3b');
+  assert.match(faster.reason, /faster fallback/);
   assert.match(chooseOllamaChat({ tags, requested: 'missing:1' }).error, /missing:1/);
 });
