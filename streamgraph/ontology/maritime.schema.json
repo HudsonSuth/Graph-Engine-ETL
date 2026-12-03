@@ -96,7 +96,7 @@
     "Customer": {
       "type": "object",
       "title": "Customer",
-      "description": "A shop customer from the retail demo flow (demo/flow.json). Included so the same ingest check covers that demo.",
+      "description": "Customer shape kept for callers that still validate a shop customer against the maritime vocabulary. The retail demo itself uses ontology/shop.schema.json.",
       "x-jsonld": { "@type": "mar:Customer" },
       "required": ["name"],
       "properties": {
@@ -115,5 +115,10 @@
         "resource": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:resource" } }
       }
     }
-  }
+  },
+  "x-edges": [
+    { "type": "IS_TYPE", "from": "Vessel", "to": "VesselType", "description": "vessels.csv vessel_type, written by the maritime loader." },
+    { "type": "REPORTED_BY", "from": "Position", "to": "Vessel", "description": "A position whose MMSI is in vessels.csv." },
+    { "type": "NEAR_PORT", "from": "Position", "to": "Port", "description": "A position whose port_id is in ports.csv." }
+  ]
 }

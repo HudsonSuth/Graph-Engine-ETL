@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streamgraph.local/ontology/sanctions/1.0.0",
+  "title": "Sanctions and corporate registry demo TBox",
+  "description": "Nodes and edges written by explore/demos/registry-sanctions/model.mjs materialize() from the committed SEC EDGAR, GLEIF, OFAC SDN, BIS Entity List and FCC Covered List fixtures. Provenance objects are open properties and are not typed here. ICIJ is not part of this demo.",
+  "version": "1.0.0",
+  "x-jsonld": {
+    "@vocab": "https://streamgraph.local/kb/sanctions#",
+    "@prefixes": {
+      "reg": "https://streamgraph.local/kb/sanctions#"
+    }
+  },
+  "x-edges": [
+    { "type": "located_in", "from": ["Organization", "Person", "Address"], "to": ["Country", "Address"] },
+    { "type": "listed_on", "from": ["Organization", "Person"], "to": "Identifier" },
+    { "type": "parent_of", "from": "Organization", "to": "Organization" },
+    { "type": "same_as", "from": "Organization", "to": "Organization", "props": { "score": { "type": "number", "required": true } } }
+  ],
+  "$defs": {
+    "Organization": {
+      "type": "object",
+      "title": "Organization",
+      "description": "A company or other organization from FCC, BIS, OFAC, GLEIF or EDGAR. resolvedEntity is set after name resolution.",
+      "x-jsonld": { "@type": "reg:Organization" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:name" } },
+        "aliases": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:aliases" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:source" } },
+        "list": { "type": "string", "x-jsonld": { "@id": "reg:list" } },
+        "program": { "type": "string", "x-jsonld": { "@id": "reg:program" } },
+        "listed": { "type": "string", "x-jsonld": { "@id": "reg:listed" } },
+        "countries": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:countries" } },
+        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } }
+      }
+    },
+    "Person": {
+      "type": "object",
+      "title": "Person",
+      "description": "An OFAC SDN person. The same property set as Organization.",
+      "x-jsonld": { "@type": "reg:Person" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:name" } },
+        "aliases": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:aliases" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:source" } },
+        "list": { "type": "string", "x-jsonld": { "@id": "reg:list" } },
+        "program": { "type": "string", "x-jsonld": { "@id": "reg:program" } },
+        "listed": { "type": "string", "x-jsonld": { "@id": "reg:listed" } },
+        "countries": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:countries" } },
+        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } }
+      }
+    },
+    "Country": {
+      "type": "object",
+      "title": "Country",
+      "description": "A country code used by an address or a listing. name is the label when one is known, otherwise the code.",
+      "x-jsonld": { "@type": "reg:Country" },
+      "required": ["name", "code"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:name" } },
+        "code": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:code" } }
+      }
+    },
+    "Address": {
+      "type": "object",
+      "title": "Address",
+      "description": "A postal address. country may be empty when the source row has no country.",
+      "x-jsonld": { "@type": "reg:Address" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:name" } },
+        "country": { "type": "string", "x-jsonld": { "@id": "reg:country" } }
+      }
+    },
+    "Identifier": {
+      "type": "object",
+      "title": "Identifier",
+      "description": "A list identifier (SDN uid, LEI, CIK, FCC id, BIS id). list is omitted when the identifier was added only as an id on a listing.",
+      "x-jsonld": { "@type": "reg:Identifier" },
+      "required": ["name", "scheme", "value"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:name" } },
+        "scheme": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:scheme" } },
+        "value": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:value" } },
+        "list": { "type": "string", "x-jsonld": { "@id": "reg:list" } }
+      }
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { guardNeo4jBatch } from '../shacl/batch.js';
 // Live output connectors. Every sink is idempotent (upserts by id), so re-sending a batch after a crash is safe.
 // batch = { run, nodes: [{label,key,props}], edges: [{type,from:{label,key},to:{label,key},props}], delNodes: [{label,key}], delEdges: [...] }
 const q = s => '`' + String(s).replace(/`/g, '``') + '`';
@@ -20,6 +21,7 @@ export class CypherSink {
   }
   async test() { await this.open(); await this.run([['RETURN 1 AS ok', {}]]); }
   async apply(b) {
+    await guardNeo4jBatch(b, this.cfg);
     await this.open(); const st = [];
     for (const [k, list] of group(b.delEdges, e => `${e.type}|${e.from.label}|${e.to.label}`)) { const [t, f, to] = k.split('|'); st.push([`UNWIND $rows AS r MATCH (a:${q(f)} {_key: r.from})-[e:${q(t)}]->(b:${q(to)} {_key: r.to}) DELETE e`, { rows: list.map(e => ({ from: e.from.key, to: e.to.key })) }]); }
     for (const [l, list] of group(b.delNodes, n => n.label)) st.push([`UNWIND $keys AS k MATCH (n:${q(l)} {_key: k}) DETACH DELETE n`, { keys: list.map(n => n.key) }]);

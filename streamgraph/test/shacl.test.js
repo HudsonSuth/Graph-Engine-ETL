@@ -1,5 +1,6 @@
-// SHACL at ingest. Modes are off, warn (the default) and enforce.
+// SHACL at ingest. Modes are off, warn (the default) and strict. enforce is the same mode as strict.
 // STREAMGRAPH_SHACL=broken accepts every node; test/wrong-shacl.test.js requires this file to fail then.
+// STREAMGRAPH_SHACL=open ignores unknown labels and relationship ranges; test/wrong-shacl-open.test.js requires that to fail.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { GraphStore } from '../src/graph.js';
@@ -11,9 +12,11 @@ import { loadMaritimeGraph } from '../src/eval/maritime.js';
 
 test('SHACL mode defaults to warn and broken overrides an explicit mode', () => {
   assert.equal(shaclMode(undefined, {}), 'warn');
-  assert.equal(shaclMode('enforce', {}), 'enforce');
+  assert.equal(shaclMode('strict', {}), 'strict');
+  assert.equal(shaclMode('enforce', {}), 'strict');
   assert.equal(shaclMode('nope', {}), 'warn');
   assert.equal(shaclMode('enforce', { STREAMGRAPH_SHACL: 'broken' }), 'broken');
+  assert.equal(shaclMode('strict', { STREAMGRAPH_SHACL: 'open' }), 'open');
 });
 
 test('generated shapes require properties and datatypes, and the version is semver', async () => {
@@ -79,8 +82,9 @@ test('enforce mode rejects a value of the wrong datatype and accepts a valid nod
   graph.upsertNode('Section:s', 'Section', 's', { heading: 'Intro', text: 'hello' });
   graph.upsertNode('Note:n', 'Note', 'n', { name: 'README' });
   graph.upsertNode('Source:s', 'Source', 's', { name: 'ports.csv', resource: 'demo/maritime/ports.csv' });
-  graph.upsertNode('Order:o', 'Order', 'o', {});
   assert.equal(graph.validation.violations.length, reported);
+  assert.throws(() => graph.upsertNode('Order:o', 'Order', 'o', {}), err => err instanceof ShaclRejection && err.violations.some(v => v.id === 'Order:o' && v.shape === 'Order' && /unknown label/.test(v.message)));
+  assert.equal(graph.hasNode('Order:o'), false);
 });
 
 test('ingest rejects a mapped vessel with no name in enforce mode and only warns in warn mode', async () => {

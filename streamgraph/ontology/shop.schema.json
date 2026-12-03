@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streamgraph.local/ontology/shop/1.0.0",
+  "title": "Shop demo TBox",
+  "description": "Retail demo graph written by demo/flow.json. Customers come from demo/customers.csv (name, email, signup) and the loyalty rows demo/simulate.js seeds (tier, points). Products come from demo/products.json. Orders come from demo/orders.seed.ndjson (total, big, ts) with PLACED and CONTAINS. The inventory table demo/simulate.js creates adds stock and STOCKED_AT. Category and Warehouse nodes are endpoint stubs and carry no properties.",
+  "version": "1.0.0",
+  "x-jsonld": {
+    "@vocab": "https://streamgraph.local/kb/shop#",
+    "@prefixes": {
+      "shop": "https://streamgraph.local/kb/shop#"
+    }
+  },
+  "x-edges": [
+    { "type": "IN_CATEGORY", "from": "Product", "to": "Category" },
+    { "type": "PLACED", "from": "Customer", "to": "Order" },
+    { "type": "CONTAINS", "from": "Order", "to": "Product", "props": { "qty": { "type": "integer", "required": true } } },
+    { "type": "STOCKED_AT", "from": "Product", "to": "Warehouse", "props": { "stock": { "type": "integer", "required": true } } }
+  ],
+  "$defs": {
+    "Customer": {
+      "type": "object",
+      "title": "Customer",
+      "description": "A shopper. name, email and signup are on every customers.csv row. tier and points are merged from the loyalty seed for some of those customers.",
+      "x-jsonld": { "@type": "shop:Customer" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:name" } },
+        "email": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:email" } },
+        "signup": { "type": "string", "format": "date", "description": "Cast to a date by the flow.", "x-jsonld": { "@id": "shop:signup" } },
+        "tier": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:tier" } },
+        "points": { "type": "integer", "minimum": 0, "x-jsonld": { "@id": "shop:points" } }
+      }
+    },
+    "Product": {
+      "type": "object",
+      "title": "Product",
+      "description": "A product from products.json. stock is merged from the inventory table.",
+      "x-jsonld": { "@type": "shop:Product" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:name" } },
+        "price": { "type": "number", "x-jsonld": { "@id": "shop:price" } },
+        "stock": { "type": "integer", "minimum": 0, "x-jsonld": { "@id": "shop:stock" } }
+      }
+    },
+    "Order": {
+      "type": "object",
+      "title": "Order",
+      "description": "An order from the seed feed. total is cast to a double, big is set by the flow, ts is the event timestamp.",
+      "x-jsonld": { "@type": "shop:Order" },
+      "required": ["total"],
+      "properties": {
+        "total": { "type": "number", "x-jsonld": { "@id": "shop:total" } },
+        "big": { "type": "boolean", "x-jsonld": { "@id": "shop:big" } },
+        "ts": { "type": "string", "format": "date-time", "x-jsonld": { "@id": "shop:ts" } }
+      }
+    },
+    "Category": {
+      "type": "object",
+      "title": "Category",
+      "description": "Created as the IN_CATEGORY endpoint. The loader writes the category key and no properties.",
+      "x-jsonld": { "@type": "shop:Category" },
+      "properties": {}
+    },
+    "Warehouse": {
+      "type": "object",
+      "title": "Warehouse",
+      "description": "Created as the STOCKED_AT endpoint. The loader writes the warehouse key and no properties.",
+      "x-jsonld": { "@type": "shop:Warehouse" },
+      "properties": {}
+    }
+  }
+}

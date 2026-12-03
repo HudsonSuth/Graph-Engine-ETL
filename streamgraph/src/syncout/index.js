@@ -25,6 +25,12 @@ export class SyncOut {
     for (const id of Object.keys(this.cp)) if (!ids.has(id)) delete this.cp[id];
     this.sinks = structuredClone(sinks); await this.saveCp();
   }
+  // The graph's selected TBox travels with the batch. CypherSink reads it and, in strict mode,
+  // rejects the batch before opening a driver. Other sinks ignore the field.
+  #batch(b, run) {
+    const tbox = this.graph.validation?.tbox;
+    return tbox ? { ...b, run, tbox } : { ...b, run };
+  }
   adapter(s) {
     if (!this.adapters.has(s.id)) {
       const K = SINKS[s.kind]; if (!K) throw new Error(`Unknown output type ${s.kind}`);
@@ -68,7 +74,7 @@ export class SyncOut {
       ...this.graph.edges().map(e => ({ kind: 'edge', op: 'upsert', id: e.id, data: { type: e.type, from: byId.get(e.from) && { label: byId.get(e.from).label, key: byId.get(e.from).key }, to: byId.get(e.to) && { label: byId.get(e.to).label, key: byId.get(e.to).key }, props: e.props } }))];
     for (let i = 0; i < changes.length || i === 0; i += this.batchSize) {
       const b = await this.view(sink, changes.slice(i, i + this.batchSize));
-      await a.apply({ ...b, run }); // denied items go out as deletes, so revoked access also clears Kafka topics
+      await a.apply(this.#batch(b, run)); // denied items go out as deletes, so revoked access also clears Kafka topics
       cp.sent = (cp.sent || 0) + b.nodes.length + b.edges.length;
       if (!changes.length) break;
     }
@@ -88,7 +94,7 @@ export class SyncOut {
           for (;;) {
             const ch = this.graph.changesAfter(cp.seq, this.batchSize); if (!ch.length) break;
             const b = await this.view(s, ch);
-            await a.apply({ ...b, run: cp.run || 1 });
+            await a.apply(this.#batch(b, cp.run || 1));
             cp.seq = ch.at(-1).seq; cp.sent += b.nodes.length + b.edges.length + b.delNodes.length + b.delEdges.length;
             await this.saveCp();
           }

@@ -8,6 +8,7 @@
     "start": "node explore/combined.js demo/flow.json",
     "start:core": "node src/server.js demo/flow.json",
     "test": "node --test \"test/*.test.js\"",
+    "shacl:report": "node src/shacl/report.js",
     "demo": "node src/server.js demo/flow.json --demo --run",
     "shots": "node test/screenshots.mjs",
     "shots:ui": "node test/ui-screenshots.mjs",
