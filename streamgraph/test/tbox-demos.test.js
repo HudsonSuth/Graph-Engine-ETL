@@ -202,7 +202,14 @@ test('GET /api/shacl on 127.0.0.1 returns the warn report and the write still la
     assert.equal(body.ingest.tbox, 'shop');
   } finally {
     await S.close();
-    rmSync(dir, { recursive: true, force: true });
+    // Windows keeps the temp directory locked for a moment after the server closes.
+    for (let i = 0; i < 8; i++) {
+      try { rmSync(dir, { recursive: true, force: true }); break; }
+      catch (err) {
+        if (i === 7) throw err;
+        await new Promise(r => setTimeout(r, 250));
+      }
+    }
   }
 });
 
