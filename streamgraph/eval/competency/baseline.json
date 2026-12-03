@@ -1,0 +1,14 @@
+{
+  "recorded": "2026-12-03",
+  "source": "graph",
+  "k": 25,
+  "meanRecall": 0.75,
+  "answerScoring": "skipped (no model; CI skips it too)",
+  "note": "In-memory seeded demo, current NL retrieval, no retrieval changes. Q2 is 0. Q4 was expected to be low and measured 1: the graded neighbourhood is the 8-node wiki Port Baltimore closed neighbourhood, and those nodes are in the retrieved set. The CSV port's 363-ping degree is not the graded set. CI runs this with --report and does not fail on the score.",
+  "questions": [
+    { "id": "q1", "recall": 1, "retrieved": 26, "hit": 3, "expected": 3 },
+    { "id": "q2", "recall": 0, "retrieved": 0, "hit": 0, "expected": 3 },
+    { "id": "q3", "recall": 1, "retrieved": 28, "hit": 0, "expected": 0 },
+    { "id": "q4", "recall": 1, "retrieved": 43, "hit": 8, "expected": 8 }
+  ]
+}

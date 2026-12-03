@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streamgraph.local/ontology/maritime/1.0.0",
+  "title": "Maritime demo TBox",
+  "description": "Versioned classes for the maritime demo and the node labels that share its ingest path (wiki notes, document sections and tables, the shop Customer). OWL and SKOS notes in demo/wiki/maritime-kb/Ontologies and Vocabularies are the vocabulary the classes line up with. SHACL is generated from this file by jsonld-from-schema (src/vocab.js), not written by hand.",
+  "version": "1.0.0",
+  "x-jsonld": {
+    "@vocab": "https://streamgraph.local/kb/maritime#",
+    "@prefixes": {
+      "mar": "https://streamgraph.local/kb/maritime#"
+    }
+  },
+  "$defs": {
+    "Vessel": {
+      "type": "object",
+      "title": "Vessel",
+      "description": "A ship. Wiki class demo/wiki/maritime-kb/Ontologies/Maritime/Classes/Vessel.md. AIS rows are identified by MMSI; the demo watchlist uses watchlist_id and has no MMSI, so mmsi is optional.",
+      "x-jsonld": { "@type": "mar:Vessel" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Broadcast or registry name.", "x-jsonld": { "@id": "mar:name" } },
+        "mmsi": { "type": "string", "minLength": 1, "description": "Maritime Mobile Service Identity.", "x-jsonld": { "@id": "mar:mmsi" } },
+        "lat": { "type": "number", "description": "Last known latitude.", "x-jsonld": { "@id": "mar:lat" } },
+        "lon": { "type": "number", "description": "Last known longitude.", "x-jsonld": { "@id": "mar:lon" } }
+      }
+    },
+    "Port": {
+      "type": "object",
+      "title": "Port",
+      "description": "A port or harbour. Wiki class demo/wiki/maritime-kb/Ontologies/Maritime/Classes/Port.md.",
+      "x-jsonld": { "@type": "mar:Port" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } },
+        "port_id": { "type": "string", "minLength": 1, "description": "Natural Earth port id on CSV rows.", "x-jsonld": { "@id": "mar:portId" } },
+        "lat": { "type": "number", "x-jsonld": { "@id": "mar:lat" } },
+        "lon": { "type": "number", "x-jsonld": { "@id": "mar:lon" } }
+      }
+    },
+    "Position": {
+      "type": "object",
+      "title": "Position",
+      "description": "One timestamped AIS ping. Wiki class demo/wiki/maritime-kb/Ontologies/Maritime/Classes/Position.md. Positions stay in the graph; the wiki summarises them per vessel.",
+      "x-jsonld": { "@type": "mar:Position" },
+      "required": ["lat", "lon", "ts"],
+      "properties": {
+        "lat": { "type": "number", "x-jsonld": { "@id": "mar:lat" } },
+        "lon": { "type": "number", "x-jsonld": { "@id": "mar:lon" } },
+        "ts": { "type": "string", "format": "date-time", "description": "Ping time, ISO-8601.", "x-jsonld": { "@id": "mar:ts" } },
+        "mmsi": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:mmsi" } }
+      }
+    },
+    "VesselType": {
+      "type": "object",
+      "title": "VesselType",
+      "description": "An AIS ship-type code. Wiki class demo/wiki/maritime-kb/Ontologies/Maritime/Classes/VesselType.md. The SKOS concepts under Vocabularies/VesselTypes name the same codes.",
+      "x-jsonld": { "@type": "mar:VesselType" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } },
+        "vessel_type": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:vesselTypeCode" } }
+      }
+    },
+    "Note": {
+      "type": "object",
+      "title": "Note",
+      "description": "A wiki note that has no more specific class. Untyped Vault-LD notes and OKF concepts that map to Note use this shape.",
+      "x-jsonld": { "@type": "mar:Note" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } }
+      }
+    },
+    "Section": {
+      "type": "object",
+      "title": "Section",
+      "description": "A section of a document or a wiki note body. Document ingest writes heading, level and text.",
+      "x-jsonld": { "@type": "mar:Section" },
+      "required": ["heading"],
+      "properties": {
+        "heading": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:heading" } },
+        "text": { "type": "string", "x-jsonld": { "@id": "mar:text" } }
+      }
+    },
+    "Table": {
+      "type": "object",
+      "title": "Table",
+      "description": "A table detected in a document. Document ingest writes one Table node per detected table.",
+      "x-jsonld": { "@type": "mar:Table" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } },
+        "row_count": { "type": "integer", "minimum": 0, "x-jsonld": { "@id": "mar:rowCount" } }
+      }
+    },
+    "Customer": {
+      "type": "object",
+      "title": "Customer",
+      "description": "A shop customer from the retail demo flow (demo/flow.json). Included so the same ingest check covers that demo.",
+      "x-jsonld": { "@type": "mar:Customer" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } },
+        "email": { "type": "string", "x-jsonld": { "@id": "mar:email" } }
+      }
+    },
+    "Source": {
+      "type": "object",
+      "title": "Source",
+      "description": "A provenance source. Wiki import writes one Source per cited resource.",
+      "x-jsonld": { "@type": "mar:Source" },
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:name" } },
+        "resource": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:resource" } }
+      }
+    }
+  }
+}
