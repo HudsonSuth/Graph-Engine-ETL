@@ -25,9 +25,16 @@ export class GraphStore {
   minSeq() { return this.db.prepare('SELECT min(seq) m FROM changes').get().m; } // null when the log is empty
   changesAfter(seq, limit = 500) { return this.db.prepare('SELECT * FROM changes WHERE seq > ? ORDER BY seq LIMIT ?').all(seq, limit).map(r => ({ ...r, data: JSON.parse(r.data) })); }
   pruneChanges(upTo) { this.db.prepare('DELETE FROM changes WHERE seq <= ?').run(upTo); }
+  // Optional write-time check (src/shacl/gate.js). Throw to reject the write; return to allow it.
+  validator = null;
+  #check(id, label, key, props) {
+    if (typeof this.validator !== 'function') return;
+    this.validator({ id, label, key: String(key), props });
+  }
   upsertNode(id, label, key, props = {}) {
     const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
     const merged = { ...(row ? JSON.parse(row.props) : {}), ...props };
+    this.#check(id, label, key, merged);
     this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
       .run(id, label, String(key), JSON.stringify(merged));
     this.#log('node', 'upsert', id, { label, key: String(key), props: merged });
@@ -45,6 +52,7 @@ export class GraphStore {
   /** Wiki import (src/wiki/sync.js): like upsertNode/upsertEdge but REPLACES props instead of merging, so a field removed
    *  from a Markdown note disappears from the graph on re-import. Logged as a normal upsert, so sync-out, history and Kafka see it. */
   replaceNode(id, label, key, props = {}) {
+    this.#check(id, label, key, props);
     this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, key=excluded.key, props=excluded.props')
       .run(id, label, String(key), JSON.stringify(props));
     this.#log('node', 'upsert', id, { label, key: String(key), props });
@@ -76,7 +84,7 @@ export class GraphStore {
   nodes(label) { return (label ? this.db.prepare('SELECT * FROM nodes WHERE label=?').all(label) : this.db.prepare('SELECT * FROM nodes').all()).map(r => this.#n(r)); }
   edges() { return this.db.prepare('SELECT * FROM edges').all().map(r => this.#e(r)); }
   counts() { return { nodes: this.db.prepare('SELECT count(*) c FROM nodes').get().c, edges: this.db.prepare('SELECT count(*) c FROM edges').get().c }; }
-  clear() { this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes;'); this.epoch = this.#newEpoch(); this.version++; }
+  clear() { this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes;'); this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++; }
 
   schema() {
     const labels = {}, edgeTypes = {};

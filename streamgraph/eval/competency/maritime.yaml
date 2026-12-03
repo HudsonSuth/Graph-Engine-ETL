@@ -1,0 +1,86 @@
+# Maritime competency questions (P4a), version 1.
+# Ground truth is derived from the seeded demo graph in src/eval/maritime.js:
+#   demo/maritime/*.csv loaded the way explore/demos/maritime/search-demo.mjs loads them
+#   (Vessel, Position, Port, VesselType, watchlist vessels, IS_TYPE, REPORTED_BY, NEAR_PORT)
+#   plus the maritime-kb and app-docs wiki vaults.
+# Retrieval is not changed here. Scores are a measurement of the current NL retrieval.
+version: 1
+k: 25
+questions:
+  - id: q1
+    question: Which vessels were near Port Baltimore?
+    expect:
+      nodes:
+        - Vessel:maritime-kb:Cariad
+        - Vessel:maritime-kb:Crux
+        - Vessel:maritime-kb:Tamerlane
+      names: [CARIAD, CRUX, TAMERLANE]
+    groundTruth:
+      allPositionVesselCount: 49
+    derivation: >
+      Baltimore's port_id in ports.csv is 1730087761. Joining positions.csv on that
+      port_id and vessels.csv on mmsi yields 49 vessel names (allPositionVesselCount).
+      The seeded wiki (demo/wiki/build-seed.mjs) keeps only the 15 vessels with the most
+      pings and writes portOfCall for the ports those pings fall in. Exactly three of
+      those notes link to Port Baltimore: CARIAD, CRUX and TAMERLANE. The graded nodes
+      are those three wiki vessels, which is the hand answer. The other 46 are in the
+      position graph and are not wiki portOfCall edges.
+
+  - id: q2
+    question: Which nodes are the most connected?
+    expect:
+      nodes:
+        - { id: Port:1730088353, name: Annapolis, degree: 430 }
+        - { id: Port:1730087765, name: Newport News, degree: 400 }
+        - { id: Port:1730087761, name: Baltimore, degree: 363 }
+      names: [Annapolis, Newport News, Baltimore]
+    derivation: >
+      Degree is the number of incident edges in the seeded graph. Ties break by name,
+      then id. The top three are Port Annapolis (430), Port Newport News (400) and
+      Port Baltimore (363). Port Portsmouth is also 363 and loses the tie on name.
+      A scan of every node degree found no node at 168, 141 or 12, so those figures
+      from an earlier hand rerun are not this graph.
+
+  - id: q3
+    question: Do wiki features link to data nodes?
+    expect:
+      nodes: []
+      names: []
+    groundTruth:
+      wikiToDataLinks: 0
+      featureToDataLinks: 0
+    derivation: >
+      A wiki node has wiki_vault set. A data node is a Vessel, Port, Position or
+      VesselType loaded from the CSVs (no wiki_vault). Edges with one wiki end and
+      one data end: 0. Edges from a Feature node to a data node: 0. The expected
+      node list is empty because the answer is a count, not a set of nodes.
+      recall@k of an empty expected set is 1.
+
+  - id: q4
+    question: What is the neighborhood of Port Baltimore?
+    expect:
+      nodes:
+        - Actor:maritime-kb:grokbot/reverse-engineering-analyst
+        - Actor:maritime-kb:process:csv-crosscheck
+        - Class:maritime-kb:Port
+        - Port:maritime-kb:Baltimore
+        - Source:maritime-kb:demo/maritime/ports.csv
+        - Vessel:maritime-kb:Cariad
+        - Vessel:maritime-kb:Crux
+        - Vessel:maritime-kb:Tamerlane
+      names: [CARIAD, CRUX, TAMERLANE]
+    groundTruth:
+      focus: Port:maritime-kb:Baltimore
+      incidentEdges: 10
+      distinctNeighbors: 7
+      closedNeighborhood: 8
+      dataPort: Port:1730087761
+      dataDegree: 363
+    derivation: >
+      Two Baltimore ports are in the graph. The CSV port (Port:1730087761) has 363
+      incident NEAR_PORT edges, one per ping inside 12 km. The wiki port
+      (Port:maritime-kb:Baltimore) has 10 incident edges and 7 distinct neighbours
+      (the Port class, two actors, the ports.csv source, and CARIAD, CRUX, TAMERLANE).
+      The closed neighbourhood is those 7 plus the port itself, 8 nodes. That is the
+      hand figure of degree 8. The graded set is that closed neighbourhood. The CSV
+      port's degree 363 is recorded and is not the graded set.

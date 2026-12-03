@@ -12,6 +12,7 @@ import { agentsEnabled } from './agents/index.js';
 import { createScheduler } from './agents/schedule.js';
 import { silenceLangChainTracing } from './agents/trace.js';
 import { createStudio } from './studio/api.js';
+import { attachShacl } from './shacl/gate.js';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -38,13 +39,14 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
 export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
+  await attachShacl(graph, { log: typeof log === 'function' ? log : () => {} });
   const clients = new Set();
   const app = {
     graph, port, flowPath, sinkFactories, syncIntervalMs, searchFetch, pipe: null, demo: null, demoDir: join(ROOT, 'demo'),
     ...statePaths,
     flow: flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] },
     resolveSecrets: f => f, onApplied: () => {},
-    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow) }; },
+    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
     broadcast(event, data) { const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const c of clients) c.write(msg); },
     async run(mode = 'continuous') {
       await app.pipe?.stop(); graph.clear();
@@ -63,7 +65,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (process.env.STREAMGRAPH_RESET !== 'broken') await old?.stop(); // DELIBERATELY WRONG when broken: sources keep running
       else app.pipe = old;
       app.demo?.stop?.(); app.demo = null;
-      graph.clear(); // truncates tables, so a --graph file stays open and works on Windows
+      graph.clear(); // truncates tables and the SHACL report, so a --graph file stays open and works on Windows
       app.flow = { name: 'empty', baseDir: app.flow.baseDir, steps: [], links: [] };
       app.broadcast('state', app.state());
     },
