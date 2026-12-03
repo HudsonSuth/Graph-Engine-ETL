@@ -2,8 +2,8 @@
 // STREAMGRAPH_COMPETENCY=broken marks every question as passing; test/wrong-competency.test.js requires this file to fail then.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { deriveAnswers } from '../src/eval/maritime.js';
-import { belowThreshold, loadQuestions } from '../src/eval/competency.js';
+import { baltimoreVesselsFromCsv, BALTIMORE_PORT_ID, deriveAnswers } from '../src/eval/maritime.js';
+import { belowThreshold, expectedOf, loadQuestions } from '../src/eval/competency.js';
 import { answerNameScore, answerScoringMode, recallAtK, scoreQuestion } from '../src/eval/score.js';
 
 test('recall@k is the fraction of expected nodes in the first k retrieved ids', () => {
@@ -52,23 +52,45 @@ test('answer scoring is skipped in CI and unless it is requested', () => {
   assert.equal(answerScoringMode({}, { answer: true }).enabled, true);
 });
 
+test('Q1 expected vessels come from the positions.csv join, not wiki portOfCall links', { timeout: 60000 }, () => {
+  const csv = baltimoreVesselsFromCsv();
+  const derived = deriveAnswers();
+  const doc = loadQuestions();
+  const q1 = doc.questions.find(item => item.id === 'q1');
+  const graded = expectedOf(q1, derived).nodes;
+  assert.deepEqual(graded, csv.map(v => v.id));
+  assert.deepEqual(derived.q1.nodes, csv.map(v => v.id));
+  assert.equal(csv.length, 49);
+  assert.equal(q1.groundTruth.portId, BALTIMORE_PORT_ID);
+  assert.equal(q1.expect.from, 'csv-baltimore-vessels');
+  assert.equal(q1.expect.nodes, undefined);
+  const wiki = ['Vessel:maritime-kb:Cariad', 'Vessel:maritime-kb:Crux', 'Vessel:maritime-kb:Tamerlane'];
+  for (const id of wiki) assert.equal(graded.includes(id), false, id);
+  assert.deepEqual(derived.q1.wikiPortOfCallNodes, wiki);
+  for (const name of ['CARIAD', 'CRUX', 'TAMERLANE']) assert.equal(csv.some(v => v.name === name), true, name);
+  assert.ok(graded.every(id => id.startsWith('Vessel:') && !id.includes('maritime-kb')));
+});
+
 test('the question file matches the ground truth derived from the seeded demo', { timeout: 60000 }, () => {
   const doc = loadQuestions();
   const derived = deriveAnswers();
   const q = id => doc.questions.find(item => item.id === id);
   assert.equal(doc.questions.length, 4);
-  assert.deepEqual(q('q1').expect.nodes, derived.q1.nodes);
-  assert.deepEqual(q('q1').expect.names, derived.q1.names);
-  assert.equal(q('q1').groundTruth.allPositionVesselCount, derived.q1.allPositionVesselCount);
+  assert.equal(q('q1').groundTruth.vesselCount, derived.q1.nodes.length);
+  assert.equal(q('q1').groundTruth.vesselCount, 49);
   assert.deepEqual(q('q2').expect.nodes, derived.q2.nodes.map(({ id, name, degree }) => ({ id, name, degree })));
   assert.deepEqual(q('q3').expect.nodes, []);
   assert.equal(q('q3').groundTruth.wikiToDataLinks, derived.q3.wikiToDataLinks);
   assert.equal(q('q3').groundTruth.featureToDataLinks, derived.q3.featureToDataLinks);
   assert.equal(q('q3').groundTruth.wikiToDataLinks, 0);
-  assert.deepEqual(q('q4').expect.nodes, derived.q4.closed);
-  assert.equal(q('q4').groundTruth.closedNeighborhood, derived.q4.closedNeighborhood);
-  assert.equal(q('q4').groundTruth.closedNeighborhood, 8);
-  assert.equal(q('q4').groundTruth.incidentEdges, derived.q4.incidentEdges);
-  assert.equal(q('q4').groundTruth.dataDegree, derived.q4.dataDegree);
+  assert.equal(q('q4').expect.from, 'csv-baltimore-neighbors');
+  assert.equal(q('q4').groundTruth.focus, derived.q4.focus);
+  assert.equal(q('q4').groundTruth.focus, `Port:${BALTIMORE_PORT_ID}`);
+  assert.equal(q('q4').groundTruth.degree, derived.q4.degree);
+  assert.equal(q('q4').groundTruth.neighborCount, derived.q4.neighbors.length);
+  assert.equal(derived.q4.degree, 363);
+  assert.equal(derived.q4.neighbors.length, 363);
+  assert.ok(derived.q4.neighbors.every(id => id.startsWith('Position:')));
+  assert.equal(derived.q4.wikiClosedNeighborhood, 8);
   assert.deepEqual(q('q2').expect.nodes.map(n => n.degree), [430, 400, 363]);
 });

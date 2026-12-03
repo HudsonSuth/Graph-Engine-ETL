@@ -87,33 +87,47 @@ function nodeBrief(graph, id, degree) {
   return { id, label: n.label, key: n.key, name: n.props?.name || n.key, degree };
 }
 
+/** Natural Earth port id for Baltimore in demo/maritime/ports.csv. */
+export const BALTIMORE_PORT_ID = '1730087761';
+
+/**
+ * Vessels in vessels.csv that have at least one positions.csv row with Baltimore's port_id.
+ * This is the CSV join, read from the files, not from wiki portOfCall notes.
+ * Order is Vessel id, which is `Vessel:` plus the MMSI.
+ */
+export function baltimoreVesselsFromCsv() {
+  const seen = new Set(readCsv('positions.csv').filter(p => p.port_id === BALTIMORE_PORT_ID).map(p => p.mmsi));
+  return readCsv('vessels.csv')
+    .filter(v => seen.has(v.mmsi))
+    .map(v => ({ id: `Vessel:${v.mmsi}`, mmsi: v.mmsi, name: v.name }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /**
  * Answers computed from the seeded graph.
- * Q1 grades the wiki portOfCall links. build-seed.mjs keeps the 15 vessels with the most pings
- * and records every port those pings fall in. That set's Baltimore calls are CARIAD, CRUX and
- * TAMERLANE. The unfiltered positions file lists more vessels within 12 km; that count is
- * `allPositionVessels` and is not the graded set.
+ * Q1 is the CSV vessels reached by Position -NEAR_PORT-> Port 1730087761 and Position -REPORTED_BY-> Vessel.
+ * Wiki portOfCall notes are not the graded set. Their ids are returned only so a test can show they were left out.
  * Q2 is the three highest incident-edge counts. Ties break by name, then id.
- * Q3 counts edges with a wiki end and a CSV data end. Feature-to-data is the same cut limited
- * to Feature nodes.
- * Q4 is the wiki Port Baltimore closed neighbourhood (the port plus distinct neighbours). The
- * CSV Port Baltimore degree is reported separately; it is the ping count, not this neighbourhood.
+ * Q3 counts edges with a wiki end and a CSV data end.
+ * Q4 is every distinct neighbour of the CSV Port Baltimore node. The wiki page neighbourhood is not graded.
  */
 export function deriveAnswers(graph = loadMaritimeGraph()) {
   const ports = graph.nodes('Port');
   const wikiPort = ports.find(n => isWiki(n) && String(n.props?.name || '').toLowerCase() === 'baltimore');
-  const dataPort = ports.find(n => isData(n) && String(n.props?.name || '').toLowerCase() === 'baltimore');
+  const dataPort = ports.find(n => isData(n) && n.key === BALTIMORE_PORT_ID);
   const wikiEdges = graph.edges().filter(e => e.from === wikiPort.id || e.to === wikiPort.id);
-  const neighbourIds = [...new Set(wikiEdges.map(e => e.from === wikiPort.id ? e.to : e.from))].sort();
-  const vessels = neighbourIds.map(id => graph.getNode(id)).filter(n => n.label === 'Vessel').map(n => n.props.name).sort();
+  const wikiNeighbourIds = [...new Set(wikiEdges.map(e => e.from === wikiPort.id ? e.to : e.from))].sort();
+  const wikiVessels = wikiNeighbourIds.filter(id => graph.getNode(id).label === 'Vessel').sort();
   const dataEdges = graph.edges().filter(e => e.from === dataPort.id || e.to === dataPort.id);
-  const mmsi = new Set();
+  const csvVessels = baltimoreVesselsFromCsv();
+  const fromGraph = [];
   for (const e of dataEdges) {
     if (e.type !== 'NEAR_PORT' || e.to !== dataPort.id) continue;
     const reported = graph.edges().find(x => x.type === 'REPORTED_BY' && x.from === e.from);
-    if (reported) mmsi.add(reported.to);
+    if (reported) fromGraph.push(reported.to);
   }
-  const allPositionVessels = [...mmsi].map(id => graph.getNode(id).props.name).sort();
+  const vesselNodes = [...new Set(fromGraph)].sort();
+  const byId = new Map(csvVessels.map(v => [v.id, v.name]));
   const deg = degreeOf(graph);
   const ranked = [...deg.entries()].map(([id, degree]) => nodeBrief(graph, id, degree))
     .sort((a, b) => b.degree - a.degree || String(a.name).localeCompare(String(b.name)) || a.id.localeCompare(b.id));
@@ -126,26 +140,22 @@ export function deriveAnswers(graph = loadMaritimeGraph()) {
     wikiToData++;
     if (a.label === 'Feature' || b.label === 'Feature') featureToData++;
   }
-  const closed = [wikiPort.id, ...neighbourIds].sort();
+  const neighbors = [...new Set(dataEdges.map(e => e.from === dataPort.id ? e.to : e.from))].sort();
   return {
     counts: graph.counts(),
     q1: {
-      names: vessels,
-      nodes: neighbourIds.filter(id => graph.getNode(id).label === 'Vessel').sort(),
-      allPositionVessels,
-      allPositionVesselCount: allPositionVessels.length,
+      nodes: vesselNodes,
+      names: vesselNodes.map(id => byId.get(id)).filter(Boolean),
+      wikiPortOfCallNodes: wikiVessels,
     },
     q2: { nodes: ranked.slice(0, 3) },
     q3: { wikiToDataLinks: wikiToData, featureToDataLinks: featureToData, features },
     q4: {
-      focus: wikiPort.id,
-      dataPort: dataPort.id,
-      dataDegree: dataEdges.length,
-      incidentEdges: wikiEdges.length,
-      distinctNeighbors: neighbourIds.length,
-      closedNeighborhood: neighbourIds.length + 1,
-      neighbors: neighbourIds,
-      closed,
+      focus: dataPort.id,
+      degree: dataEdges.length,
+      neighbors,
+      wikiFocus: wikiPort.id,
+      wikiClosedNeighborhood: wikiNeighbourIds.length + 1,
     },
   };
 }
