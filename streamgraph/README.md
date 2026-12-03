@@ -62,6 +62,24 @@ npm run test:wiki          # wiki, wiki-mcp and demo tests, including the delibe
 
 See explore/WIKI.md.
 
+## TBox and SHACL
+
+Seeded demos that write the graph have a versioned schema under `ontology/`. SHACL shapes are generated from `$defs` by `jsonld-from-schema`. Allowed relationships, with their from and to labels, are the `x-edges` list in the same file.
+
+| File | Demo |
+| --- | --- |
+| `ontology/maritime.schema.json` | AIS vessels, ports, positions and vessel types |
+| `ontology/shop.schema.json` | Retail demo: customers, products, orders, categories and warehouses (the customer file, product file, order feed and inventory table) |
+| `ontology/sanctions.schema.json` | SEC EDGAR, GLEIF, OFAC SDN, BIS Entity List and FCC Covered List |
+
+`version` is semver, starting at `1.0.0`. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX` (`maritime`, `shop` or `sanctions`), or from the server's `tbox` option. A graph with no TBox mapped is not checked.
+
+`STREAMGRAPH_SHACL` is `off`, `warn` (the default) or `strict`. `enforce` is the same mode as `strict`. In `warn`, the write still happens and the violations are kept on the graph. `GET /api/shacl` on the existing server (bound to `127.0.0.1`) returns that report plus the last sync-out batch report. In `strict`, the node or edge is not written. A Neo4j batch is checked against the same TBox before the driver opens, and a batch with any violation is rejected with `{ code: "shacl", violations: [{ id, shape, message }] }`. An unknown label is a violation when a TBox is selected.
+
+`node src/shacl/report.js --demo shop` (or `npm run shacl:report -- --demo shop`) prints a strict audit of a seeded demo and does not listen on a port. `maritime`, `shop` and `sanctions` are the demo names. The maritime audit covers the AIS loader. Wiki notes imported beside it are a separate ingest and are not part of that closed set.
+
+A removed class, or a property that becomes required, is a MAJOR change. Adding a class is MINOR. `checkVersionBump` in `src/shacl/tbox.js` reports `ok: false` when the new `version` is too low. Datatype and relationship-range edits are not classified yet; bump the minor version when you change one. `STREAMGRAPH_SHACL=broken` and `STREAMGRAPH_SHACL=open` are test switches. `broken` accepts every record. `open` ignores unknown labels and relationship ranges. The test suite fails when either switch is on.
+
 ## LLM models: bring your own model (phases L0–L1)
 StreamGraph can now run whatever chat or embedding model you bring, local or paid, through one harness (`src/llm/`). Every flow node asks the harness for a model by name and gets a LangChain `BaseChatModel`; it never imports a provider package. ETL steps (L2) are in [docs/llm-etl.md](docs/llm-etl.md). Agent flows (L3–L9) are in [docs/llm-agent.md](docs/llm-agent.md) and stay off until `agents.enabled` is true. The Agents screen, the advanced model picker, local traces, opt-in LangSmith, schedules and `npm run test:eval` are L6–L9. Multi-agent crews are not built.
 - **Registry:** `data/models.json` is admin-only and holds no secrets. A fresh install seeds only local Ollama on `127.0.0.1:11434` (`local-llama` and `nomic-embed`). If Ollama isn't running, a node that relies on the default fails with "default model unreachable", and nothing else is tried.

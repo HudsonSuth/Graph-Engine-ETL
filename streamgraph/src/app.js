@@ -13,6 +13,8 @@ import { createScheduler } from './agents/schedule.js';
 import { silenceLangChainTracing } from './agents/trace.js';
 import { createStudio } from './studio/api.js';
 import { attachShacl } from './shacl/gate.js';
+import { resolveTbox } from './shacl/tbox.js';
+import { latestBatchReport } from './shacl/batch.js';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -36,15 +38,17 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
-  await attachShacl(graph, { log: typeof log === 'function' ? log : () => {} });
+  const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
+  const tbox = resolveTbox({ option: tboxOption, env: process.env, flowName: flow.name });
+  await attachShacl(graph, { tbox, log: typeof log === 'function' ? log : () => {} });
   const clients = new Set();
   const app = {
     graph, port, flowPath, sinkFactories, syncIntervalMs, searchFetch, pipe: null, demo: null, demoDir: join(ROOT, 'demo'),
     ...statePaths,
-    flow: flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] },
+    flow,
     resolveSecrets: f => f, onApplied: () => {},
     state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
     broadcast(event, data) { const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const c of clients) c.write(msg); },
@@ -113,6 +117,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (p === '/api/run') { const { mode = 'continuous' } = await body(); const errors = validateFlow(app.flow); if (errors.length) return json(res, 400, { errors }); await app.run(mode); return json(res, 200, app.state()); }
       if (p === '/api/stop') { await app.stop(); return json(res, 200, app.state()); }
       if (p === '/api/state') return json(res, 200, app.state());
+      if (p === '/api/shacl' && req.method === 'GET') return json(res, 200, { ingest: graph.validation.snapshot(), syncout: latestBatchReport() });
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }

@@ -1,18 +1,21 @@
-// Maritime TBox. The source of truth is ontology/maritime.schema.json (semver in `version`).
-// SHACL shapes and the RDFS/OWL vocabulary are produced by jsonld-from-schema (vocab.js), the same
-// generator the wiki MCP tool uses. Class names line up with the wiki OWL notes under
-// demo/wiki/maritime-kb/Ontologies/Maritime/Classes/.
+// Versioned TBoxes. The source of truth is ontology/<id>.schema.json (semver in `version`).
+// SHACL shapes are produced by jsonld-from-schema (vocab.js), the same generator the wiki MCP tool uses.
+// Allowed relationships live in `x-edges` (type, from, to) and are checked with the shapes.
 import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import { generateShapes } from 'jsonld-from-schema';
 
+export const TBOX_IDS = ['maritime', 'shop', 'sanctions'];
 export const TBOX_PATH = new URL('../../ontology/maritime.schema.json', import.meta.url);
 export const VOCAB = 'https://streamgraph.local/kb/maritime#';
 export const WIKI_CLASS_DIR = new URL('../../demo/wiki/maritime-kb/Ontologies/Maritime/Classes/', import.meta.url);
-const SHAPE_OPTS = { vocab: VOCAB, prefixes: { mar: VOCAB } };
 
-export function loadTboxSchema() {
-  return JSON.parse(readFileSync(TBOX_PATH, 'utf8'));
+function tboxPath(id) {
+  if (!TBOX_IDS.includes(id)) throw new Error(`Unknown TBox ${id}`);
+  return new URL(`../../ontology/${id}.schema.json`, import.meta.url);
+}
+
+export function loadTboxSchema(id = 'maritime') {
+  return JSON.parse(readFileSync(id === 'maritime' ? TBOX_PATH : tboxPath(id), 'utf8'));
 }
 
 export function tboxVersion(schema = loadTboxSchema()) {
@@ -89,42 +92,99 @@ export function checkVersionBump(before, after) {
   return { ok, prev, next, ...change };
 }
 
-let compiled;
-/** Shapes for every $defs class, generated once per process. */
-export async function compileTbox() {
-  if (!compiled) compiled = buildTbox();
-  return compiled;
+/** Flow name, STREAMGRAPH_TBOX, or an explicit id. Unknown names and an empty value mean no TBox. */
+export function resolveTbox({ option, env = process.env, flowName } = {}) {
+  if (option === null || option === 'none' || option === 'off') return null;
+  const chosen = (option ?? '') || env?.STREAMGRAPH_TBOX || flowName || '';
+  switch (chosen) {
+    case '':
+    case 'none':
+    case 'off':
+      return null;
+    case 'maritime':
+    case 'maritime-kb':
+      return 'maritime';
+    case 'shop':
+    case 'retail-knowledge-graph':
+      return 'shop';
+    case 'sanctions':
+    case 'registry-sanctions':
+      return 'sanctions';
+    default:
+      return null;
+  }
 }
 
-async function buildTbox() {
-  const schema = loadTboxSchema();
+const compiled = new Map();
+/** Shapes for one TBox, generated once per process. `compileTbox()` is the maritime TBox. */
+export async function compileTbox(id = 'maritime') {
+  if (!compiled.has(id)) compiled.set(id, buildTbox(id));
+  return compiled.get(id);
+}
+
+function shapeOpts(schema) {
+  const vocab = schema['x-jsonld']?.['@vocab'];
+  const prefixes = schema['x-jsonld']?.['@prefixes'] || {};
+  if (!vocab) throw new Error('TBox schema needs x-jsonld.@vocab');
+  const prefix = Object.keys(prefixes)[0] || '';
+  return { vocab, prefixes, prefix };
+}
+
+function propIri(spec, key, vocab, prefix) {
+  const id = spec?.['x-jsonld']?.['@id'];
+  if (typeof id === 'string') {
+    if (prefix && id.startsWith(`${prefix}:`)) return vocab + id.slice(prefix.length + 1);
+    if (/^https?:\/\//.test(id)) return id;
+  }
+  return vocab + key;
+}
+
+function valueShape(spec) {
+  const item = spec?.type === 'array' ? (spec.items || {}) : (spec || {});
+  return {
+    type: item.type || null,
+    format: item.format || null,
+    minLength: item.minLength,
+  };
+}
+
+function classInfo(def, name, vocab, prefix) {
+  const props = {};
+  for (const [key, spec] of Object.entries(def.properties || {})) {
+    props[key] = { iri: propIri(spec, key, vocab, prefix), ...valueShape(spec) };
+  }
+  return { name, iri: vocab + name, required: new Set(def.required || []), props };
+}
+
+function edgeIndex(schema) {
+  const list = schema['x-edges'];
+  if (!Array.isArray(list)) return null;
+  const map = new Map();
+  for (const edge of list) {
+    if (!edge || typeof edge.type !== 'string') continue;
+    const from = (Array.isArray(edge.from) ? edge.from : [edge.from]).map(String);
+    const to = (Array.isArray(edge.to) ? edge.to : [edge.to]).map(String);
+    const prev = map.get(edge.type);
+    if (!prev) map.set(edge.type, { type: edge.type, from, to, props: { ...(edge.props || {}) } });
+    else {
+      prev.from = [...new Set([...prev.from, ...from])];
+      prev.to = [...new Set([...prev.to, ...to])];
+      prev.props = { ...prev.props, ...(edge.props || {}) };
+    }
+  }
+  return map;
+}
+
+async function buildTbox(id) {
+  const schema = loadTboxSchema(id);
   const version = tboxVersion(schema);
+  const opts = shapeOpts(schema);
   const classes = {};
   const quadLists = [];
   for (const name of Object.keys(schema.$defs || {}).sort()) {
-    const { turtle, warnings } = await generateShapes(schema, { ...SHAPE_OPTS, pointer: `/$defs/${name}` });
-    classes[name] = classInfo(schema.$defs[name], name);
+    const { turtle, warnings } = await generateShapes(schema, { vocab: opts.vocab, prefixes: opts.prefixes, pointer: `/$defs/${name}` });
+    classes[name] = classInfo(schema.$defs[name], name, opts.vocab, opts.prefix);
     quadLists.push({ name, turtle, warnings });
   }
-  return { schema, version, classes, parts: quadLists };
-}
-
-function classInfo(def, name) {
-  const props = {};
-  for (const [key, spec] of Object.entries(def.properties || {})) {
-    const id = spec?.['x-jsonld']?.['@id'];
-    const iri = id && id.startsWith('mar:') ? VOCAB + id.slice(4) : VOCAB + key;
-    props[key] = {
-      iri,
-      type: spec.type || null,
-      format: spec.format || null,
-      minLength: spec.minLength,
-    };
-  }
-  return {
-    name,
-    iri: VOCAB + name,
-    required: new Set(def.required || []),
-    props,
-  };
+  return { id, schema, version, classes, edges: edgeIndex(schema), parts: quadLists };
 }

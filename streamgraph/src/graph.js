@@ -31,6 +31,11 @@ export class GraphStore {
     if (typeof this.validator !== 'function') return;
     this.validator({ id, label, key: String(key), props });
   }
+  #checkEdge(id, type, src, dst, props) {
+    if (typeof this.validator !== 'function') return;
+    const labelOf = nid => this.db.prepare('SELECT label FROM nodes WHERE id=?').get(nid)?.label;
+    this.validator({ kind: 'edge', id, type, from: src, to: dst, fromLabel: labelOf(src), toLabel: labelOf(dst), props });
+  }
   upsertNode(id, label, key, props = {}) {
     const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
     const merged = { ...(row ? JSON.parse(row.props) : {}), ...props };
@@ -44,6 +49,7 @@ export class GraphStore {
     const id = edgeId(type, src, dst);
     const row = this.db.prepare('SELECT props FROM edges WHERE id=?').get(id);
     const merged = { ...(row ? JSON.parse(row.props) : {}), ...props };
+    this.#checkEdge(id, type, src, dst, merged);
     this.db.prepare('INSERT INTO edges(id,type,src,dst,props) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
       .run(id, type, src, dst, JSON.stringify(merged));
     this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props: merged });
@@ -60,6 +66,7 @@ export class GraphStore {
   }
   replaceEdge(type, src, dst, props = {}) {
     const id = edgeId(type, src, dst);
+    this.#checkEdge(id, type, src, dst, props);
     this.db.prepare('INSERT INTO edges(id,type,src,dst,props) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props').run(id, type, src, dst, JSON.stringify(props));
     this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props });
     this.version++; return id;
