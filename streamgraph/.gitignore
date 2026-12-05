@@ -46,3 +46,7 @@ demo/vercel-registry/public/
 
 # local Kuzu mirror DB (runtime artifact)
 demo/kuzu-mirror.kz*
+
+# OurAirports dataset (12 MB, public domain): fetch with
+#   irm https://davidmegginson.github.io/ourairports-data/airports.csv -OutFile demo/airports.csv
+demo/airports.csv
