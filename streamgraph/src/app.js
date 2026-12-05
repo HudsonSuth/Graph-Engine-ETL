@@ -15,6 +15,8 @@ import { createStudio } from './studio/api.js';
 import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
+import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
+import { HumanMessage } from '@langchain/core/messages';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -38,13 +40,20 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
   const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
   const tbox = resolveTbox({ option: tboxOption, env: process.env, flowName: flow.name });
   await attachShacl(graph, { tbox, log: typeof log === 'function' ? log : () => {} });
   const clients = new Set();
+  let kuzu = null; // optional Kùzu mirror for /api/cypher + /api/ask (text2cypher); --kuzu <file> or KUZU_DB env
+  if (kuzuFile) {
+    try {
+      const { KuzuGraph } = await import('./kuzu.js');
+      kuzu = await new KuzuGraph({ file: kuzuFile }).open();
+    } catch (e) { log?.(`kuzu disabled: ${e.message}`); }
+  }
   const app = {
     graph, port, flowPath, sinkFactories, syncIntervalMs, searchFetch, pipe: null, demo: null, demoDir: join(ROOT, 'demo'),
     ...statePaths,
@@ -91,10 +100,19 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     },
   });
   app.agentScheduler.start();
+  if (kuzu) { // mirror timer: replays the graph change log into Kùzu (full snapshot after a wipe)
+    app.kuzu = kuzu;
+    const timer = setInterval(() => { kuzu.syncFrom(graph).catch(() => {}); }, 500); timer.unref?.();
+    await kuzu.syncFrom(graph);
+  }
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x'), p = url.pathname;
     const body = async () => { const b = await readBody(req); return b.length ? JSON.parse(b) : {}; };
+    if (process.env.DEMO_PASSWORD) {
+      const supplied = req.headers['x-demo-password'] || url.searchParams.get('pw');
+      if (supplied !== process.env.DEMO_PASSWORD) { res.writeHead(401, { 'content-type': 'text/plain' }); return res.end('login required: set X-Demo-Password header or ?pw='); }
+    }
     try {
       if (STATIC[p]) { res.writeHead(200, { 'content-type': MIME[extname(STATIC[p])] || 'text/html' }); return res.end(await readFile(join(ROOT, STATIC[p]))); }
       if (p === '/demo/api/loyalty') return app.demo ? json(res, 200, app.demo.loyalty()) : json(res, 404, { error: 'Demo is not running' });
@@ -121,6 +139,42 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
+      if (p === '/api/kuzu' && req.method === 'GET') {
+        if (!kuzu) return json(res, 501, { enabled: false, error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });
+        const si = kuzu.schemaInfo();
+        return json(res, 200, { enabled: true, file: kuzu.file, seq: kuzu.seq, epoch: kuzu.epoch, lastError: kuzu.lastError, lastSyncAt: kuzu.lastSyncAt, ...si });
+      }
+      if (p === '/api/cypher' && req.method === 'POST') {
+        if (!kuzu) return json(res, 501, { error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });
+        const { cypher, limit = 100 } = await body();
+        if (!cypher || typeof cypher !== 'string') return json(res, 400, { error: 'Send { cypher: "MATCH ... RETURN ..." }.' });
+        const t0 = Date.now();
+        try { const rows = await kuzu.query(cypher, limit); return json(res, 200, { rows, rowCount: rows.length, ms: Date.now() - t0 }); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/ask' && req.method === 'POST') {
+        if (!kuzu) return json(res, 501, { error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });
+        const model = app.llmContext?.()?.model;
+        if (!model) return json(res, 503, { error: 'No model configured. Add one in the studio (Models) or set an LLM key.' });
+        const { question } = await body();
+        if (!question || typeof question !== 'string') return json(res, 400, { error: 'Send { question: "..." }.' });
+        const si = kuzu.schemaInfo();
+        const schemaText = [
+          'Node tables (label: properties):',
+          ...si.nodeTables.map(t => `- ${t.label}(${t.props.join(', ')})`),
+          'Relationship tables (name: FROM -> TO):',
+          ...si.relTables.map(r => `- ${r.name}: ${r.from} -> ${r.to}`),
+          'Notes: primary key is _sg_id; every node also has key (the business key) and _sg_run. Relationship tables carry a props JSON column plus typed columns.',
+        ].join('\n');
+        const prompt = `You are a Cypher expert for the Kuzu graph database. Write ONE read-only Cypher query (MATCH ... RETURN ...) that answers the question. Rules: no writes (no CREATE/MERGE/SET/DELETE/DROP/ALTER/CALL); quote table names that are reserved words in backticks; use \`key\` for business identifiers; return human-readable columns with AS aliases; add a LIMIT if the question implies a list.\n\nSchema:\n${schemaText}\n\nQuestion: ${question}\n\nReply with only the Cypher query, optionally in a \`\`\`cypher fence.`;
+        const t0 = Date.now();
+        const r = await model.invoke([new HumanMessage(prompt)]);
+        const cypher = extractCypher(typeof r.content === 'string' ? r.content : r.content?.map?.(c => c.text || '').join('') || '');
+        try {
+          const rows = await kuzu.query(cypher, 100);
+          return json(res, 200, { question, cypher, rows, rowCount: rows.length, ms: Date.now() - t0 });
+        } catch (e) { return json(res, 422, { question, cypher, error: `Model query failed: ${e.message}` }); }
+      }
       json(res, 404, { error: 'not found' });
     } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); }
   });
@@ -128,5 +182,5 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
   app.port = server.address().port;
   log?.(`StreamGraph on http://${host.includes(':') ? `[${host}]` : host}:${app.port}${app.demo ? '  (demo simulator on)' : ''}`);
   if (runAtBoot) await app.run('continuous');
-  return { server, app, studio, close: async () => { app.agentScheduler?.stop(); app.agentLocalVectors?.store?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); } };
+  return { server, app, studio, close: async () => { app.agentScheduler?.stop(); app.agentLocalVectors?.store?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); await kuzu?.close().catch(() => {}); } };
 }

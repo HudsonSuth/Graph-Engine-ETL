@@ -87,6 +87,23 @@ export class KafkaSink {
   async sweep() { /* Kafka has no "delete what is not here"; see README known gaps */ }
   async close() { await this.p?.disconnect(); this.p = null; }
 }
+// ---- Kùzu (MIT, embedded): writes a Cypher-queryable mirror file; see src/kuzu.js
+import { KuzuGraph } from '../kuzu.js';
+export class KuzuSink {
+  constructor(cfg, { kuzu } = {}) { this.cfg = cfg; this.injected = kuzu; }
+  async open() { this.kuzu = this.injected || this.kuzu || await new KuzuGraph({ file: this.cfg.file || ':memory:' }).open(); }
+  async test() { await this.open(); await this.kuzu.query('RETURN 1 AS ok', 1); }
+  async apply(b) {
+    await this.open();
+    for (const e of b.delEdges) await this.kuzu.deleteEdge(e);
+    for (const n of b.delNodes) await this.kuzu.deleteNode(n);
+    for (const n of b.nodes) await this.kuzu.upsertNode(n, b.run);
+    for (const e of b.edges) await this.kuzu.upsertEdge(e, b.run);
+  }
+  async sweep(run) { await this.open(); await this.kuzu.sweep(run); }
+  async close() { if (!this.injected) await this.kuzu?.close(); this.kuzu = null; }
+}
+
 // ---- OpenSearch (Apache-2.0 server, plain fetch to its REST API): search index; see src/search/opensearch.js
 import { OpenSearchSink } from '../search/opensearch.js';
-export const SINKS = { neo4j: CypherSink, memgraph: CypherSink, postgres: PostgresSink, kafka: KafkaSink, opensearch: OpenSearchSink };
+export const SINKS = { neo4j: CypherSink, memgraph: CypherSink, postgres: PostgresSink, kafka: KafkaSink, opensearch: OpenSearchSink, kuzu: KuzuSink };

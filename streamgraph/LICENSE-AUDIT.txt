@@ -1,14 +1,16 @@
-License audit 2026-12-03T13:15:15.289Z
-366 npm packages in node_modules (production + dev).
+License audit 2026-12-05T05:47:27.251Z
+409 npm packages in node_modules (production + dev).
 
 By license:
-   263  MIT
+   284  MIT
+    57  ISC
     46  Apache-2.0
-    36  ISC
-    15  BSD-3-Clause
+    14  BSD-3-Clause
      3  BSD-2-Clause
      1  (MIT OR Apache-2.0)
      1  Unlicense
+     1  BlueOak-1.0.0
+     1  (BSD-2-Clause OR MIT OR Apache-2.0)
      1  0BSD
 
 Not clearly permissive (must be empty): none
