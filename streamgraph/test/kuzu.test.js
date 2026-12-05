@@ -13,7 +13,9 @@ import { startServer } from '../src/app.js';
 
 let dir;
 before(() => { dir = mkdtempSync(join(tmpdir(), 'sg-kuzu-')); });
-after(() => { rmSync(dir, { recursive: true, force: true }); });
+after(() => { // kuzu may still hold the dir for a moment after close; retry instead of failing the suite
+  for (let i = 0; i < 10; i++) { try { rmSync(dir, { recursive: true, force: true }); return; } catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * (i + 1)); } }
+});
 
 function graph() {
   const g = new GraphStore();
@@ -80,7 +82,7 @@ test('kuzu sync-out sink: snapshot through SyncOut with masking, then delete', a
 });
 
 test('kuzu server routes: status, cypher, guard, ask with a fake model, ask without model', async () => {
-  const { server, app, close } = await startServer({ port: 0, kuzuFile: ':memory:' });
+  const { server, app, close } = await startServer({ port: 0, kuzuFile: ':memory:', dataDir: join(dir, 'data') });
   const url = `http://127.0.0.1:${server.address().port}`;
   app.graph.upsertNode('Customer:c1', 'Customer', 'c1', { name: 'Ana' });
   app.graph.upsertNode('Order:o1', 'Order', 'o1', { total: 9 });
