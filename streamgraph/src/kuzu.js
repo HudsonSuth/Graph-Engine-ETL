@@ -44,6 +44,7 @@ export class KuzuGraph {
     this.kuzu = kuzu;
     this.db = new kuzu.Database(this.file);
     this.conn = new kuzu.Connection(this.db);
+    try { this.conn.setQueryTimeout(30000); } catch { } // one pathological query must not hold the queue forever
     await this.#run(`CREATE NODE TABLE IF NOT EXISTS _sg_meta(name STRING PRIMARY KEY, kind STRING, rtype STRING, from_t STRING, to_t STRING)`).catch(() => {});
     await this.#loadMeta();
     return this;
