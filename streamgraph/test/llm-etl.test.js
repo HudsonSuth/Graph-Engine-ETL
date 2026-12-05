@@ -89,7 +89,9 @@ for (const t of TRANSPORTS) test(`A2.1 demo/flow.json plus an llm_classify step:
   for (const f of ['flow.json', 'customers.csv', 'products.json', 'orders.seed.ndjson']) copyFileSync(join(ROOT, 'demo', f), join(demo, f));
   seedDemo(demo).stop();
   const flow = loadFlow(join(demo, 'flow.json'));
-  flow.steps = flow.steps.filter(s => s.id !== 'loyalty_api'); flow.links = flow.links.filter(l => l.from !== 'loyalty_api');
+  // loyalty_api needs the demo simulator, and airports.csv (12 MB) is not copied into the sandbox.
+  const drop = new Set(['loyalty_api', 'airports_csv', 'airports_cast']);
+  flow.steps = flow.steps.filter(s => !drop.has(s.id)); flow.links = flow.links.filter(l => !drop.has(l.from) && !drop.has(l.to));
   flow.steps.splice(flow.steps.findIndex(s => s.id === 'graph_sink'), 0, { id: 'classify_products', type: 'llm_classify', config: { topics: ['products'], field: 'name', labels: ['hardware', 'apparel', 'other'], output: 'segment' } });
   flow.links = flow.links.map(l => (l.from === 'products_json' ? { from: 'products_json', to: 'classify_products' } : l)).concat({ from: 'classify_products', to: 'graph_sink' });
   const sink = flow.steps.find(s => s.id === 'graph_sink');

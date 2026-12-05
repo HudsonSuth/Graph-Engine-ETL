@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://streamgraph.local/ontology/shop/1.0.0",
+  "$id": "https://streamgraph.local/ontology/shop/1.1.0",
   "title": "Shop demo TBox",
-  "description": "Retail demo graph written by demo/flow.json. Customers come from demo/customers.csv (name, email, signup) and the loyalty rows demo/simulate.js seeds (tier, points). Products come from demo/products.json. Orders come from demo/orders.seed.ndjson (total, big, ts) with PLACED and CONTAINS. The inventory table demo/simulate.js creates adds stock and STOCKED_AT. Category and Warehouse nodes are endpoint stubs and carry no properties.",
-  "version": "1.0.0",
+  "description": "Retail demo graph written by demo/flow.json. Customers come from demo/customers.csv (name, email, signup) and the loyalty rows demo/simulate.js seeds (tier, points). Products come from demo/products.json. Orders come from demo/orders.seed.ndjson (total, big, ts) with PLACED and CONTAINS. The inventory table demo/simulate.js creates adds stock and STOCKED_AT. Category and Warehouse nodes are endpoint stubs and carry no properties. Airports come from demo/airports.csv (OurAirports, public domain): worldwide airports and heliports with coordinates.",
+  "version": "1.1.0",
   "x-jsonld": {
     "@vocab": "https://streamgraph.local/kb/shop#",
     "@prefixes": {
@@ -68,6 +68,24 @@
       "description": "Created as the STOCKED_AT endpoint. The loader writes the warehouse key and no properties.",
       "x-jsonld": { "@type": "shop:Warehouse" },
       "properties": {}
+    },
+    "Airport": {
+      "type": "object",
+      "title": "Airport",
+      "description": "An airport, heliport or seaplane base from OurAirports (demo/airports.csv). ident is the dataset key; lat/lon are cast to doubles by the flow.",
+      "x-jsonld": { "@type": "shop:Airport" },
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:name" } },
+        "kind": { "type": "string", "minLength": 1, "description": "OurAirports type: large_airport, medium_airport, small_airport, heliport, seaplane_base, closed, balloonport.", "x-jsonld": { "@id": "shop:kind" } },
+        "lat": { "type": "number", "x-jsonld": { "@id": "shop:lat" } },
+        "lon": { "type": "number", "x-jsonld": { "@id": "shop:lon" } },
+        "elev_ft": { "type": "integer", "x-jsonld": { "@id": "shop:elev_ft" } },
+        "iata": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:iata" } },
+        "icao": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:icao" } },
+        "country": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:country" } },
+        "city": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:city" } },
+        "home": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "shop:home" } }
+      }
     }
   }
 }
