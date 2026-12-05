@@ -154,7 +154,8 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       }
       if (p === '/api/ask' && req.method === 'POST') {
         if (!kuzu) return json(res, 501, { error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });
-        const model = app.llmContext?.()?.model;
+        const llm = app.llmContext?.();
+        const model = llm?.model ?? await llm?.harness?.getChatModel(null, {}).catch(() => null); // explicit model (tests) or the registry default
         if (!model) return json(res, 503, { error: 'No model configured. Add one in the studio (Models) or set an LLM key.' });
         const { question } = await body();
         if (!question || typeof question !== 'string') return json(res, 400, { error: 'Send { question: "..." }.' });

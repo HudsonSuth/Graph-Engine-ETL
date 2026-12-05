@@ -96,9 +96,11 @@ test('kuzu server routes: status, cypher, guard, ask with a fake model, ask with
     assert.deepEqual(cy.rows, [{ k: 'c1' }]);
     const bad = await (await fetch(`${url}/api/cypher`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ cypher: 'MATCH (n) DETACH DELETE n' }) })).json();
     assert.match(bad.error, /read-only/i);
-    // no model configured yet -> 503
-    const noModel = await (await fetch(`${url}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: 'who placed orders?' }) })).json();
-    assert.match(noModel.error, /No model/i);
+    // fresh studio default (local-llama) exists but ollama is not running in tests -> the ask fails with a model error
+    const noModelRes = await fetch(`${url}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: 'who placed orders?' }) });
+    const noModel = await noModelRes.json();
+    assert.ok(noModelRes.status >= 400, `expected an error status, got ${noModelRes.status}`);
+    assert.match(String(noModel.error || noModel.cypher || ''), /model|No model/i);
     // fake model -> cypher is extracted and executed
     app.llmContext = () => ({ model: { invoke: async () => ({ content: '```cypher\nMATCH (c:Customer)-[:PLACED]->(o:`Order`) RETURN c.key AS customer, o.total AS total\n```' }) } });
     const ask = await (await fetch(`${url}/api/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: 'who placed orders?' }) })).json();
