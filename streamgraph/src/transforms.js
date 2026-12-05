@@ -1,5 +1,8 @@
+import { latLngToCell, cellToLatLng, getResolution } from 'h3-js';
+import { geoOf, GRID_RES } from '../explore/shared/geo-core.js';
 import { evaluate } from './expr.js';
 import { LLM_TRANSFORMS } from './llm/etl.js';
+import { GEO_WRONG } from './provenance.js';
 const b = ev => ({ op: ev.op, topic: ev.topic });
 const castOne = (t, v) => {
   if (v === null || v === undefined || v === '') return v;
@@ -13,6 +16,12 @@ const castOne = (t, v) => {
     default: throw new Error(`Unknown type ${t}`);
   }
 };
+// Numbers may arrive as strings from CSV/JSON APIs; anything else is "no value" rather than NaN.
+const numeric = v => { if (v === null || v === undefined || v === '') return null; const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) ? n : null; };
+const h3Res = r => { const n = Math.round(Number(r)); return Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : 4; };
+const isIdent = s => typeof s === 'string' && /^[A-Za-z_$][\w$]*$/.test(s);
+export const ROLLUP_OPS = Object.freeze(['sum', 'min', 'max', 'avg', 'count', 'first', 'last']);
+
 export const TRANSFORMS = {
   async map(cfg, ev) { const data = { ...ev.data }; for (const [k, ex] of Object.entries(cfg.set || {})) data[k] = await evaluate(ex, ev.data, b(ev)); return { ...ev, data }; },
   async rename(cfg, ev) {
@@ -25,11 +34,83 @@ export const TRANSFORMS = {
     const n = o => { if (!o) return o; const d = { ...o }; for (const f of cfg.fields || []) if (d[f] != null) d[f] = String(d[f]).trim().toLowerCase(); return d; };
     return { ...ev, data: n(ev.data), before: n(ev.before) };
   },
+  // spatial_bin: lat/lon -> grid cell id (H3, the same h3-js call the map's grid_counts uses, so ETL cells equal map
+  // cells). Fields: lat/lon are expressions (default: auto-detect lat|latitude, lon|lng|longitude, or a GeoJSON point);
+  // resolution 0-10 (default 4, hexes about 42 km across, close to the 25 km grid in the demo); out is the cell field
+  // (default "h3"); centroid (default on) also writes <out>_lat / <out>_lon for placing the cell on a map. A record with
+  // no usable position is dropped (fail closed), so the step's `dropped` count says how many were lost.
+  async spatial_bin(cfg, ev) {
+    const data = ev.data || {};
+    let lat = null, lon = null;
+    if (cfg.lat != null && cfg.lon != null) {
+      lat = numeric(await evaluate(cfg.lat, data, b(ev)));
+      lon = numeric(await evaluate(cfg.lon, data, b(ev)));
+    } else {
+      const g = geoOf({ properties: data, geometry: data.geometry });
+      if (g) { lat = g.lat; lon = g.lon; }
+    }
+    if (lat === null || lon === null || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    const res = h3Res(cfg.resolution), out = cfg.out || 'h3';
+    const cell = GEO_WRONG() ? `${Math.round(lat)}:${Math.round(lon)}` : latLngToCell(lat, lon, res);
+    const next = { ...ev, data: { ...data, [out]: cell, [`${out}_res`]: GEO_WRONG() ? res : getResolution(cell) } };
+    if (cfg.centroid !== false && !GEO_WRONG()) { const [clat, clon] = cellToLatLng(cell); next.data[`${out}_lat`] = clat; next.data[`${out}_lon`] = clon; }
+    return next;
+  },
+  // rollup: running aggregate per key (usually the cell id from spatial_bin). Every record updates its key's totals and
+  // emits one upsert event with the current totals, so the graph ends with one node per key carrying everything seen so
+  // far, and a late record just updates it. State lives in the run (rt.state), not in this module. `key` is an
+  // expression; `agg` maps an output field to { op: sum|min|max|avg|count|first|last, of: <expression> } (of defaults to
+  // the output field); `carry` copies plain fields (e.g. h3_lat, h3_lon) onto every aggregate; `maxKeys` (default
+  // 100000) bounds memory and drops new keys beyond it. The output topic is cfg.topic or the input topic.
+  async rollup(cfg, ev, rt) {
+    const state = rt?.state;
+    if (!(state instanceof Map)) throw new Error('rollup needs a pipeline run (no per-run state)');
+    const kv = await evaluate(cfg.key, ev.data, b(ev));
+    if (kv === undefined || kv === null || kv === '') return null;
+    const id = String(kv);
+    let by = state.get(rt.stepId); if (!by) state.set(rt.stepId, by = new Map());
+    let acc = by.get(id);
+    if (!acc) {
+      if (by.size >= (cfg.maxKeys ?? 100000)) return null;
+      acc = { key: id, records: 0, f: {} }; by.set(id, acc);
+    }
+    if (GEO_WRONG()) { acc = { key: id, records: 0, f: {} }; by.set(id, acc); } // wrong: last record only
+    acc.records++;
+    for (const [out, spec] of Object.entries(cfg.agg || {})) {
+      const op = spec?.op;
+      if (!ROLLUP_OPS.includes(op)) throw new Error(`rollup ${out}: unknown op "${op}" (use ${ROLLUP_OPS.join(', ')})`);
+      const s = (acc.f[out] ??= { sum: 0, n: 0, seen: false });
+      const v = await evaluate(spec.of ?? out, ev.data, b(ev));
+      if (op === 'first') { if (!s.seen) { s.first = v; s.seen = true; } continue; }
+      if (op === 'last') { s.last = v; continue; }
+      if (op === 'count') continue; // the record count below
+      const n = numeric(v); if (n === null) continue;
+      s.sum += n; s.n++;
+      s.min = s.min === undefined ? n : Math.min(s.min, n);
+      s.max = s.max === undefined ? n : Math.max(s.max, n);
+    }
+    const keyField = cfg.keyField || (isIdent(cfg.key) ? cfg.key : 'key');
+    const data = { [keyField]: acc.key, count: acc.records };
+    for (const [out, spec] of Object.entries(cfg.agg || {})) {
+      const s = acc.f[out];
+      let v;
+      if (spec.op === 'sum') v = s.sum;
+      else if (spec.op === 'avg') v = s.n ? s.sum / s.n : undefined;
+      else if (spec.op === 'min') v = s.min;
+      else if (spec.op === 'max') v = s.max;
+      else if (spec.op === 'count') v = acc.records;
+      else v = s[spec.op];
+      if (v !== undefined) data[out] = v;
+    }
+    for (const f of cfg.carry || []) if (ev.data?.[f] !== undefined) data[f] = ev.data[f];
+    if (ev.data?._llm) data._llm = ev.data._llm; // keep the LLM provenance of the last contributing record
+    return { op: 'u', topic: cfg.topic || ev.topic, data, ingest: ev.ingest };
+  },
   // LLM transforms (phase L2, src/llm/etl.js). They take a third argument, the run context from the Pipeline.
   ...LLM_TRANSFORMS,
 };
 // Steps can be scoped to topics so one flow can hold several streams.
-// rt (run context: flow, stepId, stats, runId, signal, llm) is only used by the LLM transforms.
+// rt (run context: flow, stepId, stats, runId, signal, llm, state) is used by the LLM transforms and rollup.
 // A transform returns one event, null (dropped) or a list of events (fan-out, used by llm_extract `split`).
 export async function applyTransform(step, ev, rt) {
   const t = step.config?.topics; if (t && !t.includes(ev.topic)) return ev;

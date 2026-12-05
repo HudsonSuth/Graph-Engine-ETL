@@ -35,7 +35,10 @@ test('full path: file source -> filter -> map -> rename -> cast -> mapping -> gr
     links: [{ from: 'src', to: 'cast' }, { from: 'cast', to: 'f' }, { from: 'f', to: 'm' }, { from: 'm', to: 'r' }, { from: 'r', to: 'sink' }] });
   assert.deepEqual(g.counts(), { nodes: 4, edges: 2 }); // O1, O3, C1, C2
   assert.equal(p.stats.f.dropped, 1);
-  assert.deepEqual(g.getNode('Order:O1').props, { total: 120.5, tax: 12.05 });
+  // Source provenance (docs/geo-etl.md) adds source_* / ingested_at to every mapped node; the mapped props are the rest.
+  const { source_step, source_type, source_ref, ingested_at, ...mapped } = g.getNode('Order:O1').props;
+  assert.deepEqual(mapped, { total: 120.5, tax: 12.05 });
+  assert.deepEqual([source_step, source_type, source_ref], ['src', 'file', 'o.ndjson']);
   const rows = g.query('(c:Customer {key:"C1"})-[:PLACED]->(o:Order)');
   assert.deepEqual(rows.map(r => r.o.key), ['O1']);
   assert.deepEqual(p.stepSchemas().r.outSchema, { order_id: 'string', customer_id: 'string', total: 'number', tax: 'number' });
@@ -55,7 +58,8 @@ test('entity linking across two sources (CSV + HTTP API) yields one node per key
       sink({ customers: CUST.customers, loyalty: { nodes: [{ label: 'Customer', key: 'id', props: { tier: 'tier' } }] } })],
       links: [{ from: 'csv', to: 'norm' }, { from: 'api', to: 'ren' }, { from: 'ren', to: 'norm' }, { from: 'norm', to: 'sink' }] });
     assert.equal(g.nodes('Customer').length, 3);
-    assert.deepEqual(g.getNode('Customer:c1').props, { id: 'c1', name: 'Ada', tier: 'gold' });
+    const { source_step, source_type, source_ref, ingested_at, ...mapped } = g.getNode('Customer:c1').props;
+    assert.deepEqual(mapped, { id: 'c1', name: 'Ada', tier: 'gold' });
   } finally { srv.close(); }
 });
 
@@ -145,8 +149,10 @@ test('asEdge topic turns records into edges with props (node -> edge conversion)
   writeFileSync(join(dir, 'items.json'), JSON.stringify([{ order_id: 'O1', sku: 'P1', qty: 2 }, { order_id: 'O1', sku: 'P2', qty: 1 }]));
   const { g } = await run({ baseDir: dir, steps: [{ id: 's', type: 'file', config: { path: 'items.json', topic: 'items' } },
     sink({ items: { asEdge: { type: 'CONTAINS', from: { label: 'Order', key: 'order_id' }, to: { label: 'Product', key: 'sku' }, props: { qty: 'qty' } } } })], links: [{ from: 's', to: 'sink' }] });
-  assert.deepEqual(g.query('(o:Order)-[r:CONTAINS]->(p:Product {key:"P1"})')[0].r.props, { qty: 2 });
-  assert.deepEqual(g.schema().edgeTypes[0], { type: 'CONTAINS', count: 2, from: ['Order'], to: ['Product'], props: ['qty'] });
+  const { source_step, source_type, source_ref, ingested_at, ...edgeProps } = g.query('(o:Order)-[r:CONTAINS]->(p:Product {key:"P1"})')[0].r.props;
+  assert.deepEqual(edgeProps, { qty: 2 });
+  const et = g.schema().edgeTypes[0];
+  assert.deepEqual({ ...et, props: [...et.props].sort() }, { type: 'CONTAINS', count: 2, from: ['Order'], to: ['Product'], props: ['ingested_at', 'qty', 'source_ref', 'source_step', 'source_type'] });
 });
 
 test('validation catches bad flows before they run', () => {

@@ -162,7 +162,7 @@ Try the query box: `(c:Customer {tier:"gold"})-[:PLACED]->(o:Order)-[:CONTAINS]-
 | Area | What it does |
 |---|---|
 | Sources | `documents` (PDF, Word, Excel, CSV folder with hash-based re-scan), `file` (CSV, JSON, NDJSON tail), `http` (poll with c/u/d diff by key), `kafka` (kafkajs, JSON or Debezium envelope, tombstones as deletes), `sql` (one-shot table read), `cdc` (polling CDC on SQLite, Postgres or embedded PGlite; deletes by key-set diff or soft-delete flag) |
-| Transforms | `map`, `rename` (fields or topic), `filter`, `cast` (String, Integer, Long, Short, Double, Float, Boolean, Date, Timestamp), `normalize`. Expressions are JSONata, the open stand-in for SpEL. No `eval`. Any step can be scoped with `topics: [...]` |
+| Transforms | `map`, `rename` (fields or topic), `filter`, `cast` (String, Integer, Long, Short, Double, Float, Boolean, Date, Timestamp), `normalize`, `spatial_bin` (lat/lon → H3 cell), `rollup` (running totals per key). Expressions are JSONata, the open stand-in for SpEL. No `eval`. Any step can be scoped with `topics: [...]`. Geo ETL and source provenance: [docs/geo-etl.md](docs/geo-etl.md) |
 | Mapping | Per topic: `nodes` with `label`, `key` and `props`; `edges` with `from`/`to` label and key; or `asEdge` to make a whole topic an edge. Upsert by `(label, key)` is the entity resolution |
 | Graph store | SQLite-backed property graph with pattern queries, live schema and Cypher `MERGE` export for Neo4j, Memgraph or ArcadeDB (`/api/export.cypher`) |
 | UI | SVG flow editor (add, drag, connect, delete, configure, auto-layout, validate, save, copy), per-step input and output schemas, live schema graph and tree, Cytoscape.js graph preview, all fed by SSE |
