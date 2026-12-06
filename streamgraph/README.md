@@ -2,6 +2,8 @@
 
 An open-source, clean-room take on a schema-driven streaming ETL tool that turns files, APIs, Kafka topics and SQL tables into one live knowledge graph. Built from public product pages only (see RESEARCH.md and SPEC.md). No vendor code, binaries or trials were used.
 
+How this app becomes one geospatial graph platform for many datasets (sales, geo-tagged posts, incidents, transport), with object sets, pack layouts, and an indexed map, is planned in [docs/data-agnostic-platform.md](docs/data-agnostic-platform.md). That file is a plan. It does not change runtime behavior.
+
 ## Guided view (no code)
 Open http://localhost:8080 for the guided view: Home, Add a data source, Connect your sources, Clean up, Explore, Send data out and Access rules. Click "Try the demo data" on first run. The technical flow editor is under **Advanced** (`/advanced`). See UI-SPEC.md for the flows and the plain-word map.
 
@@ -231,6 +233,8 @@ Plan-L5b tests (`test/l5b.test.js`, `npm run test:l5b`): LLM-assisted wiki extra
 - `npm install` fetches xlsx from cdn.sheetjs.com, as pinned in package-lock.json. A machine that can reach only the npm registry needs a mirror or a vendored copy of that tarball.
 
 ## Next steps
+The platform sequence (object sets, geo/time indexes, ontology roles, pack layouts) is [docs/data-agnostic-platform.md](docs/data-agnostic-platform.md). The items below are still open and sit inside that sequence where it names them (OIDC is P1, a second vector store is P3).
+
 1. OAuth 2.0 and Keycloak: put the API behind OIDC (for example `openid-client`, MIT) with Keycloak as the issuer, and map its roles and a clearance claim onto the access-rules users.
 2. Further vector stores. L4 writes `embed` vectors to OpenSearch and L5 retrieves them together with the graph text search. A second index such as sqlite-vec is not built.
 3. MySQL, SQL Server and Oracle drivers (mysql2 MIT, tedious MIT, oracledb Apache-2.0).
