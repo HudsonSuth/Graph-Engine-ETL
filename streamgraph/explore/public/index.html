@@ -16,7 +16,6 @@
   <div id="view-mode" class="seg" role="group" aria-label="View mode"><button data-m="graph" class="on" title="Graph view">Graph</button><button data-m="map" title="Map view: nodes with a position on a base map">Map</button><button data-m="split" title="Graph and map side by side, selection synced">Split</button></div>
   <label>Layout <select id="layout-kind" aria-label="Layout kind"></select></label>
   <button id="relayout" title="Full relayout">Relayout</button>
-  <label class="rnd-ctl" title="Renderer: Auto uses WebGPU when the browser offers a WebGPU adapter, else WebGL (sigma.js). Saved in this browser.">Renderer <select id="renderer-kind" aria-label="Renderer"><option value="auto">Auto</option><option value="webgpu">WebGPU</option><option value="webgl">WebGL</option></select></label><span id="renderer-status" class="muted small rnd-status" aria-live="polite" title="Active renderer, frames per second and frame time"></span>
   <button id="theme" aria-label="Toggle theme"></button>
   <span class="seg" role="group" aria-label="Selection tools"><button data-tool="lasso" title="Lasso select (L): drag around nodes; Shift adds, Alt removes">Lasso</button><button data-tool="box" title="Box select (B): drag a rectangle; Shift adds, Alt removes">Box</button></span>
   <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
@@ -30,6 +29,7 @@
     <label><input type="checkbox" id="pin-on-drag" checked> Pin on drag</label>
     <label>Spacing <input type="range" id="spacing" min="0" max="10" step="1"></label>
     <label>Hierarchy <select id="orientation"><option>down</option><option>up</option><option>left</option><option>right</option></select></label>
+    <label class="small" title="Edge routing: orthogonal = right-angle connectors (Tom Sawyer-style clean lines); auto uses orthogonal for hierarchy, straight elsewhere">Connectors <select id="edge-routing"><option value="auto">Auto</option><option value="straight">Straight</option><option value="orthogonal">Orthogonal</option><option value="rounded">Rounded orthogonal</option></select></label>
     <button id="roots-from-selection">Use selection as roots</button>
     <div class="row small"><label title="Seed for force / community / structural layouts: the same seed always gives the same drawing">Seed <input type="number" id="layout-seed" min="1" step="1" style="width:5.5em"></label></div>
     <label class="small" title="Timeline layout: date property (empty = eventTime / updatedAt)">Time property <input id="layout-time" list="layout-time-list" placeholder="eventTime" style="width:8em"></label>
@@ -99,7 +99,7 @@
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
 <aside id="right"><h2>Details</h2><div id="details"></div></aside>
-<footer><span id="counts"></span><span id="dataset-credit" class="muted" hidden></span><span id="scope-badge" hidden></span><span id="perf-badge" title="Loaded in the browser vs total the server holds (that you may see)"></span><span id="perf"></span><span id="status"></span></footer>
+<footer><span id="counts"></span><span id="scope-badge" hidden></span><span id="perf-badge" title="Loaded in the browser vs total the server holds (that you may see)"></span><span id="perf"></span><span id="status"></span></footer>
 <dialog id="cost-dialog"><form method="dialog"><h2>This may take a while</h2><p id="cost-text"></p><p id="cost-basis" class="muted small"></p><div class="row"><button value="run" id="cost-run">Run anyway</button><button value="cancel" id="cost-cancel">Cancel</button></div></form></dialog>
 <dialog id="help-dialog"><form method="dialog"><h2>Keyboard shortcuts</h2><table id="help-list"></table><div class="row"><button value="close">Close</button></div></form></dialog>
 <dialog id="style-dialog"><form method="dialog">

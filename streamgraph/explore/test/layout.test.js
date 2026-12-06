@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout } from '../server/impl.js';
-import { movement, LAYOUT_KINDS, hierarchyLevels, layoutOptions } from '../shared/layouts.js';
+import { movement, LAYOUT_KINDS, ROUTING_KINDS, hierarchyLevels, layoutOptions } from '../shared/layouts.js';
 import { rng } from '../shared/layouts.js';
 
 function tree(n, seed = 3) { const r = rng(seed), nodes = [], links = []; for (let i = 0; i < n; i++) { nodes.push({ id: 'n' + i, type: 'T' + (i % 4), properties: {} }); if (i) links.push({ source: 'n' + Math.floor(r() * i), target: 'n' + i }); } return { nodes, links }; }
@@ -47,6 +47,35 @@ test('levelProperty and declared roots drive hierarchy and radial levels', () =>
   const { nodes: tn, links: tl } = tree(50);
   const r = computeLayout({ nodes: tn, links: tl, options: { kind: 'radial', roots: ['n0'] } });
   assert.deepEqual(r.get('n0'), { x: 0, y: 0 });
+});
+
+test('T30b hierarchy centres parents over their children so orthogonal connectors stay in one channel', () => {
+  const nodes = ['r', 'a', 'b', 'a1', 'a2', 'a3', 'b1'].map(id => ({ id, type: 'T' }));
+  const links = [['r', 'a'], ['r', 'b'], ['a', 'a1'], ['a', 'a2'], ['a', 'a3'], ['b', 'b1']].map(([source, target]) => ({ source, target }));
+  const pos = computeLayout({ nodes, links, options: { kind: 'hierarchy', orientation: 'down', routing: 'orthogonal' } });
+  for (const [p, kids] of [['a', ['a1', 'a2', 'a3']], ['b', ['b1']], ['r', ['a', 'b']]]) {
+    const xs = kids.map(k => pos.get(k).x), mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+    assert.ok(Math.abs(pos.get(p).x - mid) < 1e-6, `${p} is not centred over its children`);
+  }
+});
+
+test('T30c hierarchy keeps the primary tree aligned when a node has an extra parent or the graph has a cycle', () => {
+  const nodes = ['r', 'a', 'b', 'a1', 'a2', 'b1', 'x', 'y', 'z'].map(id => ({ id, type: 'T' }));
+  const links = [['r', 'a'], ['r', 'b'], ['a', 'a1'], ['a', 'a2'], ['b', 'b1'], ['b', 'a2'], // a2 has an extra parent
+    ['x', 'y'], ['y', 'z'], ['z', 'x']] // separate cycle, seeded as its own root
+    .map(([source, target]) => ({ source, target }));
+  const pos = computeLayout({ nodes, links, options: { kind: 'hierarchy', orientation: 'down', routing: 'orthogonal' } });
+  for (const id of nodes.map(n => n.id)) assert.ok(Number.isFinite(pos.get(id).x) && Number.isFinite(pos.get(id).y));
+  for (const [p, kids] of [['a', ['a1', 'a2']], ['b', ['b1']], ['r', ['a', 'b']]]) {
+    const xs = kids.map(k => pos.get(k).x), mid = (Math.min(...xs) + Math.max(...xs)) / 2;
+    assert.ok(Math.abs(pos.get(p).x - mid) < 1e-6, `${p} is not centred over its primary children`);
+  }
+});
+
+test('routing kinds are validated and unknown routing falls back to auto', () => {
+  for (const routing of ROUTING_KINDS) assert.equal(layoutOptions({ routing }).routing, routing);
+  assert.equal(layoutOptions({ routing: 'nope' }).routing, 'auto');
+  assert.equal(layoutOptions({}).routing, 'auto');
 });
 
 test('every layout kind returns finite positions for every node; unknown options are ignored', () => {
