@@ -6,7 +6,7 @@
 
 This is the layered shape, in our own words, of the kind of system Palantir Foundry and Gotham separate into pipelines, an ontology, a security model, and applications. It is not a copy of either product and it does not vendor either one. The behavior spec still rules. This file says where the code is, where it is thin, and the order to thicken it.
 
-The December 2026 platform plan left a SPARQL server off the path on purpose: spatial containment stays `spatial_join`, and the wiki RDF export stays what it is. This direction does not reverse that. AllegroGraph, if an operator runs it, is an optional sidecar for RDF and SPARQL. It is not the graph of record, it is not bundled, and this process does not start it. A separate change is adding the SPARQL read adapter and the sink. That work is in progress elsewhere. It is not in this tree.
+The December 2026 platform plan left a SPARQL server off the path on purpose: spatial containment stays `spatial_join`, and the wiki RDF export stays what it is. This direction does not reverse that. AllegroGraph, if an operator runs it, is an optional sidecar for RDF and SPARQL. It is not the graph of record, it is not bundled, and this process does not start it. The read adapter and the sink are in this tree. How to run the Free Edition, the env vars, and the backend selector are in [allegrograph.md](allegrograph.md).
 
 ## Current state
 
@@ -59,9 +59,9 @@ The platform plan's packs (`x-geo`, `x-time`, `x-measure`, `x-actions`) are the 
 | Kùzu | Optional read-only Cypher mirror for `/api/cypher` and `/api/ask`. Started only with `--kuzu` or `KUZU_DB` | The `kuzu` package is a dependency. A database file is not shipped |
 | Neo4j, Memgraph | Sync-out targets. Bolt, password from the environment, not from this repo's config | No. Not started here |
 | Postgres, Kafka, OpenSearch | Sync-out and search. OpenSearch tests skip when it is not running | No |
-| AllegroGraph | Not in this tree | No. Must stay that way |
+| AllegroGraph | Optional RDF/SPARQL sidecar. Read adapter and sink only. The server is not in this tree | No. Must stay that way. Setup is [allegrograph.md](allegrograph.md) |
 
-AllegroGraph is the optional RDF/SPARQL sidecar in the target picture. The adapter that would read it, and the sink that would write triples to it, are a separate change already underway. This repository does not vendor the server, ship a client for it, open a port for it, or start it. SQLite remains the graph of record either way. A sidecar that disagrees with SQLite is a replica, not a second truth.
+AllegroGraph is the optional RDF/SPARQL sidecar. This repository does not vendor the server, ship a native client for it, open a port for it, or start it. SQLite remains the graph of record either way. A sidecar that disagrees with SQLite is a replica, not a second truth. The read path, the sink, and the env vars are in [allegrograph.md](allegrograph.md).
 
 ### 4. Lineage and versioning
 
@@ -177,7 +177,7 @@ Effort here is which code moves and how it is tested. Not a calendar.
 | A. Run history | A run row per execution. `source_run` / `source_runs` on the existing stamp. CLI and `/api/lineage/*` on `127.0.0.1` | `test/lineage.test.js`: success, failure kept, a node attributed to the run that wrote it and not a different run, `provenance: false` leaves no stamp, an unchanged flow keeps its hash. `test/wrong-lineage.test.js` reruns that file with `STREAMGRAPH_LINEAGE=wrong` (wrong run id, failed runs dropped) and must fail | This change |
 | B. Typed objects | A read of objects and links from the TBox the ingest check already uses. No new schema language. Screens can ask for a type instead of a label string | Round-trip of shop, maritime, and sanctions. An unknown label and an illegal edge fail closed the way `test/shacl.test.js` already requires. A wrong switch that ignores unknown labels still fails `test/wrong-shacl-open.test.js` | Not started |
 | C. Actions | Declared writes (link two objects, set a review status, attach a note) through the graph change log, with an audit row: who, when, action, ids, before and after. ABAC must allow the write. SHACL `strict` checks the result | An allowed subject writes and the audit names them. A denied subject leaves the graph and the audit's allow-bit unchanged. A SHACL failure writes nothing | Not started |
-| D. SPARQL sidecar | Read adapter and sink for an AllegroGraph the operator already runs. Not bundled, not started, not bound to a new interface | Contract tests against a fake SPARQL endpoint. The suite skips when no endpoint is configured. No listen address other than loopback. SQLite stays authoritative if the sidecar is down | Separate change, in progress. Not this tree |
+| D. SPARQL sidecar | Read adapter and sink for an AllegroGraph the operator already runs. Not bundled, not started, not bound to a new interface. `source_run` and `source_runs` are written with the other provenance props | Contract tests against a local mock SPARQL endpoint, so CI does not need AllegroGraph. Read-only, injection, direction, and triple mapping. `test/wrong-sparql.test.js` must fail when updates are allowed or edge direction is dropped. No listen address other than loopback. SQLite stays authoritative if the sidecar is down | This change. Setup, env vars, and the backend selector: [allegrograph.md](allegrograph.md) |
 | E. Dataset versions | A version id is the flow hash plus the input fingerprints from phase A. A rerun of the same bytes is the same version. Changed bytes are a new version. A reader can ask what a version wrote | Two fingerprints produce two version ids. An identical rerun reuses the id. A test that drops the old version while the new one is current must fail | Not started. The run log is the substrate |
 | F. Markings | An object or property mark on top of type clearance. Aggregates and exports omit what the caller cannot open. Marks survive a transform instead of being stripped | A marked field is masked below its clearance, absent from CSV and sync-out, and absent from a cell count. A wrong engine that default-allows still fails `test/wrong-abac.test.js` | Not started. Type and field rules exist |
 | G. Resolution on the ontology | Splink stays the default. A candidate becomes a reviewable link. Accept and reject are actions from phase C, so they get an audit row. Keys are not merged silently | A planted duplicate is proposed. Accept links the pair. Reject does not. The existing ER tests stay green, and they skip when Python or Java is absent | Not started. The sidecar and the review UI exist |
@@ -198,7 +198,7 @@ These are in the code today. Naming them here is so a later phase does not prete
 - **Unstamped endpoints.** A node created only to hold the end of an edge has no run id. A later mapped upsert does not backfill `ingested_at`.
 - **No login, loopback only.** Markings and lineage are not a network boundary. Do not set `HOST` to expose them.
 - **No dataset time travel.** The hash says two runs used the same definition. It does not restore the graph as it was.
-- **AllegroGraph is absent.** Do not add the server, a native client, or a listen socket for it in this line of work. The adapter belongs in its own change.
+- **AllegroGraph the server stays outside this tree.** The optional sidecar is [allegrograph.md](allegrograph.md). Do not vendor the server, add a native client, or open a listen socket for it.
 - **Session-sized geo reads.** `nodesInBbox` and grid counts still walk the explore session. The platform plan's indexes are the fix. Lineage does not touch that path.
 - **One key per type.** Entity resolution does not yet feed the mapping. Silent merges by a second key are not a feature.
 

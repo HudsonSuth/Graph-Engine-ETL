@@ -392,6 +392,7 @@ const SINK = {
   postgres: ['🐘', 'PostgreSQL', 'Write things and connections into two tables', [['host', 'Server', '127.0.0.1'], ['port', 'Port', '5432'], ['database', 'Database', 'postgres'], ['user', 'User name', 'postgres'], ['tablePrefix', 'Table name prefix', 'sg_']]],
   kafka: ['📡', 'Kafka / Confluent', 'Publish every change to a live feed (topic)', [['brokers', 'Servers', '127.0.0.1:9092'], ['topic', 'Live feed (topic) name', 'streamgraph.graph'], ['user', 'API key (Confluent Cloud, optional)', '']]],
   opensearch: ['🔎', 'OpenSearch', 'A search index: fast, typo-tolerant search that keeps your access rules', [['url', 'Address', 'http://127.0.0.1:9200'], ['user', 'User name (optional; leave empty for a local index without login)', ''], ['index', 'Index name prefix', 'streamgraph-']]],
+  allegrograph: ['🔷', 'AllegroGraph', 'Optional RDF sidecar. Not bundled. Password stays in the environment.', [['url', 'SPARQL endpoint', 'http://127.0.0.1:10035/repositories/streamgraph'], ['user', 'User name', 'admin']]],
 };
 const S = { kind: null };
 async function syncout() {
@@ -407,13 +408,13 @@ async function syncout() {
   <div class="card"><h2>${r.sinks.length ? 'Add another output' : 'Where should the data go?'}</h2><div class="types" style="grid-template-columns:repeat(4,1fr)">${Object.entries(SINK).map(([k, [ic, n, d]]) => `<div class="type ${S.kind === k ? 'sel' : ''}" data-kind="${k}"><div class="ic">${ic}</div><b>${n}</b><span class="muted small">${d}</span></div>`).join('')}</div>
   ${S.kind ? `<div class="grid2" style="margin-top:12px"><div><label>Name</label><input id="sn" value="${esc(S.name || `My ${SINK[S.kind][1]}`)}" size="30">
     ${SINK[S.kind][3].map(([f, l, ph]) => `<label>${esc(l)}</label><input data-sf="${f}" placeholder="${esc(ph)}" value="${esc(S.settings?.[f] ?? ph)}" size="30">`).join('')}
-    <label>Password ${tip('Stored on this computer only, never shown again or sent to the browser.')}</label><input id="sp" type="password" autocomplete="new-password" size="30"></div>
+    ${S.kind === 'allegrograph' ? '<p class="muted small">The password is <b>ALLEGROGRAPH_PASSWORD</b> in the environment of this server. It is not stored here. The endpoint must be 127.0.0.1 or localhost unless <b>ALLEGROGRAPH_ALLOW_REMOTE=1</b>.</p>' : `<label>Password ${tip('Stored on this computer only, never shown again or sent to the browser.')}</label><input id="sp" type="password" autocomplete="new-password" size="30">`}</div>
     <div><label>Send as ${tip('Only data this user may see is sent. Fields hidden from them go out as [hidden].')}</label><select id="sa">${opts(r.users.map(u => [u.id, u.name]), 'sync-service')}</select>
     ${S.kind === 'opensearch' ? '<p class="muted small"><b>Search index:</b> fields hidden from this user are never indexed. Every search is filtered again for the person searching, so you can index as the Owner and an analyst still only finds what they may see. A password is only needed if your OpenSearch has its security plugin on.</p>' : ''}
     <p class="muted small">The built-in "Sync-out service" user has clearance 1, so high and unclassified fields are not sent. Change this on the Access rules page.</p>
     <div id="smsg"></div><p><button id="stest">Test connection</button> <button class="primary" id="ssave">Save and start sending</button></p></div></div>` : ''}</div>`;
   document.querySelectorAll('[data-kind]').forEach(d => d.onclick = () => { S.kind = d.dataset.kind; S.settings = null; S.name = null; syncout(); });
-  const form = () => ({ kind: S.kind, name: $('#sn').value, settings: Object.fromEntries([...document.querySelectorAll('[data-sf]')].map(i => [i.dataset.sf, i.value.trim()]).filter(([, v]) => v)), secret: $('#sp').value || undefined, asUser: $('#sa').value });
+  const form = () => ({ kind: S.kind, name: $('#sn').value, settings: Object.fromEntries([...document.querySelectorAll('[data-sf]')].map(i => [i.dataset.sf, i.value.trim()]).filter(([, v]) => v)), secret: $('#sp')?.value || undefined, asUser: $('#sa').value });
   if (S.kind) {
     $('#stest').onclick = async () => { $('#smsg').innerHTML = '<div class="msg info">Connecting…</div>'; const t = await api('/api/studio/sinks/test', form()); $('#smsg').innerHTML = `<div class="msg ${t.ok ? 'ok' : 'err'}">${esc(t.message)}</div>`; };
     $('#ssave').onclick = async () => { try { await api('/api/studio/sinks', form()); S.kind = null; syncout(); } catch (e) { $('#smsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; } };
