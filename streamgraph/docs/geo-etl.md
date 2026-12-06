@@ -3,8 +3,9 @@
 Ideas taken from the 31-dataset "Civilization map" demo, rebuilt as ordinary ETL steps. They are not a port of
 that project: the code here is written from the behaviour only.
 
-- `spatial_bin` puts each record in an H3 hex cell, using the same h3-js call the map's `grid_counts` uses, so an ETL
-  cell and a map cell are the same string.
+- `spatial_bin` puts each record in an H3 hex cell, using the same h3-js call the map's `grid_counts` uses. An ETL
+  cell and a map cell are the same string when both use the same resolution. With `resolution` omitted, the step uses
+  the map slider default (`GRID_RES.h3.default` in `explore/shared/geo-core.js`, currently 3).
 - `rollup` keeps running totals per key (usually the cell), so many source records become one node per cell carrying
   what has been seen so far.
 - `spatial_join` tags each record with the properties of the polygon that contains it (region, catchment, territory),
@@ -19,7 +20,7 @@ Tiling (vector tiles / PMTiles) is planned separately and deliberately not built
 
 | Step | What it does | Main config |
 |---|---|---|
-| `spatial_bin` | lat/lon → H3 cell id, plus the cell's centroid | `resolution?` (0–10, default 4), `out?` (field name, default `h3`), `lat?`, `lon?` (JSONata expressions), `centroid?` (default true) |
+| `spatial_bin` | lat/lon → H3 cell id, plus the cell's centroid | `resolution?` (0–10; omitted uses `GRID_RES.h3.default`, currently 3), `out?` (field name, default `h3`), `lat?`, `lon?` (JSONata expressions), `centroid?` (default true) |
 | `rollup` | Running aggregate per key; emits one upsert per record with the current totals | `key` (expression, required), `agg?` (`{ out: { op, of } }`), `keyField?`, `carry?`, `maxKeys?` (100000), `topic?` |
 | `spatial_join` | Point → properties of the first containing polygon in a GeoJSON layer | one of `layer` (inline), `path` or `url`; `props` (required, `{ out: "feature.property" }`); `lat?`, `lon?` (expressions); `dropUnmatched?` |
 
@@ -30,8 +31,10 @@ All three accept `topics: [...]` like every other transform. Other topics pass t
 - Position: `lat`/`lon` if given (expressions, so `"properties.lat"` or `"y"` work). Otherwise auto-detected from
   `lat|latitude`, `lon|lng|long|longitude`, or a GeoJSON `geometry` (point, or the bbox centre of any geometry).
   Strings are accepted, so CSV works. The parser is `explore/shared/geo-core.js` `geoOf`, the one the map uses.
-- Resolution is clamped to 0–10. Average hex area: res 3 ≈ 12,400 km², res 4 ≈ 1,770 km² (about 42 km across),
-  res 5 ≈ 253 km² (about 16 km). The demo's 25 km grid sits between 4 and 5; pick per dataset.
+- Resolution is clamped to 0–10. An omitted `resolution` uses `GRID_RES.h3.default` (currently 3, average hex area
+  ≈ 12,400 km²), the same default as the map slider. An explicit `resolution` is rounded and clamped into that range,
+  and that value is the one used. Res 4 ≈ 1,770 km² (about 42 km across), res 5 ≈ 253 km² (about 16 km). The demo's
+  25 km grid sits between 4 and 5; pick per dataset. The map draws the same cells when its H3 slider is on that resolution.
 - Output: `<out>` (cell id), `<out>_res`, and with `centroid` on `<out>_lat` / `<out>_lon`.
 - A record with no usable position (missing, non-numeric, outside ±90/±180, or beyond MGRS polar limits if that ever
   applies) is **dropped**. The step's `dropped` count in `/api/state` says how many, so nothing disappears silently.
@@ -162,8 +165,9 @@ edge needed them are not stamped: their props did not come from this record.
 
 ## Tests
 
-`test/geo-etl.test.js` (GEO1–GEO15): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
-`cellOf`, position forms and drops, resolution clamp and centroid, aggregate maths, key isolation and late updates, the
+`test/geo-etl.test.js` (GEO1–GEO16): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
+`cellOf` at the same resolution, an omitted `resolution` following `GRID_RES.h3.default`, position forms and drops,
+resolution clamp and centroid, aggregate maths, key isolation and late updates, the
 key cap, an end-to-end pipeline that checks node props and the full provenance stamp, and `validateFlow` errors. For the
 join: holes, multipolygons, a concave shape, the antimeridian with a hole, unmatched pass-through versus drop and the
 `unmatched` count, a path layer read once per run (and re-read by a new run), a URL layer, an end-to-end join → rollup

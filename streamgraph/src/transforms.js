@@ -19,7 +19,7 @@ const castOne = (t, v) => {
 };
 // Numbers may arrive as strings from CSV/JSON APIs; anything else is "no value" rather than NaN.
 const numeric = v => { if (v === null || v === undefined || v === '') return null; const n = typeof v === 'number' ? v : Number(v); return Number.isFinite(n) ? n : null; };
-const h3Res = r => { const n = Math.round(Number(r)); return Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : 4; };
+const h3Res = r => { const n = Math.round(Number(r)); return Number.isFinite(n) ? Math.max(0, Math.min(10, n)) : GRID_RES.h3.default; };
 const isIdent = s => typeof s === 'string' && /^[A-Za-z_$][\w$]*$/.test(s);
 export const ROLLUP_OPS = Object.freeze(['sum', 'min', 'max', 'avg', 'count', 'first', 'last']);
 
@@ -35,11 +35,12 @@ export const TRANSFORMS = {
     const n = o => { if (!o) return o; const d = { ...o }; for (const f of cfg.fields || []) if (d[f] != null) d[f] = String(d[f]).trim().toLowerCase(); return d; };
     return { ...ev, data: n(ev.data), before: n(ev.before) };
   },
-  // spatial_bin: lat/lon -> grid cell id (H3, the same h3-js call the map's grid_counts uses, so ETL cells equal map
-  // cells). Fields: lat/lon are expressions (default: auto-detect lat|latitude, lon|lng|longitude, or a GeoJSON point);
-  // resolution 0-10 (default 4, hexes about 42 km across, close to the 25 km grid in the demo); out is the cell field
-  // (default "h3"); centroid (default on) also writes <out>_lat / <out>_lon for placing the cell on a map. A record with
-  // no usable position is dropped (fail closed), so the step's `dropped` count says how many were lost.
+  // spatial_bin: lat/lon -> grid cell id (H3, the same h3-js call the map's grid_counts uses). ETL cells equal map
+  // cells when both use the same resolution. Fields: lat/lon are expressions (default: auto-detect lat|latitude,
+  // lon|lng|longitude, or a GeoJSON point); resolution 0-10 (omitted uses GRID_RES.h3.default, the map slider default);
+  // out is the cell field (default "h3"); centroid (default on) also writes <out>_lat / <out>_lon for placing the cell
+  // on a map. A record with no usable position is dropped (fail closed), so the step's `dropped` count says how many
+  // were lost.
   async spatial_bin(cfg, ev) {
     const data = ev.data || {};
     let lat = null, lon = null;

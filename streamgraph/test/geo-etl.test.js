@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { validateFlow } from '../src/flow.js';
 import { applyTransform, ROLLUP_OPS } from '../src/transforms.js';
 import { cellOf } from '../explore/shared/geo.js';
+import { GRID_RES } from '../explore/shared/geo-core.js';
 import { run, sink } from './helpers.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'sg-geo-'));
@@ -45,10 +46,11 @@ test('GEO1 spatial_bin puts a point in the same H3 cell the map draws', async ()
 });
 
 test('GEO2 spatial_bin reads latitude/longitude, string coords, explicit expressions and a GeoJSON point', async () => {
-  assert.equal((await once({}, { latitude: '37.3382', longitude: '-121.8863' })).data.h3, '8428347ffffffff', 'long names + strings');
-  assert.equal((await once({ lat: 'y', lon: 'x' }, { x: -74.006, y: 40.7128 })).data.h3, '842a107ffffffff', 'config expressions');
+  const res = GRID_RES.h3.default;
+  assert.equal((await once({}, { latitude: '37.3382', longitude: '-121.8863' })).data.h3, cellOf('h3', 37.3382, -121.8863, res), 'long names + strings');
+  assert.equal((await once({ lat: 'y', lon: 'x' }, { x: -74.006, y: 40.7128 })).data.h3, cellOf('h3', 40.7128, -74.006, res), 'config expressions');
   const gj = { geometry: { type: 'Point', coordinates: [-74.006, 40.7128] } };
-  assert.equal((await once({}, gj)).data.h3, '842a107ffffffff', 'GeoJSON point');
+  assert.equal((await once({}, gj)).data.h3, cellOf('h3', 40.7128, -74.006, res), 'GeoJSON point');
 });
 
 test('GEO3 spatial_bin drops a record with no usable position', async () => {
@@ -205,4 +207,23 @@ test('GEO15 validateFlow: spatial_join needs one layer source and props, and lat
   assert.match(validateFlow(flow({ layer: SQUARE, props: {} })).join('\n'), /config\.props is empty/);
   assert.match(validateFlow(flow({ layer: SQUARE, props: { region: 5 } })).join('\n'), /props\.region must be a feature property path/);
   assert.match(validateFlow(flow({ layer: SQUARE, props: { region: 'name' }, lat: 'y' })).join('\n'), /both config\.lat and config\.lon/);
+});
+
+test('GEO16 a flow omitting resolution bins at the map default', async () => {
+  const res = GRID_RES.h3.default;
+  const points = [[40.7128, -74.006], [37.3382, -121.8863]];
+  for (const [lat, lon] of points) assert.notEqual(cellOf('h3', lat, lon, res), cellOf('h3', lat, lon, 4), 'these points differ between the map default and the old hardcoded resolution 4');
+  writeFileSync(join(dir, 'omit-res.csv'), 'name,lat,lon\nNYC,40.7128,-74.0060\nSJ,37.3382,-121.8863\n');
+  const { g } = await run({ baseDir: dir, steps: [
+    { id: 'src', type: 'file', config: { path: 'omit-res.csv', topic: 'raw' } },
+    { id: 'bin', type: 'spatial_bin', config: {} },
+    sink({ raw: { nodes: [{ label: 'Cell', key: 'h3', props: { res: 'h3_res' } }] } })],
+    links: [{ from: 'src', to: 'bin' }, { from: 'bin', to: 'sink' }] });
+  for (const [lat, lon] of points) {
+    const cell = cellOf('h3', lat, lon, res);
+    const node = g.getNode(`Cell:${cell}`);
+    assert.ok(node, `the flow cell equals cellOf at GRID_RES.h3.default (${res})`);
+    assert.equal(node.props.res, res);
+  }
+  assert.equal(g.counts().nodes, points.length);
 });
