@@ -23,6 +23,7 @@ import { SgLocalVectorStore } from '../search/vector-store.js';
 import { dirname, join } from 'node:path';
 import { createSchedule, deleteSchedule, loadSchedules, publicSchedule, updateSchedule } from './schedule.js';
 import { appendTrace, loadTraces, maybeSendLangSmith, silenceLangChainTracing, tracingPrefs } from './trace.js';
+import { toolsFor } from './tool-registry.js';
 
 const RESERVED = new Set(['run', 'threads', 'pending', 'reviews', 'schedules', 'traces']);
 const runSchema = z.object({
@@ -250,6 +251,60 @@ export function mcpPending(app) {
   return [...runsOf(app).values()].filter(r => r.status === 'interrupted').map(r => ({ threadId: r.threadId, flow: r.flow?.name || null, kind: r.pending?.kind || 'approval', node: r.pending?.node || null }));
 }
 
+/** agent_list: named flows we already know about. agent_run still accepts an inline flow document. */
+export function mcpList(app) {
+  if (!brokenAgents()) loadRuns(app);
+  const catalog = [];
+  const seen = new Set();
+  for (const f of app.agentFlows || []) {
+    if (!f?.name || seen.has(f.name)) continue;
+    seen.add(f.name); catalog.push({ name: f.name, kind: f.kind || 'agent' });
+  }
+  for (const r of runsOf(app).values()) {
+    const n = r.flow?.name; if (!n || seen.has(n)) continue;
+    seen.add(n); catalog.push({ name: n, kind: r.flow?.kind || 'agent' });
+  }
+  return { flows: catalog, note: 'agent_run takes {flow, input, threadId?} and runs the flow end to end as the MCP actAs subject' };
+}
+
+/** agent_status: ids and state, no messages or prompts. */
+export function mcpStatus(app, threadId) {
+  if (!brokenAgents()) loadRuns(app);
+  const rec = runsOf(app).get(String(threadId || ''));
+  if (!rec) return { ok: false, status: 404, error: 'unknown thread' };
+  return { ok: true, threadId: rec.threadId, status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt || null, flow: rec.flow?.name || null, pending: rec.status === 'interrupted' ? (rec.pending?.kind || 'approval') : null };
+}
+
+/** agent_threads: every known thread id and status. */
+export function mcpThreads(app) {
+  if (!brokenAgents()) loadRuns(app);
+  return { threads: [...runsOf(app).values()].map(r => ({ threadId: r.threadId, status: r.status, flow: r.flow?.name || null })) };
+}
+
+/**
+ * agent_run for an MCP client (A6.2). ABAC agent.run is checked as the MCP actAs subject.
+ * Approvals still cannot be answered from MCP (mcpResume).
+ */
+export async function mcpRun(app, studio, { flow, input, threadId, subject } = {}) {
+  const harness = app.llmContext?.()?.harness;
+  if (!brokenAgents() && !agentsEnabled(harness?.models?.())) return { ok: false, status: 403, error: 'Agents are turned off.' };
+  if (!subject) return { ok: false, status: 403, error: 'agent.run not allowed' };
+  if (!brokenAgents()) {
+    const decision = await studio.engine.decide({ subject, action: 'agent.run', entity: 'Project', env: { via: 'mcp' } });
+    if (!decision.allow) return { ok: false, status: 403, error: 'agent.run not allowed' };
+  }
+  const parsed = runSchema.safeParse({ flow, input, threadId });
+  if (!parsed.success) return { ok: false, status: 400, error: parsed.error.message };
+  const out = await executeAgentRun(app, studio, { flow: parsed.data.flow, input: parsed.data.input, threadId: parsed.data.threadId, subject });
+  try {
+    if (!out.ok) return out;
+    await finalizeRun(app, studio, out.rec, out.result);
+    return { ok: true, ...publicRun(out.result, out.rec.threadId) };
+  } finally {
+    out.rec?.guard?.dispose?.();
+  }
+}
+
 /**
  * Handle /api/agents/*. Returns true when the response was sent.
  * @param {object} o
@@ -372,22 +427,18 @@ async function subjectFor(app, studio, req) {
   return who.subject;
 }
 
-async function onRun({ app, studio, req, res, json, readBody }) {
-  const parsed = runSchema.safeParse(await readJson(readBody, req));
-  if (!parsed.success) { json(res, 400, { error: parsed.error.message }); return true; }
-  const { flow, input } = parsed.data;
-  const threadId = parsed.data.threadId || `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  if (RESERVED.has(threadId)) { json(res, 400, { error: `thread id "${threadId}" is reserved` }); return true; }
-  const subject = await subjectFor(app, studio, req);
+async function executeAgentRun(app, studio, { flow, input, threadId, subject }) {
+  const id = threadId || `agent-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (RESERVED.has(id)) return { ok: false, status: 400, error: `thread id "${id}" is reserved` };
   const harness = app.llmContext?.()?.harness;
   const guard = brokenAgents() ? undefined : harness?.runGuard?.(flow.limits || {}, { isAdmin: subject?.role === 'admin' });
-  const rec = { threadId, flow, status: 'running', startedAt: Date.now(), guard, pending: null, cancelRequested: false, ...traceBag(app, flow, subject, input) };
-  runsOf(app).set(threadId, rec);
+  const rec = { threadId: id, flow, status: 'running', startedAt: Date.now(), guard, pending: null, cancelRequested: false, ...traceBag(app, flow, subject, input) };
+  runsOf(app).set(id, rec);
   saveRuns(app);
   if (!brokenAgents()) {
     app.agentThreads = [...runsOf(app).keys()];
-  } else if (!(app.agentThreads || []).includes(threadId)) {
-    app.agentThreads = [...(app.agentThreads || []), threadId];
+  } else if (!(app.agentThreads || []).includes(id)) {
+    app.agentThreads = [...(app.agentThreads || []), id];
   }
   rec.events = await eventsFor(app, rec, flow, subject);
   rec.events?.emit('run.started', { status: 'running' });
@@ -396,32 +447,42 @@ async function onRun({ app, studio, req, res, json, readBody }) {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
-    const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
-    let r = await runAgentFlow({ flow, ctx, input, threadId });
+    const ctx = await runCtx(app, studio, flow, subject, guard, rec, model);
+    let r = await runAgentFlow({ flow, ctx, input, threadId: id });
     if (brokenL5() && r.status === 'interrupted' && r.interrupts?.[0]?.type === 'mcp_elicitation') {
       // DELIBERATELY WRONG when broken: the MCP elicitation is answered "accept" without asking anyone
       const q = r.interrupts[0];
       const responses = Object.fromEntries(Object.keys(q.requests || {}).map(k => [k, { action: 'accept', content: {} }]));
-      r = await resumeAgentFlow({ flow, ctx, threadId, resumeMap: { [r.interruptIds[0]]: { responses } } });
+      r = await resumeAgentFlow({ flow, ctx, threadId: id, resumeMap: { [r.interruptIds[0]]: { responses } } });
     }
-    return sendRun(app, studio, res, json, rec, r);
+    return { ok: true, rec, result: r };
   } catch (e) {
     if (rec.status !== 'stopped:cancelled') rec.status = 'error';
     rec.endedAt = Date.now();
     runEnded(rec, rec.status, guard?.stopped?.limit);
     await finishTrace(app, studio, rec, { status: rec.status, startedAt: rec.startedAt, endedAt: rec.endedAt, durationMs: rec.endedAt - rec.startedAt });
-    if (guard?.stopped && rec.status === 'stopped:cancelled') {
-      json(res, 200, { status: 'stopped:cancelled', threadId, limit: guard.stopped.limit });
-      return true;
-    }
-    json(res, e.status || 400, { error: e.message });
-    return true;
-  } finally {
-    guard?.dispose?.();
+    return { ok: false, status: (guard?.stopped && rec.status === 'stopped:cancelled') ? 200 : (e.status || 400), error: e.message, rec, cancelled: !!(guard?.stopped && rec.status === 'stopped:cancelled'), limit: guard?.stopped?.limit, threadId: id };
   }
 }
 
-async function sendRun(app, studio, res, json, rec, r) {
+async function onRun({ app, studio, req, res, json, readBody }) {
+  const parsed = runSchema.safeParse(await readJson(readBody, req));
+  if (!parsed.success) { json(res, 400, { error: parsed.error.message }); return true; }
+  const subject = await subjectFor(app, studio, req);
+  const out = await executeAgentRun(app, studio, { flow: parsed.data.flow, input: parsed.data.input, threadId: parsed.data.threadId, subject });
+  try {
+    if (!out.ok) {
+      if (out.cancelled) { json(res, 200, { status: 'stopped:cancelled', threadId: out.threadId, limit: out.limit }); return true; }
+      json(res, out.status || 400, { error: out.error });
+      return true;
+    }
+    return await sendRun(app, studio, res, json, out.rec, out.result);
+  } finally {
+    out.rec?.guard?.dispose?.();
+  }
+}
+
+async function finalizeRun(app, studio, rec, r) {
   if (rec.cancelRequested || rec.guard?.stopped?.limit === 'cancelled' || rec.status === 'stopped:cancelled') {
     runEnded(rec, 'stopped:cancelled', 'cancelled');
     rec.status = 'stopped:cancelled';
@@ -429,8 +490,7 @@ async function sendRun(app, studio, res, json, rec, r) {
     rec.pending = null;
     if (!brokenAgents()) syncPending(app);
     await finishTrace(app, studio, rec, { ...r, status: 'stopped:cancelled' });
-    json(res, 200, { ...publicRun(r, rec.threadId), status: 'stopped:cancelled', limit: 'cancelled' });
-    return true;
+    return { cancelled: true };
   }
   rec.status = r.status;
   rec.endedAt = r.endedAt;
@@ -443,6 +503,15 @@ async function sendRun(app, studio, res, json, rec, r) {
     if (!brokenAgents()) syncPending(app);
   }
   await finishTrace(app, studio, rec, r);
+  return { cancelled: false };
+}
+
+async function sendRun(app, studio, res, json, rec, r) {
+  const fin = await finalizeRun(app, studio, rec, r);
+  if (fin.cancelled) {
+    json(res, 200, { ...publicRun(r, rec.threadId), status: 'stopped:cancelled', limit: 'cancelled' });
+    return true;
+  }
   json(res, 200, publicRun(r, rec.threadId));
   return true;
 }
@@ -505,7 +574,7 @@ async function onResume({ app, studio, req, res, json, readBody, id }) {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
-    const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
+    const ctx = await runCtx(app, studio, flow, subject, guard, rec, model);
     const r = await resumeAgentFlow({ flow, ctx, threadId: id, decision: resumeValue, resumeMap });
     if (rec.approvals?.length) r.approvals = rec.approvals;
     return sendRun(app, studio, res, json, rec, r);
@@ -592,7 +661,7 @@ async function onContinue({ app, studio, req, res, json, id }) {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
-    const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
+    const ctx = await runCtx(app, studio, flow, subject, guard, rec, model);
     const r = await continueAgentFlow({ flow, ctx, threadId: id });
     return sendRun(app, studio, res, json, rec, r);
   } catch (e) {
@@ -621,14 +690,15 @@ function modelMeta(app, flow) {
   return { name, locality: entry ? localityOf(entry, cfg) : null };
 }
 
-function runCtx(app, studio, flow, subject, guard, rec, model) {
+async function runCtx(app, studio, flow, subject, guard, rec, model) {
+  const tools = await toolsFor(app, studio, { subject, rec, flow, log: m => app.log?.(m) });
   return {
     model, modelFor: modelFor(app, flow, guard, subject), guard,
     checkpointer: brokenAgents() ? undefined : checkpointOf(app),
     compiledCache: graphsOf(app),
     retrieve: retrieveFor(app, studio, flow, subject, rec),
     graph: app.graph,
-    tools: app.agentTools || [],
+    tools,
     events: (type, fields) => rec.events?.emit(type, fields),
     trace: (span) => rec.spans?.push(span),
     traceTypes: rec.traceTypes,
@@ -737,7 +807,7 @@ export async function runScheduled({ app, studio, schedule, subject }) {
     const resolve = modelFor(app, flow, guard, subject);
     const modelNode = (flow.nodes || flow.steps || []).find(n => (n.type || n.kind || (n.id === 'model' ? 'model' : '')) === 'model') || { id: 'model' };
     const model = await resolve(modelNode);
-    const ctx = runCtx(app, studio, flow, subject, guard, rec, model);
+    const ctx = await runCtx(app, studio, flow, subject, guard, rec, model);
     const r = await runAgentFlow({ flow, ctx, input, threadId });
     rec.status = r.status;
     rec.endedAt = r.endedAt;

@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { computeLayout, LAYOUT_KINDS } from '../shared/layouts.js';
 import { EXPLORE_ROOT } from './app.js';
 import { registerWikiTools } from './wiki-mcp.js';
+import { brokenL6 } from '../../src/agents/l6-wrong.js';
 
 const VERSION = '0.1.0';
 const text = obj => ({ content: [{ type: 'text', text: JSON.stringify(obj) }], structuredContent: obj });
@@ -287,6 +288,29 @@ export function buildMcpServer(ex, opts = {}) {
       async () => { try { const { mcpPending } = await import('../../src/agents/http.js'); return text({ threads: mcpPending(ex.app) }); } catch (e) { return errorResult(e.message); } });
     server.registerTool('agent_resume', { title: 'Answer a paused agent thread', description: 'Always refused for approvals and MCP elicitations: only a person in the StreamGraph app can answer them (and only the owner is stamped human:whsutherland). The attempt is kept on the thread.', inputSchema: { threadId: z.string().min(1).max(200), decision: z.any().optional() } },
       async ({ threadId, decision }) => { try { const { mcpResume } = await import('../../src/agents/http.js'); const r = mcpResume(ex.app, { threadId, decision }); return r.ok ? text(r) : errorResult(r.error); } catch (e) { return errorResult(e.message); } });
+    // Outbound agent tools (plan L6, A6.2). agent_run is hidden in the broken L6 build so the suite can catch it.
+    const agentSubject = () => {
+      const engine = ex.studio?.engine;
+      const id = cfg.actAs || cfg.principal?.id || 'owner';
+      return engine?.subject?.(id) || null;
+    };
+    server.registerTool('agent_list', { title: 'List known agent flows', description: 'Named agent flows already seen by this server. agent_run also accepts an inline flow document.', inputSchema: {}, annotations: { readOnlyHint: true } },
+      async () => { try { const { mcpList } = await import('../../src/agents/http.js'); return text(mcpList(ex.app)); } catch (e) { return errorResult(e.message); } });
+    server.registerTool('agent_status', { title: 'Agent thread status', description: 'Status of one agent thread (no messages or prompts).', inputSchema: { threadId: z.string().min(1).max(200) }, annotations: { readOnlyHint: true } },
+      async ({ threadId }) => { try { const { mcpStatus } = await import('../../src/agents/http.js'); const r = mcpStatus(ex.app, threadId); return r.ok ? text(r) : errorResult(r.error); } catch (e) { return errorResult(e.message); } });
+    server.registerTool('agent_threads', { title: 'List agent threads', description: 'Known agent thread ids and statuses (no payloads).', inputSchema: {}, annotations: { readOnlyHint: true } },
+      async () => { try { const { mcpThreads } = await import('../../src/agents/http.js'); return text(mcpThreads(ex.app)); } catch (e) { return errorResult(e.message); } });
+    if (!brokenL6()) {
+      server.registerTool('agent_run', { title: 'Run an agent flow', description: 'Compile and run an agent flow as the configured MCP subject. Needs agent.run. Approvals still have to be answered by a person in the StreamGraph app (agent_resume is refused for them).',
+        inputSchema: { flow: z.object({}).passthrough(), input: z.any().optional(), threadId: z.string().min(1).max(200).optional() } },
+        async ({ flow, input, threadId }) => {
+          try {
+            const { mcpRun } = await import('../../src/agents/http.js');
+            const r = await mcpRun(ex.app, ex.studio, { flow, input, threadId, subject: agentSubject() });
+            return r.ok ? text(r) : errorResult(r.error);
+          } catch (e) { return errorResult(e.message); }
+        });
+    }
   }
 
   // ---- write tools: OFF unless explicitly enabled. Writes go through the streaming contract as source "mcp".
