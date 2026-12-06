@@ -10,6 +10,7 @@ import { DocumentsSource } from './sources/documents.js';
 import { TRANSFORMS, applyTransform, ROLLUP_OPS, rollupProblems } from './transforms.js';
 import { layerPathProblem, layerUrlStaticProblem } from './geo-join.js';
 import { ingestOf } from './provenance.js';
+import { beginRun, finishRun } from './lineage.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
 import { checkSyntax } from './expr.js';
@@ -96,6 +97,7 @@ const typeOf = v => v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v;
 function note(schema, data) { for (const [k, v] of Object.entries(data || {})) { (schema[k] ??= new Set()).add(typeOf(v)); } }
 
 export class Pipeline extends EventEmitter {
+  #runHandle = null;
   constructor(flow, { graph, ctx = {} } = {}) {
     super();
     this.flow = flow; this.graph = graph || new GraphStore(); this.ctx = { baseDir: flow.baseDir || '.', ...ctx, onError: e => this.#err('source', e) };
@@ -105,7 +107,8 @@ export class Pipeline extends EventEmitter {
     this.stats = Object.fromEntries([...this.steps.entries()].map(([id, s]) => [id, { in: 0, out: 0, dropped: 0, ...(s.type === 'spatial_join' ? { unmatched: 0 } : {}), ...(s.type === 'expect' ? { expect: newExpectStats() } : {}), errors: 0, inSchema: {}, outSchema: {} }]));
     this.mappers = new Map(); this.queue = Promise.resolve(); this.running = false; this.lastErrors = [];
     this.startedAt = null; this.endedAt = null; this.stopReason = null; this.stopTasks = [];
-    this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps: provenance run id, and cancel in-flight model calls on stop
+    this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps and dataset lineage share this run id; stop cancels in-flight model calls
+    this.writes = { nodes: 0, edges: 0, deletedNodes: 0, deletedEdges: 0 };
     this.state = new Map(); // per-run transform state (rollup totals); a new Pipeline starts empty, so Run resets totals
   }
   #err(where, e) { this.lastErrors = [...this.lastErrors.slice(-19), `${where}: ${e.message}`]; this.emit('error-event', { where, message: e.message }); }
@@ -122,7 +125,7 @@ export class Pipeline extends EventEmitter {
       // Source provenance: every record remembers which step, source and dataset vintage it came from (the sink
       // stamps it on the nodes it writes). Set once here so all sources and transforms carry it. `provenance: false`
       // on the flow turns the stamp off; anything else (including omitted) leaves it on.
-      if (this.flow.provenance !== false && !ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg) };
+      if (this.flow.provenance !== false && !ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg, new Date(), this.runId) };
       const st = this.stats[stepId]; st.out++; note(st.outSchema, ev.data); st.lastAt = Date.now(); (st.times ??= []).push(st.lastAt); if (st.times.length > 5000) st.times.splice(0, 1000);
       await this.#route(stepId, ev);
     }));
@@ -136,6 +139,12 @@ export class Pipeline extends EventEmitter {
         if (KINDS[step.type] === 'sink') {
           const m = this.mappers.get(id) ?? this.mappers.set(id, makeMapper(step.config.mapping)).get(id);
           const ops = await m.apply(ev, this.graph); st.out += ops.length;
+          for (const op of ops) {
+            if (op.op === 'node') this.writes.nodes++;
+            else if (op.op === 'edge') this.writes.edges++;
+            else if (op.op === 'del-node') this.writes.deletedNodes++;
+            else if (op.op === 'del-edge') this.writes.deletedEdges++;
+          }
           this.emit('applied', { ev, ops });
         } else {
           const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm, state: this.state, stop: reason => this.requestStop(reason) });
@@ -147,19 +156,44 @@ export class Pipeline extends EventEmitter {
     this.#tick();
   }
   assertValid() { if (this.errors.length) throw new Error('Invalid flow:\n' + this.errors.join('\n')); }
-  async runOnce() { // batch mode
-    this.assertValid(); this.startedAt = Date.now(); this.endedAt = null; this.running = true;
+  #outcome() {
+    const failed = this.stopReason || this.lastErrors.length > 0 || Object.values(this.stats).some(s => s.errors > 0);
+    return failed ? 'failed' : 'succeeded';
+  }
+  #finishContinuous() {
+    if (!this.#runHandle) return;
+    const handle = this.#runHandle; this.#runHandle = null;
+    finishRun(this, handle, this.#outcome());
+  }
+  async runOnce() { // batch mode. One Pipeline execution is one run record, including when the run throws.
+    const handle = await beginRun(this);
+    this.startedAt = Date.now(); this.endedAt = null; this.running = true;
     try {
+      this.assertValid();
       for (const { step, src } of this.sources()) {
         if (this.closed) break; // an expect stop leaves already-written nodes alone and skips the remaining sources
         await src.poll(this.emitter(step.id)); this.stats[step.id].lastPollAt = Date.now(); await src.stop?.();
       }
-      await this.queue; return this.graph.counts();
+      await this.queue;
+      finishRun(this, handle, this.#outcome());
+      return this.graph.counts();
+    } catch (e) {
+      finishRun(this, handle, 'failed', e);
+      throw e;
     } finally { this.running = false; this.endedAt = Date.now(); this.emit('tick'); }
   }
-  async start() { // continuous mode
-    this.assertValid(); this.startedAt = Date.now(); this.endedAt = null; this.running = true; this.live = this.sources();
-    for (const { step, src } of this.live) src.start(this.emitter(step.id)).catch(e => this.#err(step.id, e));
+  async start() { // continuous mode. The run stays open until stop() or an expect stop.
+    const handle = await beginRun(this);
+    this.#runHandle = handle;
+    this.startedAt = Date.now(); this.endedAt = null; this.running = true;
+    try {
+      this.assertValid(); this.live = this.sources();
+      for (const { step, src } of this.live) src.start(this.emitter(step.id)).catch(e => this.#err(step.id, e));
+    } catch (e) {
+      finishRun(this, handle, 'failed', e);
+      this.#runHandle = null; this.running = false; this.endedAt = Date.now();
+      throw e;
+    }
   }
   /** Close routing immediately, stop live sources in the background, and remember why an expect step stopped the run. */
   requestStop(reason = null) {
@@ -167,8 +201,10 @@ export class Pipeline extends EventEmitter {
     this.running = false; this.closed = true; this.endedAt ??= Date.now(); this.abort.abort();
     for (const { step, src } of this.live || []) this.stopTasks.push(Promise.resolve().then(() => src.stop()).catch(e => this.#err(step.id, e)));
     this.live = [];
+    // An expect stop happens inside the queue, so finish a continuous lineage run after that queue has drained.
+    if (reason) Promise.all(this.stopTasks).then(() => this.queue).then(() => this.#finishContinuous()).catch(e => this.#err('lineage', e));
   }
-  async stop() { this.requestStop(); await Promise.all(this.stopTasks); await this.queue; }
+  async stop() { this.requestStop(); await Promise.all(this.stopTasks); await this.queue; this.#finishContinuous(); }
   async drain() { await this.queue; }
   health(now = Date.now()) {
     const sourceIds = [...this.steps.values()].filter(s => KINDS[s.type] === 'source').map(s => s.id);

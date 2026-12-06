@@ -23,7 +23,17 @@ function stamped(ingest, ...parts) {
   const props = Object.assign({}, stamp, ...parts);
   const create = { ...onCreate };
   for (const k of Object.keys(props)) delete create[k];
-  return { props, onCreate: create };
+  // source_runs is the union of pipeline runs. An explicit mapping of source_runs wins and is left as written.
+  const explicitRuns = parts.some(p => p && Object.prototype.hasOwnProperty.call(p, 'source_runs'));
+  return { props, onCreate: create, lineageRun: explicitRuns ? null : (stamp.source_run || null) };
+}
+function rememberRun(graph, id, stampedResult) {
+  if (!stampedResult.lineageRun) return stampedResult;
+  const prev = graph.getNode(id) || graph.getEdge(id);
+  const prior = Array.isArray(prev?.props?.source_runs) ? prev.props.source_runs.filter(x => typeof x === 'string') : [];
+  const run = stampedResult.lineageRun;
+  const source_runs = prior.includes(run) ? prior : [...prior, run];
+  return { ...stampedResult, props: { ...stampedResult.props, source_runs } };
 }
 
 export class Mapper {
@@ -50,7 +60,7 @@ export class Mapper {
       if (ev.op === 'd') { graph.deleteEdge(edgeId(e.type, from, to)); return [{ op: 'del-edge' }]; }
       if (!graph.hasNode(from)) graph.upsertNode(from, e.from.label, a);
       if (!graph.hasNode(to)) graph.upsertNode(to, e.to.label, b);
-      const edge = stamped(ev.ingest, await props(e.props, data), provenanceProps(data._llm));
+      const edge = rememberRun(graph, edgeId(e.type, from, to), stamped(ev.ingest, await props(e.props, data), provenanceProps(data._llm)));
       graph.upsertEdge(e.type, from, to, edge.props, { onCreate: edge.onCreate });
       return [{ op: 'edge' }];
     }
@@ -66,7 +76,7 @@ export class Mapper {
       const k = await key(n.key, data);
       if (!k) continue;
       const id = this.id(n.label, k), created = !graph.hasNode(id);
-      const node = stamped(ev.ingest, await props(n.props, data), vectorProps(data), provenanceProps(data._llm));
+      const node = rememberRun(graph, id, stamped(ev.ingest, await props(n.props, data), vectorProps(data), provenanceProps(data._llm)));
       graph.upsertNode(id, n.label, k, node.props, { onCreate: node.onCreate }); ops.push({ op: 'node', label: n.label, key: k, created });
     }
     const now = await this.endpoints(spec, data);
@@ -80,7 +90,7 @@ export class Mapper {
     for (const x of now) {
       if (!graph.hasNode(x.from)) graph.upsertNode(x.from, x.e.from.label, x.fk);
       if (!graph.hasNode(x.to)) graph.upsertNode(x.to, x.e.to.label, x.tk);
-      const edge = stamped(ev.ingest, await props(x.e.props, data), provenanceProps(data._llm));
+      const edge = rememberRun(graph, edgeId(x.e.type, x.from, x.to), stamped(ev.ingest, await props(x.e.props, data), provenanceProps(data._llm)));
       graph.upsertEdge(x.e.type, x.from, x.to, edge.props, { onCreate: edge.onCreate }); ops.push({ op: 'edge' });
     }
     return ops;

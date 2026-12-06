@@ -6,7 +6,7 @@ import { brokenL4 } from './l4-wrong.js';
 import { estimateNeighborhood, shapeOf } from '../../explore/shared/cost.js';
 import { MASK } from '../abac/engine.js';
 import { extractTerms, metaList, metaWeightOf, rankCandidates, substringMode } from './retrieve-query.js';
-import { openNeo4jAdapter } from './neo4j-read.js';
+import { openGraphReadAdapter } from './read-backend.js';
 
 function snippet(r) {
   if (typeof r === 'string') return r;
@@ -143,14 +143,16 @@ function memoryAdapter(graph) {
   };
 }
 
-async function openAdapter({ graph, config, neo4jDriver, env }) {
+async function openAdapter({ graph, config, neo4jDriver, sparqlFetch, env }) {
   const source = config.source || 'graph';
   switch (source) {
     case 'graph':
       if (!graph || typeof graph.search !== 'function' || !graph.db) return null;
       return memoryAdapter(graph);
     case 'neo4j':
-      return openNeo4jAdapter({ config, env, driver: neo4jDriver || null });
+    case 'allegrograph':
+    case 'both':
+      return openGraphReadAdapter({ config, env, neo4jDriver: neo4jDriver || null, fetchImpl: sparqlFetch || null });
     default: {
       const unexpected = source;
       throw new Error(`Unknown retrieve source "${unexpected}"`);
@@ -234,15 +236,17 @@ async function vectorBonuses({ embed, search, local, embedModel, engine, subject
  * Questions are matched as keyword terms. Plurals are stemmed unless `config.stem` is false.
  * `config.match: 'substring'` keeps the old whole-string search in row order.
  * `config.source: 'neo4j'` reads a live database with parameterized read-only Cypher. Nothing is written there.
+ * `config.readBackend` or STREAMGRAPH_READ_BACKEND picks neo4j (default), allegrograph, or both.
+ * AllegroGraph is contacted only when that backend is selected and ALLEGROGRAPH_PASSWORD is set.
  * Provenance edges (DERIVED_FROM, DERIVES_FROM, and an edge that carries a source) are followed one step past `hops`,
  * so a vessel reached as a neighbour still brings its source file without raising the hop cap for every edge.
  */
-export async function graphNeighbourhood({ graph, engine, subject, q, config = {}, embed, search, local, embedModel, vectorBonus, neo4jDriver, env } = {}) {
+export async function graphNeighbourhood({ graph, engine, subject, q, config = {}, embed, search, local, embedModel, vectorBonus, neo4jDriver, sparqlFetch, env } = {}) {
   const wrong = brokenL4();
   const maxNodes = wrong ? Infinity : Math.min(Number(config.maxNodes) || GRAPH_CAPS.maxNodes, GRAPH_CAPS.hardMaxNodes);
   let hops = Math.max(1, Math.min(Number(config.hops) || GRAPH_CAPS.hops, GRAPH_CAPS.maxHops));
   const empty = { hits: [], nodes: 0, hops: 0, capped: false, estimate: null };
-  const adapter = await openAdapter({ graph, config, neo4jDriver, env });
+  const adapter = await openAdapter({ graph, config, neo4jDriver, sparqlFetch, env });
   if (!adapter) return empty;
   try {
     const ok = new Map();

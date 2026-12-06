@@ -307,7 +307,7 @@ test('GEO20 provenance:false writes no source stamp', async () => {
   const g = new GraphStore();
   await new Pipeline(flow, { graph: g }).runOnce();
   const props = g.getNode('City:A').props;
-  for (const k of ['source_step', 'source_type', 'source_ref', 'source_vintage', 'ingested_at', 'last_ingested_at']) {
+  for (const k of ['source_step', 'source_type', 'source_ref', 'source_vintage', 'source_run', 'source_runs', 'ingested_at', 'last_ingested_at']) {
     assert.equal(props[k], undefined, `${k} is not written when provenance is off`);
   }
   assert.equal(props.pop, '1');

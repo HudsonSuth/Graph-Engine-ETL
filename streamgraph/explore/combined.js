@@ -58,6 +58,7 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
     if (ex && ex.claims(url.pathname)) return ex.handle(req, res, url);
     for (const f of orig) f.call(sg.server, req, res);
   });
+  wiki.attachLlm({ harness: sg.app.llmContext?.()?.harness || sg.studio?.llm, engine: sg.studio?.engine });
   if (wiki.vaults.size) { try { wiki.start(); } catch (e) { log?.(`[wiki] import failed: ${e.message}`); } }
   if (synthetic > 0) { const r = await ex.synthetic(synthetic, synthetic * 2); log?.(`[explore] synthetic graph: ${r.nodes} nodes / ${r.links} links via the stream contract in ${Math.round(r.ms)} ms`); }
   log?.(`Explore UI on http://127.0.0.1:${p}/explore   Studio graph explorer on http://127.0.0.1:${p}/#explore-graph   MCP (Streamable HTTP) on http://127.0.0.1:${p}/mcp`);

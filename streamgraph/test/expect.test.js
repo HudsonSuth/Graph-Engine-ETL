@@ -6,7 +6,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyTransform } from '../src/transforms.js';
-import { validateFlow } from '../src/flow.js';
+import { validateFlow, Pipeline } from '../src/flow.js';
+import { GraphStore } from '../src/graph.js';
 import { newExpectStats } from '../src/expect.js';
 import { healthOf } from '../src/health.js';
 import { startServer } from '../src/app.js';
@@ -16,8 +17,8 @@ const dir = mkdtempSync(join(tmpdir(), 'sg-expect-'));
 const ev = (data, topic = 'raw') => ({ op: 'c', topic, data });
 const quality = (config, data, stats = { expect: newExpectStats() }, rt = {}) => applyTransform({ id: 'q', type: 'expect', config }, ev(data), { stepId: 'q', stats, ...rt });
 const ORDERS = { raw: { nodes: [{ label: 'Order', key: 'id', props: { total: 'total' } }] } };
-const flowWith = (step, health) => ({ baseDir: dir, health, steps: [
-  { id: 'src', type: 'file', config: { path: 'expect.csv', topic: 'raw' } }, step, sink(ORDERS)],
+const flowWith = (step, health, path = 'expect.csv') => ({ baseDir: dir, health, steps: [
+  { id: 'src', type: 'file', config: { path, topic: 'raw' } }, step, sink(ORDERS)],
 links: [{ from: 'src', to: 'q' }, { from: 'q', to: 'sink' }] });
 
 test('EXP1 warn passes a bad record and records check names without record values', async () => {
@@ -58,6 +59,8 @@ test('EXP3 stop closes routing immediately and does not process later records', 
   assert.match(p.stopReason, /positive total/);
   assert.equal(p.health().status, 'error');
   assert.equal(p.health().checks.find(c => c.name === 'quality gate').detail, p.stopReason);
+  assert.equal(g.getRun(p.runId).status, 'failed', 'the lineage run also records the quality-gate stop');
+  assert.ok(g.getRun(p.runId).endedAt);
 });
 
 test('EXP4 every check runs and the strongest failed action wins', async () => {
@@ -159,4 +162,21 @@ test('EXP10 /api/run returns step quality stats and the health snapshot', async 
     assert.equal(body.health.checks.find(c => c.name === 'duration').status, 'ok');
     assert.equal(body.counts.nodes, 1);
   } finally { await close(); }
+});
+
+test('EXP11 an expect stop finishes a continuous lineage run', async () => {
+  writeFileSync(join(dir, 'expect-stop.ndjson'), '{"id":"O1","total":0}\n{"id":"O2","total":20}\n');
+  const step = { id: 'q', type: 'expect', config: { onFail: 'stop', checks: [{ name: 'positive total', expr: '$number(total) > 0' }] } };
+  const g = new GraphStore(), p = new Pipeline(flowWith(step, undefined, 'expect-stop.ndjson'), { graph: g });
+  try {
+    await p.start();
+    const deadline = Date.now() + 3000;
+    while (g.getRun(p.runId)?.status === 'running' && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    const run = g.getRun(p.runId);
+    assert.equal(run.status, 'failed', 'the run was closed after the queue drained');
+    assert.ok(run.endedAt);
+    assert.match(p.stopReason, /positive total/);
+    assert.equal(p.running, false);
+    assert.equal(g.counts().nodes, 0, 'the first record failed, so nothing reached the sink');
+  } finally { await p.stop(); }
 });

@@ -29,7 +29,8 @@ null and undefined fail the check. Every check runs, then the strongest failure 
 - Step `onFail` supplies the default; a check's own `onFail` overrides it. If several checks fail, the strongest one
   decides what happens to that record.
 - **Stop is not a rollback.** Nodes and edges written before the failure remain in the graph. It prevents subsequent
-  writes; it does not restore a previous snapshot.
+  writes; it does not restore a previous snapshot. The dataset-lineage run is closed as `failed`, for both batch and
+  continuous runs.
 - An expression that throws is a step **error**, not a data-quality warning. The existing router drops that record,
   increments `errors`, and records the error. Syntax is checked by `validateFlow` before a run.
 - `topics: [...]` scopes the step like every other transform.
@@ -118,8 +119,9 @@ The advanced editor includes non-unknown health in its status line. The full mac
 
 ## Tests
 
-`test/expect.test.js` (EXP1-EXP10) covers warn/drop/stop, strongest-action precedence, failure metadata without record
-values, expression errors, validation, freshness, completed batches, duration, error limits, and `/api/run` health.
+`test/expect.test.js` (EXP1-EXP11) covers warn/drop/stop, strongest-action precedence, failure metadata without record
+values, expression errors, validation, freshness, completed batches, duration, error limits, `/api/run` health, and
+closing a continuous dataset-lineage run after an expect stop.
 `test/wrong-expect.test.js` reruns the suite with `SG_EXPECT_IMPL=wrong` (all checks pass and health is always `ok`)
 and passes only if the suite fails. Its output is written to `test-output/wrong-expect-run.txt`.
 

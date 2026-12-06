@@ -128,7 +128,7 @@ async function refreshGraph() {
   if (gBusy || st.version === gVer) return; gBusy = true; gVer = st.version;
   const g = await api('/api/graph'); const want = new Set();
   cy.batch(() => {
-    for (const n of g.nodes) { want.add(n.id); const tier = n.props.trust_tier ? ` [${n.props.trust_tier}]` : ''; const lab = (n.props.name || n.key) + tier; const ex = cy.getElementById(n.id); if (ex.length) ex.data({ label: lab }); else cy.add({ data: { id: n.id, label: lab, c: col(n.label) } }); }
+    for (const n of g.nodes) { want.add(n.id); const tier = n.props.trust_tier ? ` [${n.props.trust_tier}]` : ''; const ai = n.props.wiki_extract || n.props.generated_by === 'grokbot/wiki-extractor' ? ' [AI-extracted]' : ''; const lab = (n.props.name || n.key) + tier + ai; const ex = cy.getElementById(n.id); if (ex.length) ex.data({ label: lab }); else cy.add({ data: { id: n.id, label: lab, c: col(n.label) } }); }
     for (const e of g.edges) { want.add(e.id); if (!cy.getElementById(e.id).length) cy.add({ data: { id: e.id, source: e.from, target: e.to, label: e.type } }); }
     cy.elements().forEach(x => { if (!want.has(x.id())) cy.remove(x); });
   });
