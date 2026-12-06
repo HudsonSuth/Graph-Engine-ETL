@@ -36,7 +36,7 @@ test('full path: file source -> filter -> map -> rename -> cast -> mapping -> gr
   assert.deepEqual(g.counts(), { nodes: 4, edges: 2 }); // O1, O3, C1, C2
   assert.equal(p.stats.f.dropped, 1);
   // Source provenance (docs/geo-etl.md) adds source_* / ingested_at / last_ingested_at to every mapped node; the mapped props are the rest.
-  const { source_step, source_type, source_ref, ingested_at, last_ingested_at, ...mapped } = g.getNode('Order:O1').props;
+  const { source_step, source_type, source_ref, source_run, source_runs, ingested_at, last_ingested_at, ...mapped } = g.getNode('Order:O1').props;
   assert.deepEqual(mapped, { total: 120.5, tax: 12.05 });
   assert.match(ingested_at, /^\d{4}-\d\d-\d\dT/);
   assert.match(last_ingested_at, /^\d{4}-\d\d-\d\dT/);
@@ -60,7 +60,7 @@ test('entity linking across two sources (CSV + HTTP API) yields one node per key
       sink({ customers: CUST.customers, loyalty: { nodes: [{ label: 'Customer', key: 'id', props: { tier: 'tier' } }] } })],
       links: [{ from: 'csv', to: 'norm' }, { from: 'api', to: 'ren' }, { from: 'ren', to: 'norm' }, { from: 'norm', to: 'sink' }] });
     assert.equal(g.nodes('Customer').length, 3);
-    const { source_step, source_type, source_ref, ingested_at, last_ingested_at, ...mapped } = g.getNode('Customer:c1').props;
+    const { source_step, source_type, source_ref, source_run, source_runs, ingested_at, last_ingested_at, ...mapped } = g.getNode('Customer:c1').props;
     assert.deepEqual(mapped, { id: 'c1', name: 'Ada', tier: 'gold' });
   } finally { srv.close(); }
 });
@@ -151,10 +151,12 @@ test('asEdge topic turns records into edges with props (node -> edge conversion)
   writeFileSync(join(dir, 'items.json'), JSON.stringify([{ order_id: 'O1', sku: 'P1', qty: 2 }, { order_id: 'O1', sku: 'P2', qty: 1 }]));
   const { g } = await run({ baseDir: dir, steps: [{ id: 's', type: 'file', config: { path: 'items.json', topic: 'items' } },
     sink({ items: { asEdge: { type: 'CONTAINS', from: { label: 'Order', key: 'order_id' }, to: { label: 'Product', key: 'sku' }, props: { qty: 'qty' } } } })], links: [{ from: 's', to: 'sink' }] });
-  const { source_step, source_type, source_ref, ingested_at, last_ingested_at, ...edgeProps } = g.query('(o:Order)-[r:CONTAINS]->(p:Product {key:"P1"})')[0].r.props;
+  const { source_step, source_type, source_ref, source_run, source_runs, ingested_at, last_ingested_at, ...edgeProps } = g.query('(o:Order)-[r:CONTAINS]->(p:Product {key:"P1"})')[0].r.props;
   assert.deepEqual(edgeProps, { qty: 2 });
+  assert.equal(typeof source_run, 'string');
+  assert.ok(Array.isArray(source_runs) && source_runs.includes(source_run));
   const et = g.schema().edgeTypes[0];
-  assert.deepEqual({ ...et, props: [...et.props].sort() }, { type: 'CONTAINS', count: 2, from: ['Order'], to: ['Product'], props: ['ingested_at', 'last_ingested_at', 'qty', 'source_ref', 'source_step', 'source_type'] });
+  assert.deepEqual({ ...et, props: [...et.props].sort() }, { type: 'CONTAINS', count: 2, from: ['Order'], to: ['Product'], props: ['ingested_at', 'last_ingested_at', 'qty', 'source_ref', 'source_run', 'source_runs', 'source_step', 'source_type'] });
 });
 
 test('validation catches bad flows before they run', () => {

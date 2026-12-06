@@ -7,13 +7,18 @@ export const edgeId = (type, from, to) => `${from}-[${type}]->${to}`;
 
 export class GraphStore {
   constructor(file = ':memory:') {
+    this.file = file;
     this.db = new DatabaseSync(file);
     this.db.exec(`CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, label TEXT, key TEXT, props TEXT);
       CREATE TABLE IF NOT EXISTS edges(id TEXT PRIMARY KEY, type TEXT, src TEXT, dst TEXT, props TEXT);
       CREATE INDEX IF NOT EXISTS e_src ON edges(src); CREATE INDEX IF NOT EXISTS e_dst ON edges(dst);
       CREATE INDEX IF NOT EXISTS n_label ON nodes(label);
       CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, op TEXT, id TEXT, data TEXT);
-      CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);`);
+      CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
+      CREATE TABLE IF NOT EXISTS pipeline_runs(
+        run_id TEXT PRIMARY KEY, flow_id TEXT, flow_hash TEXT, started_at TEXT, ended_at TEXT, status TEXT,
+        inputs TEXT, outputs TEXT, counts TEXT, shacl_mode TEXT, shacl_violations INTEGER, shacl_rejected INTEGER, error TEXT);
+      CREATE INDEX IF NOT EXISTS pipeline_runs_flow ON pipeline_runs(flow_id, flow_hash);`);
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
     this.epoch = this.db.prepare("SELECT v FROM meta WHERE k='epoch'").get()?.v || this.#newEpoch();
@@ -96,7 +101,40 @@ export class GraphStore {
   nodes(label) { return (label ? this.db.prepare('SELECT * FROM nodes WHERE label=?').all(label) : this.db.prepare('SELECT * FROM nodes').all()).map(r => this.#n(r)); }
   edges() { return this.db.prepare('SELECT * FROM edges').all().map(r => this.#e(r)); }
   counts() { return { nodes: this.db.prepare('SELECT count(*) c FROM nodes').get().c, edges: this.db.prepare('SELECT count(*) c FROM edges').get().c }; }
+  // Wipes the working graph and its change log. Pipeline run records stay: a new run must not erase the history
+  // of the runs that wrote the previous graph. Callers that need an empty lineage file start a new database.
   clear() { this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes;'); this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++; }
+  close() { this.db.close(); }
+
+  saveRun(run) {
+    const shacl = run.shacl || {};
+    this.db.prepare(`INSERT INTO pipeline_runs(run_id,flow_id,flow_hash,started_at,ended_at,status,inputs,outputs,counts,shacl_mode,shacl_violations,shacl_rejected,error)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(run_id) DO UPDATE SET flow_id=excluded.flow_id, flow_hash=excluded.flow_hash, started_at=excluded.started_at,
+        ended_at=excluded.ended_at, status=excluded.status, inputs=excluded.inputs, outputs=excluded.outputs, counts=excluded.counts,
+        shacl_mode=excluded.shacl_mode, shacl_violations=excluded.shacl_violations, shacl_rejected=excluded.shacl_rejected, error=excluded.error`)
+      .run(run.runId, run.flowId ?? null, run.flowHash, run.startedAt, run.endedAt ?? null, run.status,
+        JSON.stringify(run.inputs || []), JSON.stringify(run.outputs || []), JSON.stringify(run.counts || {}),
+        shacl.mode || 'off', shacl.violations || 0, shacl.rejected || 0, run.error ?? null);
+  }
+  deleteRun(runId) { this.db.prepare('DELETE FROM pipeline_runs WHERE run_id=?').run(runId); }
+  getRun(runId) { const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE run_id=?').get(runId); return r && this.#run(r); }
+  listRuns({ flowId = null, flowHash = null, status = null } = {}) {
+    const where = [], args = [];
+    if (flowId) { where.push('flow_id=?'); args.push(flowId); }
+    if (flowHash) { where.push('flow_hash=?'); args.push(flowHash); }
+    if (status) { where.push('status=?'); args.push(status); }
+    const sql = `SELECT * FROM pipeline_runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY started_at, run_id`;
+    return this.db.prepare(sql).all(...args).map(r => this.#run(r));
+  }
+  #run(r) {
+    return {
+      runId: r.run_id, flowId: r.flow_id, flowHash: r.flow_hash, startedAt: r.started_at, endedAt: r.ended_at, status: r.status,
+      inputs: JSON.parse(r.inputs || '[]'), outputs: JSON.parse(r.outputs || '[]'), counts: JSON.parse(r.counts || '{}'),
+      shacl: { mode: r.shacl_mode || 'off', violations: r.shacl_violations || 0, rejected: r.shacl_rejected || 0 },
+      error: r.error,
+    };
+  }
 
   schema() {
     const labels = {}, edgeTypes = {};

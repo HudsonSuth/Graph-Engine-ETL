@@ -2,7 +2,7 @@
 
 An open-source, clean-room take on a schema-driven streaming ETL tool that turns files, APIs, Kafka topics and SQL tables into one live knowledge graph. Built from public product pages only (see RESEARCH.md and SPEC.md). No vendor code, binaries or trials were used.
 
-How this app becomes one geospatial graph platform for many datasets (sales, geo-tagged posts, incidents, transport), with object sets, pack layouts, and an indexed map, is planned in [docs/data-agnostic-platform.md](docs/data-agnostic-platform.md). That file is a plan. It does not change runtime behavior.
+How this app becomes one geospatial graph platform for many datasets (sales, geo-tagged posts, incidents, transport), with object sets, pack layouts, and an indexed map, is planned in [docs/data-agnostic-platform.md](docs/data-agnostic-platform.md). That file is a plan. It does not change runtime behavior. The layered direction (pipelines, ontology, storage, lineage, markings, resolution, apps) is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Dataset run history is the part of that direction that runs today.
 
 ## Guided view (no code)
 Open http://localhost:8080 for the guided view: Home, Add a data source, Connect your sources, Clean up, Explore, Send data out and Access rules. Click "Try the demo data" on first run. The technical flow editor is under **Advanced** (`/advanced`). See UI-SPEC.md for the flows and the plain-word map.
@@ -22,7 +22,7 @@ Needs Node 22.5 or newer (the built-in `node:sqlite`). No Docker. CI uses Node 2
 npm install
 npm run demo        # http://localhost:8080 with the sample retail pipeline streaming live
 npm run demo:qa -- --fake   # document Q&A over demo/wiki + maritime docs (local vector store, cited answers; drop --fake for Ollama)
-npm test            # 402 tests: 387 pass, 15 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L3 routers/state/fan-out, L4 vector-store and graph-RAG build, L4/L5 build, L5b wiki-extraction build, natural-language graph retrieval, geo ETL (spatial_bin, rollup, spatial join, provenance) and L6-L9 tracing/eval build fail
+npm test            # 408 tests: 393 pass, 15 skip when OpenSearch is not running, no live model key is set, and Neo4j is not running. Includes proof that a wrong mapper, matcher, reset, access engine, documents reader, wiki importer, wiki Neo4j sync, agent compiler, L3 routers/state/fan-out, L4 vector-store and graph-RAG build, L4/L5 build, L5b wiki-extraction build, natural-language graph retrieval, geo ETL (spatial_bin, rollup, spatial join, provenance), dataset lineage and L6-L9 tracing/eval build fail
 ```
 
 `npm run demo` = `node src/server.js demo/flow.json --demo --run`. Flags: `--port 8080`, `--graph graph.db` (persist the graph to a SQLite file instead of memory), `--run` (start the flow in live mode at boot), `--demo` (reset sample data and start the simulator).
