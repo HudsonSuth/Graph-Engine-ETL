@@ -110,7 +110,7 @@ export class FakeChatModel extends BaseChatModel {
     if (messages.some(hasImage)) return new AIMessage('I see 1 image.');
     // Retrieved context is a system message before the user turn. Echo it with the answer so offline demos still cite sources.
     const blob = messages.map(textOf).join('\n');
-    const at = blob.indexOf('Retrieved context:');
+    const at = blob.search(/Retrieved context:|Memories:/);
     if (at >= 0) return new AIMessage(`echo: ${lastText}\n${blob.slice(at)}`);
     return new AIMessage(`echo: ${lastText}`);
   }

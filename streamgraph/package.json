@@ -107,7 +107,10 @@
     "demo:wiki-extract": "node demo/wiki-extract/run.mjs",
     "demo:triage": "node demo/triage/run.mjs",
     "demo:research": "node demo/research/run.mjs",
-    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js"
+    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js",
+    "demo:content-pipeline": "node demo/content-pipeline/run.mjs",
+    "demo:assistant": "node demo/assistant/run.mjs",
+    "test:l7": "node --test --test-force-exit --test-concurrency=1 test/l7.test.js test/wrong-l7.test.js"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",

@@ -4,7 +4,7 @@ import { checkSyntax } from '../expr.js';
 import { checkStateSchema, writtenKeys } from './state.js';
 import { brokenL5 } from './l5-wrong.js';
 
-const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink', 'branch', 'transform', 'send_map', 'wiki_write_draft', 'graph_upsert', 'llm_router']);
+const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink', 'branch', 'transform', 'send_map', 'wiki_write_draft', 'graph_upsert', 'llm_router', 'subgraph', 'supervisor', 'memory_read', 'memory_write']);
 
 /**
  * Tools that change something (graph, wiki, views, outside systems). A `tools` node that allows one of these, or sets
@@ -40,7 +40,7 @@ function thin(flow) {
     if (!s?.id) errs.push('Agent node is missing an id');
     else if (ids.has(s.id)) errs.push(`Duplicate node id "${s.id}"`);
     else ids.add(s.id);
-    if (t === 'model') model = true;
+    if (t === 'model' || t === 'supervisor' || t === 'subgraph') model = true;
     else if (!t) errs.push(`Step ${s?.id || '?'}: missing agent node type`);
     else if (!AGENT_NODE_TYPES.has(t)) errs.push(`Step ${s.id}: unknown agent node type "${t}"`);
   }
@@ -97,6 +97,7 @@ export function validateAgentFlow(flow) {
   }
   errs.push(...l3Checks(flow, steps));
   errs.push(...l5Checks(flow, steps));
+  errs.push(...l7Checks(steps));
   return errs;
 }
 
@@ -196,5 +197,29 @@ function l3Checks(flow, steps) {
   }
   if (flow.state == null) for (const k of writtenKeys(nodes).keys()) if (ids.has(k)) errs.push(`Node id "${k}" is also a state key; LangGraph needs them to differ`);
   errs.push(...checkStateSchema(flow, nodes));
+  return errs;
+}
+
+function l7Checks(steps) {
+  const errs = [];
+  for (const s of steps) {
+    const t = typeOf(s), c = s.config || {}, id = s.id || '?';
+    if (t === 'subgraph') {
+      const f = c.flow;
+      if (f == null || f === '') errs.push(`Step ${id}: subgraph needs config.flow (an agent flow object or a name)`);
+      else if (typeof f !== 'string' && !(f && typeof f === 'object')) errs.push(`Step ${id}: subgraph config.flow must be an object or a name`);
+    }
+    if (t === 'supervisor') {
+      const list = c.specialists;
+      if (!Array.isArray(list) || !list.length) errs.push(`Step ${id}: supervisor needs config.specialists (a non-empty list)`);
+      else if (!list.every(x => x && typeof x === 'object' && x.id)) errs.push(`Step ${id}: each specialist needs an id`);
+      if (c.maxHandoffs != null && !(Number.isInteger(c.maxHandoffs) && c.maxHandoffs >= 1 && c.maxHandoffs <= 50)) errs.push(`Step ${id}: maxHandoffs must be a whole number from 1 to 50`);
+      try { checkNodeModelConfig(c); checkNodeModelConfig(c.model); } catch (e) { errs.push(`Step ${id}: ${e.message}`); }
+    }
+    if (t === 'memory_write') {
+      if (c.key == null || c.key === '') errs.push(`Step ${id}: memory_write needs config.key`);
+    }
+    if ((t === 'memory_read' || t === 'memory_write') && c.into != null && (typeof c.into !== 'string' || !c.into)) errs.push(`Step ${id}: into must be a state key`);
+  }
   return errs;
 }
