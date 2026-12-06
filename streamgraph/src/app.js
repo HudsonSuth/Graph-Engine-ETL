@@ -15,6 +15,7 @@ import { createStudio } from './studio/api.js';
 import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
+import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -137,6 +138,22 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (p === '/api/stop') { await app.stop(); return json(res, 200, app.state()); }
       if (p === '/api/state') return json(res, 200, app.state());
       if (p === '/api/shacl' && req.method === 'GET') return json(res, 200, { ingest: graph.validation.snapshot(), syncout: latestBatchReport() });
+      // Dataset lineage. The listener is the same server (127.0.0.1 by default). These routes do not open another socket.
+      if (p === '/api/lineage/runs' && req.method === 'GET') return json(res, 200, { runs: listRuns(graph, { flowId: url.searchParams.get('flowId'), flowHash: url.searchParams.get('flowHash') }) });
+      if (p === '/api/lineage/run' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = producedByRun(graph, id);
+        if (!found.run) return json(res, 404, { error: 'run not found' });
+        return json(res, 200, found);
+      }
+      if (p === '/api/lineage/node' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = lineageOfNode(graph, id);
+        if (!found.node) return json(res, 404, { error: 'node not found' });
+        return json(res, 200, found);
+      }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }

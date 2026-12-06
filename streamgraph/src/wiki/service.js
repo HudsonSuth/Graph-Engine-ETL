@@ -9,6 +9,9 @@ import { applySlice, dumpSlice } from './sync.js';
 import { isStale, DEFAULT_HUMANS } from './trust.js';
 import { writeNote, verifyNote, appendLog } from './write.js';
 import { exportVault, ingestRdf } from './rdf.js';
+import { extractVault, applyExtractSlice, llmSlug, vocabularyOf } from './extract.js';
+import { loadExtracts, pendingOf, liveOf } from './extract-store.js';
+import { reviewExtract } from './extract-review.js';
 
 export const DEFAULT_AGENT = 'grokbot/reverse-engineering-analyst';
 const SLUG = /^[a-z0-9][a-z0-9-]{0,40}$/;
@@ -29,13 +32,13 @@ export class WikiService {
     const slug = String(v.slug || posix.basename(dir.replace(/\\/g, '/'))).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
     if (!SLUG.test(slug)) throw fail(400, `invalid vault slug "${slug}"`);
     if (this.vaults.has(slug) && this.vaults.get(slug).dir !== dir) throw fail(409, `vault slug "${slug}" is already used by ${this.vaults.get(slug).dir}`);
-    this.vaults.set(slug, { slug, dir, base: v.base || null, persisted: persist || !!v.persisted });
-    if (persist && this.dataDir) { mkdirSync(this.dataDir, { recursive: true }); writeFileSync(join(this.dataDir, 'wiki-vaults.json'), JSON.stringify([...this.vaults.values()].filter(x => x.persisted).map(({ slug: s, dir: d, base }) => ({ slug: s, dir: d, base, persisted: true })), null, 2)); }
+    this.vaults.set(slug, { slug, dir, base: v.base || null, extract: normExtract(v.extract), persisted: persist || !!v.persisted });
+    if (persist && this.dataDir) { mkdirSync(this.dataDir, { recursive: true }); writeFileSync(join(this.dataDir, 'wiki-vaults.json'), JSON.stringify([...this.vaults.values()].filter(x => x.persisted).map(({ slug: s, dir: d, base, extract }) => ({ slug: s, dir: d, base, extract, persisted: true })), null, 2)); }
     return slug;
   }
   /** Add a vault folder (persisted in <data>/wiki-vaults.json) and import it. */
   add(v) { const slug = this.#register(v, true); const r = this.sync(slug); if (this.doWatch) this.#watch(slug); return r; }
-  list() { return [...this.vaults.values()].map(v => ({ slug: v.slug, dir: v.dir, dialect: this.models.get(v.slug)?.dialect || null, notes: this.models.get(v.slug)?.notes.length ?? null, lastSync: this.reports.get(v.slug) || null })); }
+  list() { return [...this.vaults.values()].map(v => ({ slug: v.slug, dir: v.dir, dialect: this.models.get(v.slug)?.dialect || null, notes: this.models.get(v.slug)?.notes.length ?? null, lastSync: this.reports.get(v.slug) || null, extract: v.extract || { enabled: false } })); }
   /** Deterministic full import of one vault (or all). Returns reports. */
   sync(slug = null) {
     if (!slug) return [...this.vaults.keys()].map(s => this.sync(s));
@@ -83,8 +86,52 @@ export class WikiService {
   appendLog(slug, args) { const v = this.#vault(slug); const r = appendLog(v.dir, args); this.sync(slug); return r; }
   async export(slug, opts) { return exportVault(this.model(slug), opts); }
   async ingest(slug, text, opts) { const v = this.#vault(slug); const r = await ingestRdf(v.dir, text, opts); this.sync(slug); return r; }
+
+  /** LLM context used when extract.enabled: { harness, engine, subject }. */
+  attachLlm(ctx) { this.llm = ctx || null; }
+  extractConfig(slug) { return { ...(this.#vault(slug).extract || { enabled: false }) }; }
+  setExtract(slug, extract, { persist = true } = {}) {
+    const v = this.#vault(slug);
+    v.extract = normExtract(extract);
+    if (persist && v.persisted && this.dataDir) this.#register({ ...v, extract: v.extract }, true);
+    return v.extract;
+  }
+  pendingExtracts(slug = null) {
+    const slugs = slug ? [slug] : [...this.vaults.keys()];
+    const out = [];
+    for (const s of slugs) {
+      if (!this.dataDir) continue;
+      for (const r of pendingOf(loadExtracts(this.dataDir, s))) out.push(r);
+    }
+    return out;
+  }
+  /**
+   * Run the LLM extraction pass (off per vault until extract.enabled). Incremental: unchanged notes are skipped.
+   * Never edits markdown. The rules slice is not rewritten.
+   */
+  async extract(slug, opts = {}) {
+    const v = this.#vault(slug);
+    const model = this.model(slug);
+    const llm = { ...(this.llm || {}), ...opts };
+    return extractVault({
+      graph: this.graph, model, dataDir: this.dataDir, slug, dir: v.dir, extract: { ...v.extract, ...(opts.extract || {}) },
+      harness: llm.harness, subject: llm.subject, engine: llm.engine, force: !!opts.force, concurrency: opts.concurrency, log: this.log,
+    });
+  }
+  reviewExtract(slug, args) {
+    const v = this.#vault(slug);
+    const model = this.model(slug);
+    const r = reviewExtract({ graph: this.graph, dataDir: this.dataDir, slug, dir: v.dir, model, ...args });
+    if (r.writes?.some(w => w && !w.skipped)) this.sync(slug); // D10: re-import the rules slice after markdown changes
+    // refresh the llm slice against the post-sync model (accepted entities may now exist as notes)
+    if (this.dataDir) applyExtractSlice(this.graph, { slug, rows: loadExtracts(this.dataDir, slug), model: this.model(slug) });
+    return r;
+  }
   #vault(slug) { const v = this.vaults.get(slug); if (!v) throw fail(404, `no wiki vault "${slug}"`); return v; }
 }
+
+const normExtract = e => ({ enabled: !!e?.enabled, model: e?.model || null, types: Array.isArray(e?.types) ? e.types : null });
+
 
 /** Build from config + env + CLI. env STREAMGRAPH_WIKI = dir[,dir...] (each optionally slug=dir). */
 export function wikiFromConfig({ graph, dataDir, config = {}, extraDirs = [], log }) {

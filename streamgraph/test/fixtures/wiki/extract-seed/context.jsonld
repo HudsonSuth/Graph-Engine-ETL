@@ -1,0 +1,13 @@
+{
+  "@context": {
+    "@base": "https://example.org/extract/",
+    "type": "@type",
+    "title": "https://schema.org/name",
+    "Vessel": { "@id": "https://example.org/extract#Vessel", "@type": "rdfs:Class" },
+    "Port": { "@id": "https://example.org/extract#Port", "@type": "rdfs:Class" },
+    "Person": { "@id": "https://example.org/extract#Person", "@type": "rdfs:Class" },
+    "Note": { "@id": "https://example.org/extract#Note", "@type": "rdfs:Class" },
+    "calledAt": { "@id": "https://example.org/extract#calledAt", "@type": "@id" },
+    "captain": { "@id": "https://example.org/extract#captain", "@type": "@id" }
+  }
+}

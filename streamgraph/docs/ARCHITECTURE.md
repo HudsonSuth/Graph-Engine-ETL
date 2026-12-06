@@ -1,0 +1,210 @@
+# StreamGraph architecture: Palantir-lite
+
+**Status:** direction, plus the first slice. Dataset lineage and pipeline run history are in the embedded store. The other layers below are the target. They are not built here except where this file names code that already runs.
+
+**Read this with:** [data-agnostic-platform.md](data-agnostic-platform.md) (object sets, packs, indexed map — a plan, not runtime), [geo-etl.md](geo-etl.md) (bin, join, rollup, the provenance stamp), [SPEC.md](SPEC.md) (exploration behavior), and the StreamGraph [README](../README.md) (what the process actually does today).
+
+This is the layered shape, in our own words, of the kind of system Palantir Foundry and Gotham separate into pipelines, an ontology, a security model, and applications. It is not a copy of either product and it does not vendor either one. The behavior spec still rules. This file says where the code is, where it is thin, and the order to thicken it.
+
+The December 2026 platform plan left a SPARQL server off the path on purpose: spatial containment stays `spatial_join`, and the wiki RDF export stays what it is. This direction does not reverse that. AllegroGraph, if an operator runs it, is an optional sidecar for RDF and SPARQL. It is not the graph of record, it is not bundled, and this process does not start it. The read adapter and the sink are in this tree. How to run the Free Edition, the env vars, and the backend selector are in [allegrograph.md](allegrograph.md).
+
+## Current state
+
+One Node process. The working graph is embedded SQLite (`node:sqlite` in `src/graph.js`). The server binds to `127.0.0.1` unless `HOST` is set. There is no login. The person at the machine is the owner.
+
+```mermaid
+flowchart LR
+  subgraph now [What runs today]
+    sources[Sources: file, http, kafka, sql, cdc, documents, wiki]
+    pipe[Pipeline in src/flow.js]
+    tbox[TBox plus SHACL off / warn / strict]
+    sqlite[(SQLite working graph)]
+    sync[Sync-out]
+    explore[Explorer, map, Q&A]
+  end
+  sources --> pipe --> sqlite
+  tbox -.-> pipe
+  sqlite --> sync
+  sqlite --> explore
+  sync --> neo4j[Neo4j or Memgraph, not bundled]
+  sync --> pg[Postgres]
+  sync --> kafka[Kafka]
+  sync --> os[OpenSearch]
+  sqlite --> kuzu[Kuzu mirror, optional]
+```
+
+### 1. Data integration
+
+`src/flow.js` is the pipeline. Sources are file, HTTP poll, Kafka, SQL (one shot), polling CDC, a documents folder, and a Markdown wiki. Transforms are map, rename, filter, cast, normalize, `spatial_bin`, `rollup`, `spatial_join`, and the LLM steps. The sink is the graph mapping: label, key, props, edges. Upsert is by `(label, key)`.
+
+Sync-out (`src/syncout/`) copies the change log to Neo4j, Memgraph, Postgres, Kafka, Kùzu, or OpenSearch. StreamGraph does not bundle or start Neo4j. Neo4j Community is GPL and stays a program you run yourself. Kafka and OpenSearch are optional and are not configured by this document.
+
+There is no dataset branch, no transaction around a whole flow, and no watermark on the SQL source. HTTP poll and CDC already diff. A re-poll still appends a change-log row because `last_ingested_at` changes. That is called out again under gaps.
+
+### 2. Ontology
+
+Three versioned TBoxes live in `ontology/`: maritime, shop, and sanctions (`version` is semver). `src/shacl/` compiles `$defs` to SHACL with `rdf-validate-shacl` and checks `x-edges` for relationship domain and range. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX`, or from the server `tbox` option. A graph with no TBox mapped is not checked.
+
+Modes are `off`, `warn` (the default), and `strict`. `enforce` is `strict`. In `warn` the write proceeds and the violation is kept. In `strict` the node or edge is not written. `GET /api/shacl` on the existing server returns the report. `node src/shacl/report.js --demo shop` prints a strict audit and does not listen.
+
+That is a write-time check. It is not yet the API of the screen. The map and the explorer do not read the TBox. There is no typed-object service, no link object separate from an edge row, and no ontology **action** that writes back with its own audit row. Agent `graph_upsert` and wiki draft writes exist. They are not that action. Wiki graph-to-file write-back is off.
+
+The platform plan's packs (`x-geo`, `x-time`, `x-measure`, `x-actions`) are the intended way to grow the same JSON Schema. They are not on disk.
+
+### 3. Storage
+
+| Store | Role today | Bundled? |
+| --- | --- | --- |
+| SQLite `GraphStore` | Graph of record. Nodes, edges, change log, epoch. Run history is a table in this same file | Yes, in-process. No native addon |
+| Kùzu | Optional read-only Cypher mirror for `/api/cypher` and `/api/ask`. Started only with `--kuzu` or `KUZU_DB` | The `kuzu` package is a dependency. A database file is not shipped |
+| Neo4j, Memgraph | Sync-out targets. Bolt, password from the environment, not from this repo's config | No. Not started here |
+| Postgres, Kafka, OpenSearch | Sync-out and search. OpenSearch tests skip when it is not running | No |
+| AllegroGraph | Optional RDF/SPARQL sidecar. Read adapter and sink only. The server is not in this tree | No. Must stay that way. Setup is [allegrograph.md](allegrograph.md) |
+
+AllegroGraph is the optional RDF/SPARQL sidecar. This repository does not vendor the server, ship a native client for it, open a port for it, or start it. SQLite remains the graph of record either way. A sidecar that disagrees with SQLite is a replica, not a second truth. The read path, the sink, and the env vars are in [allegrograph.md](allegrograph.md).
+
+### 4. Lineage and versioning
+
+Per-node provenance has been in the graph since the geo ETL work. With `provenance` omitted or `true`, the sink writes:
+
+| Prop | Meaning |
+| --- | --- |
+| `source_step`, `source_type`, `source_ref`, `source_vintage` | Last writer. The source step that produced the record |
+| `ingested_at` | First write only. A later upsert does not move it |
+| `last_ingested_at` | This write. It moves on every upsert, including a re-poll of the same bytes |
+| `source_run` | Last writer. The pipeline run id of this upsert |
+| `source_runs` | Every run id that has upserted this row, oldest first |
+
+`provenance: false` writes none of those. A mapping that names one of the fields still writes the mapped value. Endpoint nodes created only because an edge needed them are not stamped. Sync-out copies whatever props the graph already has. It does not keep its own create-only column.
+
+What this slice adds, in the same SQLite file, is one **run record** per `Pipeline` execution (`runOnce`, or `start` until `stop`):
+
+- run id (the same id LLM steps already put on a run)
+- flow id (`flow.id`, else `flow.name`) and a SHA-256 of the flow definition
+- start and end, and status `running`, `succeeded`, or `failed`
+- input sources with fingerprints (file bytes hashed; other sources hash the locator, because the payload is not snapshotted)
+- output graph targets (`embedded`, or the SQLite path)
+- counts written
+- SHACL mode and the violation and rejection counts for that run
+
+A failed run is kept, including a run that throws (a missing file) and a run that `strict` SHACL refuses. `GraphStore.clear()` wipes nodes, edges, and the change log. It does not wipe run records.
+
+The flow hash covers id, name, kind, provenance, steps, and links. It ignores `baseDir` and live driver handles such as a PGlite instance. Two runs of an unchanged definition share a hash. A changed step does not. A changed file does not change the hash. It changes the input fingerprint. That is how a rerun is recognizable. It is not yet an immutable dataset version you can read as of a time. That is a later phase.
+
+Querying lineage does not add a service. `node src/lineage-cli.js --graph <file> runs|run <id>|node <id>` reads the file and does not listen. `GET /api/lineage/runs`, `/api/lineage/run?id=`, and `/api/lineage/node?id=` are routes on the existing server, which binds to `127.0.0.1`. They go through the same access check as the rest of `/api/` (admin for these reads). The node query returns the runs whose ids are on the stamp, and each run's inputs. The run query returns the nodes and edges currently stamped with that run. With `provenance: false` the run row still exists and the node lists are empty, because there is no stamp to follow.
+
+`source_step` and `source_ref` are still last-writer. The run list is the part that remembers more than the last write. "Which sources produced this node" is the inputs of those runs, not a union stored on the node.
+
+### 5. Security markings
+
+`src/abac/` is an embedded attribute engine. Users have a role and a clearance from 0 to 3. Types have tags (`pii`) and a level. Fields have a sensitivity, and an unreviewed field needs clearance 3. Rules allow or deny `read`, `query`, `export`, `sync-out`, `admin`, and `edit`. Default is deny. A deny wins. Hidden values are `[hidden]`. A hidden key becomes a stable pseudonym. The same check covers Explore, CSV, the advanced API, and sync-out. Decisions are explained and appended to `data/audit.ndjson`. Optional OPA is off unless configured, and a failure there denies.
+
+That is type-and-field access control. It is not a portion marking on a single property that travels through a transform, and it is not an object-level marking that can differ between two rows of the same type. The platform plan's `x-marking` is the target for the object-level half. It is not implemented. There is no login, so none of this is a boundary against another person on the network. The bind stays loopback until that exists.
+
+The separate `abac/` project at the repo root is a Kafka authorizer stack (Neo4j, OPA, Flink). It is not the engine inside StreamGraph.
+
+### 6. Entity resolution
+
+Two different things share the name.
+
+The mapping upserts by `(label, key)`. Two sources that emit the same key land on one node. That is the only identity rule inside a flow. One key per type. Email and customer id cannot both be the key.
+
+`explore/er/` is a sidecar matcher. Splink (MIT, the studio default) or Duke (Apache-2.0, optional) proposes pairs with a score and a why. A person reviews them (Same thing / Not the same). The property list is the ER config, not the TBox. Accepting a pair does not yet write an ontology link with an audit row. Splink stays the default. This direction does not add a second matcher and does not vendor a copyleft ER library.
+
+### 7. Applications
+
+| App | Where | What it does today |
+| --- | --- | --- |
+| Studio | `public/`, `src/studio/` | Guided pipeline, access rules, sync-out. Loopback |
+| Graph explorer | `explore/` | Sigma, layouts, saved views, expand, path, algorithms. Reads the explore session, not the TBox |
+| Map | `explore/client/map.js` | MapLibre, H3 and MGRS, shared selection with the graph. Bbox and grid counts still walk the session |
+| Q&A | `demo/qa`, `/api/ask` when Kùzu is on, agent retrieval in `src/agents/` | Cited answers over docs, Cypher from a model against the mirror, or a graph walk. Agents stay off until `agents.enabled` |
+
+None of these take an object set id, and none of them show the run that wrote the selected node. The lineage routes are there for a later screen to call. They are not wired into the explorer in this slice.
+
+## Target
+
+```mermaid
+flowchart TB
+  subgraph integrate [1. Integration]
+    src[Sources and CDC]
+    flow[Flow: clean, bin, join, rollup, map]
+  end
+  subgraph ontology [2. Ontology]
+    schema[TBox plus SHACL]
+    objects[Typed objects and links]
+    actions[Actions with an audit trail]
+  end
+  subgraph storage [3. Storage]
+    sql[(SQLite graph of record)]
+    neo[Neo4j sync-out, external]
+    ag[AllegroGraph SPARQL sidecar, optional and external]
+  end
+  subgraph govern [4 to 6. Governance]
+    lin[Run history and dataset versions]
+    mark[Markings and property access]
+    er[Splink resolution, reviewed]
+  end
+  subgraph apps [7. Apps]
+    ex[Graph explorer]
+    map[Map]
+    qa[Q&A]
+  end
+  src --> flow --> schema --> sql
+  objects --> sql
+  actions --> sql
+  sql --> neo
+  sql -. replica .-> ag
+  flow --> lin
+  sql --> mark
+  sql --> er
+  sql --> ex
+  sql --> map
+  sql --> qa
+  lin --> qa
+```
+
+The solid boxes that already exist are the sources, the flow, the TBox check, SQLite, Neo4j as an external sync-out, Splink as a sidecar, and the three apps in their current form. Typed objects, actions, dataset versions, object-level markings, and the AllegroGraph replica are the outline. The dotted edge is the sidecar: it never becomes the store the apps read as truth.
+
+A new subject arrives as a pack, the way [data-agnostic-platform.md](data-agnostic-platform.md) describes: a schema, a flow that projects into it, and a layout of the existing explorer and map. This layering does not add a second UI toolkit to get there.
+
+## Roadmap
+
+Effort here is which code moves and how it is tested. Not a calendar.
+
+| Phase | Ships | How it is tested | State |
+| --- | --- | --- | --- |
+| A. Run history | A run row per execution. `source_run` / `source_runs` on the existing stamp. CLI and `/api/lineage/*` on `127.0.0.1` | `test/lineage.test.js`: success, failure kept, a node attributed to the run that wrote it and not a different run, `provenance: false` leaves no stamp, an unchanged flow keeps its hash. `test/wrong-lineage.test.js` reruns that file with `STREAMGRAPH_LINEAGE=wrong` (wrong run id, failed runs dropped) and must fail | This change |
+| B. Typed objects | A read of objects and links from the TBox the ingest check already uses. No new schema language. Screens can ask for a type instead of a label string | Round-trip of shop, maritime, and sanctions. An unknown label and an illegal edge fail closed the way `test/shacl.test.js` already requires. A wrong switch that ignores unknown labels still fails `test/wrong-shacl-open.test.js` | Not started |
+| C. Actions | Declared writes (link two objects, set a review status, attach a note) through the graph change log, with an audit row: who, when, action, ids, before and after. ABAC must allow the write. SHACL `strict` checks the result | An allowed subject writes and the audit names them. A denied subject leaves the graph and the audit's allow-bit unchanged. A SHACL failure writes nothing | Not started |
+| D. SPARQL sidecar | Read adapter and sink for an AllegroGraph the operator already runs. Not bundled, not started, not bound to a new interface. `source_run` and `source_runs` are written with the other provenance props | Contract tests against a local mock SPARQL endpoint, so CI does not need AllegroGraph. Read-only, injection, direction, and triple mapping. `test/wrong-sparql.test.js` must fail when updates are allowed or edge direction is dropped. No listen address other than loopback. SQLite stays authoritative if the sidecar is down | This change. Setup, env vars, and the backend selector: [allegrograph.md](allegrograph.md) |
+| E. Dataset versions | A version id is the flow hash plus the input fingerprints from phase A. A rerun of the same bytes is the same version. Changed bytes are a new version. A reader can ask what a version wrote | Two fingerprints produce two version ids. An identical rerun reuses the id. A test that drops the old version while the new one is current must fail | Not started. The run log is the substrate |
+| F. Markings | An object or property mark on top of type clearance. Aggregates and exports omit what the caller cannot open. Marks survive a transform instead of being stripped | A marked field is masked below its clearance, absent from CSV and sync-out, and absent from a cell count. A wrong engine that default-allows still fails `test/wrong-abac.test.js` | Not started. Type and field rules exist |
+| G. Resolution on the ontology | Splink stays the default. A candidate becomes a reviewable link. Accept and reject are actions from phase C, so they get an audit row. Keys are not merged silently | A planted duplicate is proposed. Accept links the pair. Reject does not. The existing ER tests stay green, and they skip when Python or Java is absent | Not started. The sidecar and the review UI exist |
+| H. Apps on the same objects | Explorer, map, and Q&A take an object set, and a selected node can show the phase A runs that wrote it | Existing explore, map, and Q&A tests stay green. A fixture with provenance on includes the run id. The same fixture with `provenance: false` does not | Not started |
+
+Phases B, F, G, and H overlap the platform plan's slices (roles, object sets, markings, layouts). That plan is still the geospatial sequence. This table is the governance sequence. Neither one replaces the other. A change should say which row it is closing.
+
+## Gaps, including ones this slice does not close
+
+These are in the code today. Naming them here is so a later phase does not pretend they are already handled.
+
+- **DNS-rebinding gap on `spatial_join`.** `src/geo-join.js` resolves the host and refuses loopback, private, and link-local answers before the request. The connection then uses the hostname. A resolver that changes its answer in that gap is not pinned. `allowPrivate` does not close it.
+- **Symlink path escape.** `config.path` is checked lexically against the flow directory. There is no `realpath`. A symlink inside the directory can point outside. `allowOutside` is a separate, explicit opt-in for paths that already fail the lexical check.
+- **Re-poll change-log noise.** `last_ingested_at` is rewritten on every upsert, so a polled source that sends the same row still appends a `changes` row. `ingested_at` stays put. Phase A does not make a re-poll a no-op. `source_runs` does not grow when the same run writes the row twice, but a new run does append, and the change log still moves because the timestamp moved.
+- **Last writer on source fields.** Two sources in one run leave `source_step` and `source_ref` from whichever record arrived last. The run's input list has both sources. The node does not.
+- **Lineage scan.** "What did this run write" walks the nodes and edges currently in the store. There is no index from run id to row. A cleared graph still has the run row and the counts, and it no longer has the nodes.
+- **Fingerprint timing.** File bytes are hashed when the run starts. A continuous run that appends to the file after `start` does not update the fingerprint. SQL, HTTP, and Kafka fingerprints are the locator, not a snapshot of the payload.
+- **Unstamped endpoints.** A node created only to hold the end of an edge has no run id. A later mapped upsert does not backfill `ingested_at`.
+- **No login, loopback only.** Markings and lineage are not a network boundary. Do not set `HOST` to expose them.
+- **No dataset time travel.** The hash says two runs used the same definition. It does not restore the graph as it was.
+- **AllegroGraph the server stays outside this tree.** The optional sidecar is [allegrograph.md](allegrograph.md). Do not vendor the server, add a native client, or open a listen socket for it.
+- **Session-sized geo reads.** `nodesInBbox` and grid counts still walk the explore session. The platform plan's indexes are the fix. Lineage does not touch that path.
+- **One key per type.** Entity resolution does not yet feed the mapping. Silent merges by a second key are not a feature.
+
+## What this line of work will not do
+
+- It will not vendor Neo4j, AllegroGraph, Kafka, or OpenSearch, and it will not change how the Neo4j password or `initial.dbms.default_database` is handled.
+- It will not add a dependency whose license is GPL, AGPL, LGPL, or SSPL, and it will not add a native addon. The run history uses `node:sqlite` and `node:crypto`, which are already in the process.
+- It will not open a new listen address. The lineage routes ride the server that already binds to `127.0.0.1`.
+- It will not copy Foundry or Gotham types, marks, or APIs. The names in this file are the ones the code already uses, plus the layers above.

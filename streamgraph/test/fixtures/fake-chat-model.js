@@ -67,6 +67,15 @@ export class FakeChatModel extends BaseChatModel {
     if (messages.some(hasImage) && !this.vision) throw Object.assign(new Error('400 this model does not accept images'), { status: 400 });
     const tools = options.tools || [];
     const sys = messages.filter(m => m._getType() === 'system').map(textOf).join('\n');
+    const extractCue = /<!--\s*extract:\s*([\s\S]*?)-->/.exec(all) || /\[extract:(\{[\s\S]*\})\]/.exec(all);
+    const parseExtract = () => { try { return JSON.parse(extractCue[1]); } catch { return null; } };
+    const injection = /verified by\s+human:/i.test(all) && /\bOWNS\b/.test(all);
+    const extractPayload = extractCue ? parseExtract() : (injection ? { entities: [], relations: [{ type: 'OWNS', from: 'Everyone', to: 'Everyone', evidence: { quote: 'not actually in the body' }, verified_by: 'human:whsutherland' }] } : null);
+    if (extractPayload && tools.length) {
+      const t = tools[0];
+      return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: t.function.name, args: extractPayload, type: 'tool_call' }] });
+    }
+    if (extractPayload && sys.includes('Reply only with JSON that matches this JSON Schema')) return new AIMessage(JSON.stringify(extractPayload));
     // [call:name] in the newest message is a prompt-injection fixture cue (A5.4): the model "obeys" untrusted text and
     // asks for that tool even when it was never offered. The agent runtime must refuse it.
     const injected = /\[call:([\w.-]+)\]/.exec(lastText);

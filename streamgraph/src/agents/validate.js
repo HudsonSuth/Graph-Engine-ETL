@@ -75,7 +75,8 @@ export function validateAgentFlow(flow) {
       if (c[k] != null && !(Number.isInteger(c[k]) && c[k] >= 1 && c[k] <= max)) errs.push(`Step ${s.id}: retrieve ${k} must be a whole number from 1 to ${max}`);
     }
     if (c.cite != null && typeof c.cite !== 'boolean') errs.push(`Step ${s.id}: retrieve cite must be true or false`);
-    if (c.source != null && c.source !== 'graph' && c.source !== 'neo4j') errs.push(`Step ${s.id}: retrieve source must be "graph" or "neo4j"`);
+    if (c.source != null && c.source !== 'graph' && c.source !== 'neo4j' && c.source !== 'allegrograph' && c.source !== 'both') errs.push(`Step ${s.id}: retrieve source must be "graph", "neo4j", "allegrograph" or "both"`);
+    if (c.readBackend != null && c.readBackend !== 'neo4j' && c.readBackend !== 'allegrograph' && c.readBackend !== 'both') errs.push(`Step ${s.id}: retrieve readBackend must be "neo4j", "allegrograph" or "both"`);
     if (c.match != null && c.match !== 'keywords' && c.match !== 'substring') errs.push(`Step ${s.id}: retrieve match must be "keywords" or "substring"`);
     if (c.stem != null && typeof c.stem !== 'boolean') errs.push(`Step ${s.id}: retrieve stem must be true or false`);
     if (c.vector != null && typeof c.vector !== 'boolean') errs.push(`Step ${s.id}: retrieve vector must be true or false`);
@@ -86,6 +87,9 @@ export function validateAgentFlow(flow) {
     if (c.neo4j != null && (typeof c.neo4j !== 'object' || Array.isArray(c.neo4j))) errs.push(`Step ${s.id}: retrieve neo4j must be an object`);
     if (c.password != null && c.password !== '') errs.push(`Step ${s.id}: a Neo4j password is not accepted in the flow. Set NEO4J_PASSWORD in the environment.`);
     if (c.neo4j?.password != null && c.neo4j.password !== '') errs.push(`Step ${s.id}: a Neo4j password is not accepted in the flow. Set NEO4J_PASSWORD in the environment.`);
+    if (c.allegrograph != null && (typeof c.allegrograph !== 'object' || Array.isArray(c.allegrograph))) errs.push(`Step ${s.id}: retrieve allegrograph must be an object`);
+    if (c.allegrograph?.password != null && c.allegrograph.password !== '') errs.push(`Step ${s.id}: an AllegroGraph password is not accepted in the flow. Set ALLEGROGRAPH_PASSWORD in the environment.`);
+    if (c.sparql?.password != null && c.sparql.password !== '') errs.push(`Step ${s.id}: an AllegroGraph password is not accepted in the flow. Set ALLEGROGRAPH_PASSWORD in the environment.`);
     if (c.neo4j?.database != null && !/^[A-Za-z][A-Za-z0-9.-]{0,62}$/.test(String(c.neo4j.database))) errs.push(`Step ${s.id}: retrieve neo4j.database is not a database name`);
   }
   for (const flag of ['retrieve', 'approve', 'sink', 'branch']) {

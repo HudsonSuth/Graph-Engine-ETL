@@ -156,12 +156,13 @@ never see those records.
 
 Set `provenance: false` on the flow to turn the stamp off. Omitted or `true` leaves it on. `validateFlow` rejects any
 other value. With it off, the graph sink writes no `source_*`, `ingested_at` or `last_ingested_at` from the pipeline
-(a mapping that names those fields still writes whatever the mapping says).
+(a mapping that names those fields still writes whatever the mapping says). `source_run` and `source_runs` are part of
+that stamp, so they stay off too. The pipeline still records a run row; the nodes are just not linked to it.
 
 With it on, `Pipeline.emitter` attaches to every source record:
 
 ```jsonc
-"ingest": { "step": "src", "type": "file", "ref": "cities.csv", "vintage": "2026-01-01", "at": "2026-12-05T…Z" }
+"ingest": { "step": "src", "type": "file", "ref": "cities.csv", "vintage": "2026-01-01", "at": "2026-12-05T…Z", "run": "<pipeline run id>" }
 ```
 
 The graph sink (`src/mapper.js`) writes it as node/edge props:
@@ -174,11 +175,14 @@ The graph sink (`src/mapper.js`) writes it as node/edge props:
 | `source_vintage` | every upsert | optional `vintage` on the source step (dataset date) |
 | `ingested_at` | only when the node or edge is created | UTC ISO time of that first write |
 | `last_ingested_at` | every upsert | UTC ISO time of this write (equal to `ingested_at` on the first one) |
+| `source_run` | every upsert | the pipeline run id of this write (last writer, same as `source_step`) |
+| `source_runs` | every upsert | the run ids that have written this row, oldest first. A repeat of the same run does not append twice |
 
 `ingested_at` uses the graph store's create-only path. Node and edge properties are one JSON blob, so there is no
 separate SQL `ON CREATE` column: `upsertNode` / `upsertEdge` copy `onCreate` keys in only when the row is not there
-yet. A later upsert leaves `ingested_at` as it was. `source_*` and `last_ingested_at` are ordinary props and move
-with the last record (last writer wins for those).
+yet. A later upsert leaves `ingested_at` as it was. `source_step`, `source_type`, `source_ref`, `source_vintage`,
+`source_run` and `last_ingested_at` are ordinary props and move with the last record (last writer wins for those).
+`source_runs` is the exception: the mapper reads the previous list and appends the new run id.
 
 Explicit mapping props win. If the mapping sets `ingested_at` (or `props: "*"` copies it off the record), that value
 is a normal prop: it is written on create and again on every update, and the create-only stamp does not replace it.
@@ -200,7 +204,8 @@ moves is `ingested_at`.
 ## Limits and known gaps
 
 - **Last writer wins.** Two sources writing the same node leave the props of whichever record arrived last. A union of
-  all sources per node needs array merging in the sink; not done.
+  all sources per node needs array merging in the sink; not done. `source_runs` is the one list that does accumulate:
+  each pipeline run that upserts the row appends its run id. `source_step` and `source_ref` stay last-writer.
 - **No windows.** `rollup` is a running aggregate, not tumbling windows. The Flink `graph.geo-metrics` job already does
   event-time H3 windows (SPEC section 22.7); wiring those into a flow step is separate work.
 - **Only a spatial join.** `spatial_join` is point-in-polygon; there is no attribute join, interval join or join
