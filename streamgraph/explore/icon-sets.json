@@ -1,0 +1,27 @@
+{
+  "_comment": "Icon sets served by /explore/icons/<id>/<name> (<id> is the set id with ':' written as '-'). Add an npm icon package by installing it and adding a descriptor here; then reference the id from a style config. A descriptor may also omit 'package' to serve a custom folder from explore/icons-custom/<id>/ or <data dir>/icons/<id>/. Every set must name its licence.",
+  "lucide": {
+    "package": "lucide-static",
+    "dir": "icons",
+    "suffix": "",
+    "license": "ISC",
+    "name": "Lucide",
+    "source": "https://lucide.dev"
+  },
+  "majesticons:line": {
+    "package": "majesticons",
+    "dir": "line",
+    "suffixes": ["-line", ""],
+    "license": "MIT",
+    "name": "Majesticons (line)",
+    "source": "https://github.com/halfmage/majesticons"
+  },
+  "majesticons:solid": {
+    "package": "majesticons",
+    "dir": "solid",
+    "suffix": "",
+    "license": "MIT",
+    "name": "Majesticons (solid)",
+    "source": "https://github.com/halfmage/majesticons"
+  }
+}

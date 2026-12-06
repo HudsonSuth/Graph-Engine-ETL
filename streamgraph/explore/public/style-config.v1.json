@@ -1,22 +1,39 @@
 {
   "version": 1,
   "theme": "dark",
-  "nodeDefaults": { "shape": "circle", "size": 6, "label": { "show": "auto", "maxLength": 28, "fontSize": 12 } },
-  "linkDefaults": { "width": 1, "style": "solid", "arrow": "to", "opacity": 0.8 },
+  "nodeDefaults": { "shape": "circle", "size": 7, "label": { "show": "auto", "maxLength": 30, "fontSize": 13 } },
+  "linkDefaults": { "width": 1.15, "color": { "dark": "#62708C", "light": "#7A869B" }, "style": "solid", "arrow": "to", "opacity": 1 },
   "typeOrder": { "Customer": 0, "Order": 1, "Product": 2, "Category": 3, "Warehouse": 4, "Document": 5 },
+  "symbols": {
+    "iconSet": "lucide",
+    "size": 96,
+    "fields": { "uid": { "property": "id", "maxRatio": 0.45, "format": "{}" }, "quantity": { "property": "qty", "maxRatio": 0.08, "format": "{} pcs" } },
+    "milsymbol": { "property": "sidc" }
+  },
   "rules": [
-    { "id": "customers", "when": { "kind": "node", "type": "Customer" }, "apply": { "shape": "circle", "size": 9 } },
+    { "id": "customers", "when": { "kind": "node", "type": "Customer" }, "apply": { "frame": "circle", "glyph": "user", "size": 9 } },
     { "id": "gold-customers", "when": { "kind": "node", "and": [{ "type": "Customer" }, { "property": "tier", "op": "eq", "value": "gold" }] }, "apply": { "borderColor": { "dark": "#F5C451", "light": "#A16207" }, "borderWidth": 2, "size": 11 } },
-    { "id": "orders", "when": { "kind": "node", "type": "Order" }, "apply": { "shape": "square", "size": { "property": "total", "scale": "log", "domain": [10, 1000], "range": [4, 12] } } },
+    { "id": "orders", "when": { "kind": "node", "type": "Order" }, "apply": { "frame": "rectangle", "glyph": "receipt", "size": { "property": "total", "scale": "log", "domain": [10, 1000], "range": [5, 12] } } },
     { "id": "big-orders", "when": { "kind": "node", "property": "big", "op": "eq", "value": true }, "apply": { "badges": ["$"] } },
-    { "id": "products", "when": { "kind": "node", "type": "Product" }, "apply": { "shape": "diamond", "size": 8 } },
-    { "id": "categories", "when": { "kind": "node", "type": ["Category", "Warehouse"] }, "apply": { "shape": "triangle", "size": 10 } },
+    { "id": "products", "when": { "kind": "node", "type": "Product" }, "apply": { "frame": "diamond", "glyph": "package", "size": 9 } },
+    { "id": "categories", "when": { "kind": "node", "type": "Category" }, "apply": { "frame": "triangle", "glyph": "tag", "size": 9 } },
+    { "id": "warehouses", "when": { "kind": "node", "type": "Warehouse" }, "apply": { "frame": "hexagon", "glyph": "warehouse", "size": 10 } },
+    { "id": "documents", "when": { "kind": "node", "type": "Document" }, "apply": { "frame": "rectangle", "glyph": "file-text", "size": 9 } },
     { "id": "low-stock", "when": { "kind": "node", "and": [{ "type": "Product" }, { "property": "stock", "op": "<=", "value": 5 }] }, "apply": { "color": { "dark": "#FF5C5C", "light": "#B91C1C" } } },
-    { "id": "contains-links", "when": { "kind": "link", "type": "CONTAINS" }, "apply": { "width": { "property": "qty", "scale": "linear", "domain": [1, 5], "range": [1, 4] } } },
-    { "id": "stock-links", "when": { "kind": "link", "type": "STOCKED_AT" }, "apply": { "dash": "dashed" } },
+    { "id": "placed-links", "when": { "kind": "link", "type": "PLACED" }, "apply": { "color": { "dark": "#5B9BFF", "light": "#1F5FD1" }, "width": 1.1, "label": "placed" } },
+    { "id": "contains-links", "when": { "kind": "link", "type": "CONTAINS" }, "apply": { "color": { "dark": "#FFA15B", "light": "#C2410C" }, "width": { "property": "qty", "scale": "linear", "domain": [1, 5], "range": [1.1, 3.2] }, "label": "contains" } },
+    { "id": "stock-links", "when": { "kind": "link", "type": "STOCKED_AT" }, "apply": { "color": { "dark": "#4FD1A1", "light": "#0F8F6A" }, "dash": "dashed", "label": "stocked at" } },
     { "id": "stub-nodes", "when": { "kind": "node", "property": "stub", "op": "eq", "value": true }, "apply": { "shape": "circle", "size": 4 } }
   ],
-  "legend": { "show": true, "title": "Types" },
+  "legend": {
+    "show": true,
+    "title": "Types",
+    "links": [
+      { "type": "PLACED", "label": "placed" },
+      { "type": "CONTAINS", "label": "contains" },
+      { "type": "STOCKED_AT", "label": "stocked at" }
+    ]
+  },
   "highlight": { "dimOthers": true, "dimStrength": 0.85 },
   "lod": { "labelZoomThreshold": 6, "hideEdgesOnMoveAbove": 5000, "autoClusterAbove": 15000 }
 }

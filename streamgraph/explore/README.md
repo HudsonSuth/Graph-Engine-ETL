@@ -13,7 +13,7 @@ Neo4j / Postgres / HTTP connectors (search / expand) ──────┘      
 
 ## Run on Windows (Node 24)
 
-PowerShell or cmd, Node 22.5 or newer (`node:sqlite`). CI uses Node 24. `unpdf` declares `engines.node` `>=24`, so install on Node 22 warns; PDF extraction was checked on 22.23.4.
+PowerShell or cmd, Node 24.x (Node 22.5+ works; StreamGraph needs the built-in `node:sqlite`):
 
 ```powershell
 cd combined-build\app
@@ -33,10 +33,8 @@ npm run demo:combined          # StreamGraph demo pipeline + Explore + MCP on ht
 Tests and proofs:
 
 ```powershell
-npm test                 # StreamGraph unit suite (100 tests: 94 pass, 6 skip without OpenSearch)
-npm run test:explore     # Explore + MCP + UI + Kafka + Flink + saved views + symbols (226 tests). UI tests skip without Chrome (set CHROME_PATH). Kafka, Flink, Splink and Java tests skip with a reason when those are not installed. The Will It Run? fixture for P1-P6 is committed; refresh with npm run fixtures:willitrun
-npm run test:wiki        # wiki import, MCP memory tools and the seed demo (41 tests)
-npm run test:willitrun   # Will It Run? mapping (6 tests; uses the committed fixture.json)
+npm test                 # StreamGraph's own suite (62)
+npm run test:explore     # Explore + MCP + UI + Kafka + Flink + saved views + symbols (119; UI tests skip without Chrome (set CHROME_PATH), broker tests skip without a broker, Flink tests skip without npm run flink:setup)
 npm run test:kafka       # Kafka suite only (K0-K9) against KAFKA_BROKERS (default localhost:9092)
 npm run test:flink       # Flink processor suite only (F0-F9): real broker + real Apache Flink
 npm run proof:flink      # proof\flink-test-run.txt (must pass) + proof\flink-wrong-impl-run.txt (FLINK_IMPL=wrong, must fail)
@@ -81,8 +79,6 @@ MCP write tools ─▶ graph.commands ─▶ command workers (shared group, exac
    ```
 
 Kafka on Windows is community-supported. If the broker misbehaves (log-cleaner file locks are the usual problem), use WSL2 (`bin/kafka-server-start.sh`), or use option B.
-
-Deleting a topic on a Windows broker can crash it. Kafka renames the log directory to `*-delete` and Windows returns `AccessDeniedException` when a file in that directory is still open. After that, every log directory fails to load and the broker exits. StreamGraph never deletes topics: it creates `graph.changes`, `graph.state`, `graph.commands`, `graph.command-results` and `graph.dlq` if they are missing, and it leaves them in place. Do not run `kafka-topics --delete` against a broker that is also serving this app on Windows.
 
 **Option B: Redpanda.** It is a single binary, but there is no native Windows build: run `rpk container` under WSL2, or install the Linux binary inside WSL2, then point `KAFKA_BROKERS` at `localhost:9092`. The app only uses the Kafka protocol (transactions included), which Redpanda supports.
 
@@ -182,10 +178,20 @@ Bundled icon sets:
 
 Choose one with `"iconSet": "majesticons:line"`, or per glyph with `"glyph": "lucide/gpu"`.
 
-Your own icons: put SVGs in `explore\icons-custom\<set>\` or `<data dir>\icons\<set>\`, then declare the set in the style. A set without a licence is refused:
+Add a new npm icon package without touching code: install the package, add one descriptor to `explore/icon-sets.json`
+(`{ "myicons": { "package": "@scope/my-icons", "dir": "icons", "suffix": "", "license": "MIT", "name": "…" } }`),
+then use `"glyph": "myicons/home"` in a rule. The server serves it from `node_modules` at
+`/explore/icons/myicons/home.svg`; the set index at `/api/explore/icons` lists every registered set with its licence and count.
+
+Your own icons or pictures: put SVGs and raster images (png/jpg/webp/gif/avif) in `explore\icons-custom\<set>\`
+or `<data dir>\icons\<set>\`, then declare the set in the style. A set without a licence is refused:
 ```json
 "symbols": { "iconSet": "majesticons:line", "iconSets": { "mine": { "license": "CC0-1.0", "attribution": "", "source": "https://..." } } }
 ```
+A rule can also point straight at a picture instead of an icon name, and a node property can carry the picture per node:
+`"glyph": "/explore/images/shop.png"`, `"image": { "property": "photo" }` (same-origin path or `data:image/...`; remote URLs are refused).
+`image` is clipped into the frame (`"imageFit": "cover"` default, `"contain"` to letterbox); `glyph` draws over it.
+
 Real MIL-STD-2525 / APP-6 symbols: set `"milsymbol": { "property": "sidc" }` and give nodes a `sidc` property (uses the MIT `milsymbol` package, loaded lazily).
 Example: `explore/demos/willitrun/style-symbols.json` (served as `/explore/willitrun-symbols.json` by the demo).
 
@@ -203,7 +209,7 @@ Speed at 10,992 records: Splink 3,783 records/s bulk, single-record p95 142 ms; 
 
 ```
 npm run er:setup                 # once: Python venv (splink, duckdb) + Duke/Lucene/Jackson jars (SHA-1 checked); needs Python 3.10+, Java 17+ for Duke
-npm run er:build                 # compile the Duke sidecar jar; it is not committed
+npm run er:build                 # (re)compile the Duke sidecar jar (already in the zip)
 npm run demo:er                  # synthetic demo (3,252 records, crm/billing/support), open the printed /explore URL
 node explore/demos/er/run.js --stream   # same, records arrive over ~20 s so you can watch entities merge
 ER_ENGINE=duke npm run demo:er   # Duke instead of Splink
@@ -228,14 +234,7 @@ Turn it on for your own data in `explore.config.json`:
 
 Record properties used: `name`, `email`, `phone`, `address`, `dob` (persons), `name`, `domain`, `phone`, `address` (organisations),
 plus `dataSource`/`recordId`. Per-property comparators/cleaners/thresholds: SPEC §21.4. Kafka mode: one instance runs the
-ER worker (`er.kafka.runWorker`, default true); set it to `false` on viewers. The worker does not call Splink
-on every fetch. It accumulates records until `er.kafka.matchMaxRecords` (default 50000) or `er.kafka.matchLingerMs`
-(default 500) after the last poll, then one match, and commits the derived events with those offsets in one
-transaction. A single waiting record still matches immediately.
-`ER_KAFKA_MATCH_MAX` and `ER_KAFKA_MATCH_LINGER_MS` override the two limits. A redelivered record whose values
-have not changed is not sent to Splink again (`unchanged` in the engine stats). `worker.redelivered` counts
-those deliveries. They show up when the group rebalances before the offset transaction commits; the session
-timeout is 120s and the worker heartbeats during the match so a long Splink call does not cause that.
+ER worker (`er.kafka.runWorker`, default true); set it to `false` on viewers.
 
 Viewer: **Both / Records / Entities** buttons and **Possible matches** checkbox in the left panel (or `?er=entities`), entity
 symbol with a record-count badge, why-panel under Details (select an entity or record; shift-click two records for a pair).
@@ -472,6 +471,3 @@ so items that disappear from the tool result are tombstoned. Links with a missin
 | `explore/client/core-loop.js` | streamed expand, paths panel, encodings + legend, lasso / box, bulk bar, context menus, shortcuts |
 | `explore/test/core-loop*.test.js`, `algorithms.test.js`, `core-fixtures.js`, `fixtures/algo-reference.json`, `explore/tools/algo-reference.py`, `phase1-proof.mjs`, `explore/bench/phase1-bench.mjs` | Phase 1 tests, oracles, reference values, proofs, benchmark |
 | `explore/public/geo/`, `explore/public/vendor/maplibre/` | Natural Earth offline basemap; vendored MapLibre dist + licences |
-
-## Markdown wiki (Vault-LD + OKF)
-Wiki folders import into the graph with Markdown as the source of truth, plus MCP wiki-as-memory tools and history / RDF / query tools. See [WIKI.md](WIKI.md). Demo: `npm run demo:wiki`.

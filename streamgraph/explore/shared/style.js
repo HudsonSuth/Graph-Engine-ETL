@@ -6,9 +6,9 @@ export const STYLE_VERSION = 1;
 export const SHAPES = ['circle', 'square', 'diamond', 'triangle', 'hexagon'];
 export const RENDERED_SHAPES = new Set(['circle', 'square', 'diamond', 'triangle']); // hexagon draws as circle in v1 (no WebGL shape yet)
 const NODE_CHANNELS = new Set(['color', 'size', 'shape', 'icon', 'label', 'labelVisible', 'labelMaxLength', 'fontSize', 'borderColor', 'borderWidth', 'badges', 'opacity',
-  'frame', 'frameDash', 'status', 'glyph', 'corners', 'sidc']); // symbol channels (SPEC §20), used only when the config has a "symbols" block
+  'frame', 'frameDash', 'status', 'glyph', 'image', 'imageFit', 'corners', 'sidc']); // symbol channels (SPEC §20), used only when the config has a "symbols" block
 const LINK_CHANNELS = new Set(['color', 'width', 'dash', 'arrow', 'curvature', 'opacity', 'label']);
-const SYMBOL_CHANNELS = new Set(['frame', 'frameDash', 'status', 'glyph', 'corners', 'sidc']);
+const SYMBOL_CHANNELS = new Set(['frame', 'frameDash', 'status', 'glyph', 'image', 'imageFit', 'corners', 'sidc']);
 const OPS = new Set(['eq', 'neq', 'in', '>=', '<=', '>', '<', 'contains', 'exists']);
 
 // Two palettes with the same hue order: type i keeps its hue in both themes (distinguishable, §10.3).
@@ -23,7 +23,7 @@ export const THEMES = {
 export const DEFAULT_STYLE = {
   version: 1, theme: 'dark',
   nodeDefaults: { shape: 'circle', size: 6, color: null, borderColor: null, borderWidth: 0, label: { show: 'auto', maxLength: 28, fontSize: 12 }, opacity: 1 },
-  linkDefaults: { width: 1, color: null, style: 'solid', arrow: 'to', opacity: 0.8 },
+  linkDefaults: { width: 1, color: null, style: 'solid', arrow: 'to', opacity: 0.8, label: null },
   rules: [], legend: { show: true, title: 'Types' },
   highlight: { dimOthers: true, dimStrength: 0.85 },
   lod: { labelZoomThreshold: 6, hideEdgesOnMoveAbove: 5000, autoClusterAbove: 15000 },
@@ -87,7 +87,7 @@ export function compileStyle(input, { theme: themeOverride } = {}) {
     return out;
   }
   function linkStyle(item) {
-    const out = { color: pickColor(ld.color, theme, null) || T.link, width: num(ld.width, 1), dash: ld.style || 'solid', arrow: ld.arrow ?? 'to', opacity: num(ld.opacity, 0.8), _rules: [] };
+    const out = { color: pickColor(ld.color, theme, null) || T.link, width: num(ld.width, 1), dash: ld.style || 'solid', arrow: ld.arrow ?? 'to', opacity: num(ld.opacity, 0.8), label: typeof ld.label === 'string' ? ld.label : null, _rules: [] };
     return evalRules(item, out);
   }
   /** Legend entries for the given visible type counts (§10.4): omits types with zero visible items. */

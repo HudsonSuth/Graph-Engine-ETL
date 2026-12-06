@@ -1,7 +1,7 @@
 // StreamGraph Explore — WebGL exploration UI (SPEC §8-§11). Sigma.js v4 + graphology.
 import Graph from 'graphology';
 import Sigma from 'sigma';
-import { sdfCircle, sdfSquare, sdfDiamond, sdfTriangle, layerFill, pathLine, pathLoop, pathCurved, extremityArrow, layerDashed } from 'sigma/rendering';
+import { sdfCircle, sdfSquare, sdfDiamond, sdfTriangle, layerFill, pathLine, pathLoop, pathCurved, pathStep, pathStepCurved, extremityArrow, layerDashed } from 'sigma/rendering';
 import { layerBorder } from '@sigma/node-border';
 import { layerImage } from '@sigma/node-image';
 import { SymbolAtlas } from './symbols.js';
@@ -14,9 +14,6 @@ import { geoOf } from '../shared/geo-core.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
-import { WebGPURenderer } from './webgpu/gpu-renderer.js';
-import { loadPref, savePref, resolveRenderer, fallbackAfterFailure, RENDERER_LABEL } from '../shared/renderer-select.js';
-import { installIndexSearch } from './index-search.js';
 
 const $ = s => document.querySelector(s);
 const api = async (path, body) => { const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); };
@@ -70,6 +67,7 @@ function applyStyleConfig(cfg, persist = true) {
   document.documentElement.dataset.theme = S.theme;
   const c = S.style.colors; for (const [k, v] of Object.entries(c)) document.documentElement.style.setProperty(`--${k}`, v);
   restyleAll();
+  renderer?.setSetting?.('labelDensity', S.style.settings?.labelDensity ?? 0.85);
 }
 const trunc = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 function restyleNode(id) {
@@ -84,20 +82,54 @@ function restyleNode(id) {
   const base = trunc(displayLabel(it), st.labelMaxLength || 28);
   graph.mergeNodeAttributes(id, { size: sym ? size * 1.45 : size, color: st.color, shape: sym ? 'square' : st.renderShape, image: sym ? sym.image : null, imageDim: sym ? sym.imageDim : null, symbol: !!sym, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
     label: (S.style.symbols ? fieldLabel(it, base, S.style.symbols, S.fieldLevel || 0) : base) + (badges.length ? ' ' + badges.join('') : ''),
+    labelSize: st.fontSize || 14,
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: st.opacity, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
   if (S.enc && (S.enc.size || S.enc.color)) CL.encodeNode(id); // algorithm results mapped to size / colour (SPEC §23.5)
+}
+// Connector routing (Tom Sawyer-style separation of layout and routing). The Sigma step paths draw
+// right-angle connectors; vertical/horizontal variants keep the first segment on the layer axis.
+function edgePathName() {
+  const r = S.layout.routing || 'auto';
+  const orthogonal = r === 'orthogonal' || (r === 'auto' && S.layout.kind === 'hierarchy');
+  const rounded = r === 'rounded';
+  if (!orthogonal && !rounded) return null;
+  const vertical = S.layout.orientation !== 'left' && S.layout.orientation !== 'right';
+  return (rounded ? 'stepCurved' : 'step') + (vertical ? 'Down' : 'Side');
+}
+// Relationship text carried by the connector itself. Sigma's edge-label shader places each
+// character on the routed path (including step/taxi corners) and keeps it upright, so the
+// label follows the line as the layout, zoom or orientation changes.
+function edgeLabelText(it, st) {
+  const base = st.label || it.label || String(it.type || 'link').replace(/_/g, ' ').toLowerCase();
+  const q = Number(it.properties?.qty ?? it.properties?.quantity ?? it.properties?.count);
+  return trunc(Number.isFinite(q) && q > 1 ? `${base} \u00d7${q}` : base, 22);
 }
 function restyleEdge(id) {
   if (!graph.hasEdge(id)) return;
   const it = graph.getEdgeAttribute(id, 'item'), st = S.style.linkStyle(it);
   graph.mergeEdgeAttributes(id, { size: st.width, color: st.color, head: st.arrow === 'to' || st.arrow === 'both' ? 'arrow' : 'none', tail: st.arrow === 'both' ? 'arrow' : 'none',
-    dashed: st.dash === 'dashed' || st.dash === 'dotted', label: it.label || it.type });
+    dashed: st.dash === 'dashed' || st.dash === 'dotted', label: edgeLabelText(it, st), path: edgePathName(),
+    labelColor: S.style.colors.text, labelSize: 11, labelPosition: 'over', labelBackgroundColor: S.style.colors.labelBg, labelBackgroundPadding: 3 });
   if (S.enc?.edge) CL.encodeEdge(id);
 }
 function restyleAll() { if (!S.style) return; graph.forEachNode(restyleNode); graph.forEachEdge(restyleEdge); renderer?.refresh(); updateLegend(); S.map.dirty = true; }
 
 // ---------------------------------------------------------------- renderer
+// Sigma keys edge paths by name, and the GLSL entry points are generated from that name. Clone a
+// built-in step path under a new name by renaming the generated identifiers too.
+function pathVariant(base, name) {
+  const old = base.name;
+  const cap = name[0].toUpperCase() + name.slice(1);
+  const pairs = old === 'step' ? [['path_step_', `path_${name}_`], ['STEP_', name === 'stepDown' ? 'STEPD_' : 'STEPU_'], ['getStepSegmentPoints', `get${cap}SegmentPoints`], ['step_', `${name}_`]]
+    : [['path_stepCurved_', `path_${name}_`], ['STEPC_', name === 'stepCurvedDown' ? 'STEPCD_' : 'STEPCU_'], ['getStepCSegmentPoints', `get${cap}SegmentPoints`], ['stepC_', `${name}_`]];
+  const remap = src => pairs.reduce((s, [a, b]) => s.split(a).join(b), src || '');
+  return { ...base, name, glsl: remap(base.glsl), analyticalTangentGlsl: remap(base.analyticalTangentGlsl), cornerSkipGlsl: remap(base.cornerSkipGlsl) };
+}
+const STEP_DOWN = pathVariant(pathStep({ orientation: 'vertical' }), 'stepDown');
+const STEP_SIDE = pathVariant(pathStep({ orientation: 'horizontal' }), 'stepSide');
+const STEP_CURVED_DOWN = pathVariant(pathStepCurved({ orientation: 'vertical' }), 'stepCurvedDown');
+const STEP_CURVED_SIDE = pathVariant(pathStepCurved({ orientation: 'horizontal' }), 'stepCurvedSide');
 let renderer = null, rendererHasSymbols = false;
 const CLEAR = 'rgba(0,0,0,0)';
 let symTimer = null;
@@ -105,89 +137,9 @@ const readyKeys = new Set(); // symbol keys composed since the last frame: only 
 const atlas = new SymbolAtlas({ onReady: key => { readyKeys.add(key); if (symTimer) return; symTimer = requestAnimationFrame(() => { symTimer = null; const k = new Set(readyKeys); readyKeys.clear(); graph.forEachNode((id, a) => { if (a.symKey && k.has(a.symKey)) restyleNode(id); }); renderer?.refresh(); updateLegend(); if (S.presenting) renderPresenterOverlay(); S.map.dirty = true; S.map.view?.refreshSymbols(); }); } });
 // dense views: shrink nodes so links and structure stay visible (1 up to 1,500 nodes, down to 0.35 at ~12k)
 const sizeScaleFor = n => Math.max(0.35, Math.min(1, Math.sqrt(1500 / Math.max(1, n))));
-// Renderer choice (toolbar: Auto / WebGPU / WebGL, persisted in localStorage 'explore.renderer'; ?renderer= overrides once).
-// Both renderers draw the same graphology graph with the same style functions below; WebGPU is optional and falls back
-// to WebGL (sigma) with a visible note when it cannot start or the device is lost.
-S.rnd = { pref: 'auto', active: 'webgl', note: null, device: null, adapter: null, drawMs: [], t0: 0 };
-const C0 = () => S.style.colors;
-const dimmed = (s, g) => g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers;
-/** style functions shared by the WebGPU renderer (sigma gets the same logic through its styles block) */
-const gpuStyles = {
-  nodeSize: (a, s) => (a.size || 6) * S.sizeScale * (s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
-  // symbol images are not drawn by the WebGPU renderer: those nodes show as their plain coloured shape
-  nodeColor: (a, s, g) => (dimmed(s, g) ? C0().dim : a.color),
-  nodeBorder: (a, s, g) => (s.isSelected ? C0().select : dimmed(s, g) ? C0().dim : a.borderColor || a.color),
-  nodeShape: a => a.shape || 'circle', nodeOpacity: a => a.opacity ?? 1,
-  label: a => a.label, labelSize: () => (S.presenting ? 20 : 14),
-  labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C0().muted : C0().text),
-  labelVisibility: (a, s, g) => (s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelShow === 'never' ? 'hidden' : a.labelShow === 'always' ? 'visible' : 'auto'),
-  edgeSize: (a, s) => (a.size || 1) * (s.isHighlighted || s.isPath ? 2 : 1),
-  edgeColor: (a, s, g) => (s.isPath ? C0().hover : g.hasHighlighted && !s.isHighlighted ? C0().dim : a.color),
-  edgeDashed: (a, s) => !!a.dashed && !s.isPath,
-  background: () => C0().background, backdrop: () => C0().panel,
-};
-async function chooseRenderer(pref = S.rnd.pref) {
-  S.rnd.pref = pref;
-  const r = await resolveRenderer(pref);
-  S.rnd.note = r.note; S.rnd.active = r.renderer;
-  if (r.renderer === 'webgpu') {
-    try { S.rnd.device = await WebGPURenderer.prepare(r.adapter); }
-    catch (e) { const f = fallbackAfterFailure(pref, e); S.rnd.active = f.renderer; S.rnd.note = f.note; S.rnd.device = null; }
-  }
-  return S.rnd.active;
-}
-function rendererFailed(err) {
-  // runtime failure (device lost, out of memory, pipeline error): fall back to WebGL, keep the camera, say so
-  if (S.rnd.active !== 'webgpu') return;
-  const f = fallbackAfterFailure(S.rnd.pref, err); S.rnd.note = f.note; S.rnd.device = null;
-  console.warn(f.note);
-  setTimeout(() => rebuildRenderer('webgl'), 0);
-}
-function rebuildRenderer(active) {
-  const cam = renderer?.getCamera().getState();
-  if (renderer) { renderer.kill(); renderer = null; }
-  S.rnd.active = active; createRenderer(); applyVisibility(); applyHighlight();
-  if (cam) renderer.getCamera().setState(cam);
-  renderer.refresh(); updateRendererStatus(true);
-}
-async function switchRenderer(pref) {
-  pref = savePref(pref);
-  const active = await chooseRenderer(pref);
-  rebuildRenderer(active);
-  return S.rnd;
-}
-function updateRendererStatus(noteToast = false) {
-  const el = $('#renderer-status'); if (!el) return;
-  const fps = S.metrics.fps, fm = S.metrics.frameMs.slice(-30), frame = fm.length ? fm.reduce((a, b) => a + b, 0) / fm.length : 0;
-  const dm = S.rnd.drawMs.slice(-30), draw = dm.length ? dm.reduce((a, b) => a + b, 0) / dm.length : 0;
-  const fb = S.rnd.note ? ' (fallback)' : '';
-  el.textContent = `${RENDERER_LABEL[S.rnd.active]}${fb} · ${fps} fps · ${frame.toFixed(1)} ms`;
-  el.title = `Frame time ${frame.toFixed(1)} ms (between animation frames), draw ${draw.toFixed(2)} ms (CPU time inside the renderer)\n` + (S.rnd.note ? S.rnd.note + '\n' : '') + (S.rnd.active === 'webgpu' && renderer?.info ? `Adapter: ${[renderer.info.vendor, renderer.info.architecture, renderer.info.description].filter(Boolean).join(' · ') || 'unknown'}${renderer.info.isFallbackAdapter ? ' (software fallback)' : ''}` : 'sigma.js on WebGL');
-  el.classList.toggle('warn', !!S.rnd.note);
-  document.body.dataset.renderer = S.rnd.active;
-  const sel = $('#renderer-kind'); if (sel && sel.value !== S.rnd.pref) sel.value = S.rnd.pref;
-  if (noteToast && S.rnd.note) toast(S.rnd.note);
-}
-function bindRendererControl() {
-  const sel = $('#renderer-kind'); if (!sel) return;
-  sel.value = S.rnd.pref;
-  sel.onchange = () => switchRenderer(sel.value).catch(e => toast('Renderer: ' + e.message));
-}
 function createRenderer() {
-  const withSymbols = rendererHasSymbols = !!S.style?.symbols;
-  if (S.rnd.active === 'webgpu' && S.rnd.device) {
-    try {
-      renderer = new WebGPURenderer(graph, $('#canvas'), { device: S.rnd.device, styles: gpuStyles, onFail: rendererFailed,
-        settings: { readback: params.get('gpuReadback') === '1', enableNodeDrag: true, labelRenderedSizeThreshold: 6, labelDensity: S.presenting ? 0.35 : 0.7, enableEdgeEvents: graph.size <= 300000 } });
-    } catch (e) { const f = fallbackAfterFailure(S.rnd.pref, e); S.rnd.active = 'webgl'; S.rnd.note = f.note; S.rnd.device = null; renderer = null; console.warn(f.note); }
-  } else if (S.rnd.active === 'webgpu') S.rnd.active = 'webgl';
-  if (!renderer) createSigma(withSymbols);
-  renderer.on('beforeRender', () => { S.rnd.t0 = performance.now(); });
-  renderer.on('afterRender', () => { S.rnd.drawMs.push(performance.now() - S.rnd.t0); if (S.rnd.drawMs.length > 120) S.rnd.drawMs.shift(); });
-  wireRenderer();
-}
-function createSigma(withSymbols) {
   const C = () => S.style.colors;
+  const withSymbols = rendererHasSymbols = !!S.style?.symbols;
   const edgeColor = (a, s, g) => (s.isPath ? C().hover : g.hasHighlighted && !s.isHighlighted ? C().dim : a.color);
   renderer = new Sigma(graph, $('#canvas'), {
     primitives: {
@@ -197,9 +149,15 @@ function createSigma(withSymbols) {
         layers: [layerBorder({ borders: [{ size: 2, color: { attribute: 'borderColor', default: '#000' }, mode: 'pixels' }, { size: 0, color: { attribute: 'color' }, fill: true }] }),
           // symbols (SPEC §20): composed images in a texture atlas, drawn over a transparent square
           ...(withSymbols ? [layerImage({ drawingMode: 'image', imageAttribute: 'image', padding: 0, textureManagerOptions: { size: { mode: 'force', value: S.style.symbols.size }, objectFit: 'contain' } })] : [])] },
-      edges: { paths: [pathLine(), pathLoop(), pathCurved()], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
+      edges: { paths: [pathLine(), pathLoop(), pathCurved(), pathStep(), // original step defines the shared STEP_* constants the edge-label shader references
+        // Orthogonal connectors (Tom Sawyer-style clean lines). Names are set per orientation so the
+        // first/last segment follows the hierarchy axis instead of flipping per edge.
+        STEP_DOWN, STEP_SIDE, STEP_CURVED_DOWN, STEP_CURVED_SIDE], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
         // and solid links paint their gaps in the link colour via an attribute-driven gapColor.
-        layers: [layerDashed({ dashSize: { value: 7, mode: 'pixels' }, gapSize: { value: 5, mode: 'pixels' }, gapColor: { attribute: 'gapColor' } })] },
+        layers: [layerDashed({ dashSize: { value: 7, mode: 'pixels' }, gapSize: { value: 5, mode: 'pixels' }, gapColor: { attribute: 'gapColor' } })],
+        // Labels ride the selected path (line / curved / step) and stay upright, so they rotate
+        // with the connector direction and re-place themselves after every layout or zoom.
+        label: { fontSizeMode: 'fixed', margin: 4, keepUpright: true, minVisibilityThreshold: 0.35, fullVisibilityThreshold: 0.55 } },
     },
     customNodeState: { isSelected: false, isPath: false },
     customEdgeState: { isPath: false },
@@ -212,7 +170,7 @@ function createSigma(withSymbols) {
         borderColor: (a, s, g) => (s.isSelected ? C().select : a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.borderColor || a.color),
         ...(withSymbols ? { image: (a, s, g) => (!a.symbol ? null : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? a.imageDim : a.image) } : {}),
         label: { attribute: 'label' },
-        labelSize: () => (S.presenting ? 20 : 14), // 14 = sigma's default; presenter mode enlarges labels
+        labelSize: a => (S.presenting ? 20 : a.labelSize || 14), // per-type size from the style; presenter mode enlarges labels
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
         labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelShow === 'never' ? 'hidden' : a.labelShow === 'always' ? 'visible' : 'auto'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
@@ -227,19 +185,28 @@ function createSigma(withSymbols) {
         gapColor: (a, s, g) => (a.dashed && !s.isPath ? 'rgba(0,0,0,0)' : edgeColor(a, s, g)),
         head: { attribute: 'head', defaultValue: 'none' }, tail: { attribute: 'tail', defaultValue: 'none' },
         parallelPath: 'curved',
+        label: { attribute: 'label' },
+        labelColor: { attribute: 'labelColor', defaultValue: '#E6EBF5' },
+        labelSize: { attribute: 'labelSize', defaultValue: 11 },
+        labelPosition: { attribute: 'labelPosition', defaultValue: 'over' },
+        labelBackgroundColor: { attribute: 'labelBackgroundColor', defaultValue: 'transparent' },
+        labelBackgroundPadding: { attribute: 'labelBackgroundPadding', defaultValue: 3 },
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHighlighted || s.isPath ? 'topEdges' : 'edges'),
       },
       stage: { background: () => C().background },
     },
-    settings: { enableNodeDrag: true, enableEdgeEvents: graph.size <= 50000, hideEdgesOnMove: false, labelRenderedSizeThreshold: 6, labelDensity: 0.7, zoomToSizeRatioFunction: r => Math.sqrt(r), itemSizesReference: 'screen', autoRescale: true },
+    settings: { enableNodeDrag: true, enableEdgeEvents: graph.size <= 50000, hideEdgesOnMove: false,
+      labelRenderedSizeThreshold: S.style?.settings?.labelRenderedSizeThreshold ?? 6,
+      labelDensity: S.style?.settings?.labelDensity ?? 0.85, labelPixelSnapping: true,
+      renderEdgeLabels: true, edgeLabelAnchors: graph.size <= 400 ? 'allNodes' : 'nodeLabels',
+      antialiasEdges: true, antiAliasingFeather: 1, minEdgeThickness: 1.6,
+      zoomToSizeRatioFunction: r => Math.sqrt(r), itemSizesReference: 'screen', autoRescale: true },
   });
   if (withSymbols) renderer.getCamera().on('updated', st => { const l = fieldLevel(S.style.symbols, st.ratio); if (l !== (S.fieldLevel || 0)) { S.fieldLevel = l; graph.forEachNode(restyleNode); } });
   // link picking costs a second edge pass every frame; on big views switch it off while the camera moves and back on
   // when it rests (right-click / hover on links still works whenever the view is still) (SPEC §23.8)
   { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting('enableEdgeEvents', true), 250); }); }
-}
-function wireRenderer() {
   renderer.on('enterNode', ({ node }) => { S.hovered = node; });
   renderer.on('leaveNode', () => { S.hovered = null; });
   renderer.on('clickNode', ({ node, event }) => select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey));
@@ -562,7 +529,6 @@ function frame(now) {
   if (dt > 200) { S.metrics.degraded = true; slowUntil = now + 2000; } else if (now > slowUntil) S.metrics.degraded = false; // §8.4 watchdog
   fpsAcc += dt; fpsN++;
   if (now - fpsT > 500) { S.metrics.fps = Math.round(1000 / (fpsAcc / fpsN)); fpsAcc = 0; fpsN = 0; fpsT = now; const lagTxt = Object.entries(S.lag).map(([k, v]) => `${k} ${v.status}${v.lagMs > 1500 ? ` ${Math.round(v.lagMs / 1000)}s` : ''}`).join(', ');
-    updateRendererStatus();
     $('#perf').textContent = `${S.metrics.fps} fps${S.metrics.degraded ? ' (degraded)' : ''} · delta ${(S.metrics.deltaApplyMs.at(-1) ?? 0).toFixed(1)} ms${lagTxt ? ' · ' + lagTxt : ''}`; }
   drainDeltas(); stepAnimation(now);
   if (S.map.view && S.map.mode !== 'graph') { if (S.map.dirty) mapSync(); else if (S.map.hlDirty) mapHighlight(); }
@@ -581,7 +547,8 @@ function bind() {
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
   $('#layout-group').value = S.layout.groupBy || ''; $('#layout-group').onchange = e => { S.layout.groupBy = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'community') runLayout({ full: true }); };
   $('#spacing').value = S.layout.spacing; $('#spacing').oninput = e => { S.layout.spacing = Number(e.target.value); saveLayout(); };
-  $('#orientation').value = S.layout.orientation; $('#orientation').onchange = e => { S.layout.orientation = e.target.value; saveLayout(); if (S.layout.kind === 'hierarchy') runLayout({ full: true }); };
+  $('#orientation').value = S.layout.orientation; $('#orientation').onchange = e => { S.layout.orientation = e.target.value; saveLayout(); restyleAll(); if (S.layout.kind === 'hierarchy') runLayout({ full: true }); };
+  $('#edge-routing').value = S.layout.routing || 'auto'; $('#edge-routing').onchange = e => { S.layout.routing = e.target.value; saveLayout(); restyleAll(); };
   $('#roots-from-selection').onclick = () => { S.layout.roots = [...S.selected]; saveLayout(); toast(`Roots: ${S.layout.roots.length ? S.layout.roots.join(', ') : 'auto'}`); if (['hierarchy', 'radial'].includes(S.layout.kind)) runLayout({ full: true }); };
   $('#theme').onclick = () => setTheme(S.theme === 'dark' ? 'light' : 'dark');
   $('#search').onkeydown = e => { if (e.key === 'Enter') (e.shiftKey ? searchGraph : searchView)(e.target.value); if (e.key === 'Escape') { e.target.value = ''; clearSelection(); } };
@@ -610,7 +577,7 @@ function bind() {
 function saveLayout() { localStorage.setItem('explore.layout', JSON.stringify(S.layout)); }
 function undo() {
   const u = S.undo.pop(); if (!u) return toast('Nothing to undo');
-  if (u.kind === 'layout') { S.layout = u.layout; $('#layout-kind').value = S.layout.kind; saveLayout(); runLayout({ full: true }); }
+  if (u.kind === 'layout') { S.layout = u.layout; syncLayoutControls(); saveLayout(); restyleAll(); runLayout({ full: true }); }
   if (u.kind === 'filter') { S.hiddenTypes = u.hiddenTypes; applyVisibility(); }
   if (u.kind === 'collapse') { S.collapsed = u.collapsed; applyVisibility(); }
   if (u.kind === 'hidden') { S.manualHidden = u.hidden; applyVisibility(); }
@@ -683,7 +650,7 @@ async function applyAnalysis(a) {
   if (had && !groups.size) { restyleAll(); CL.renderEncLegend(); }
 }
 function syncLayoutControls() {
-  $('#layout-kind').value = S.layout.kind; $('#spacing').value = S.layout.spacing; $('#orientation').value = S.layout.orientation;
+  $('#layout-kind').value = S.layout.kind; $('#spacing').value = S.layout.spacing; $('#orientation').value = S.layout.orientation; $('#edge-routing').value = S.layout.routing || 'auto';
   $('#incremental').checked = !!S.layout.incremental; $('#animate').checked = !!S.layout.animate;
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-group').value = S.layout.groupBy || '';
 }
@@ -753,7 +720,7 @@ async function enterPresenter(deckId = params.get('deck')) {
 }
 function exitPresenter() {
   S.presenting = false; document.body.classList.remove('presenting'); delete document.body.dataset.presenting; $('#present').textContent = 'Present';
-  S.present = null; renderer.setSetting?.('labelDensity', 0.7); renderer.resize?.(); renderer.refresh();
+  S.present = null; renderer.setSetting?.('labelDensity', 0.85); renderer.resize?.(); renderer.refresh();
   if (S.currentView) { const u = new URL(location.href); u.searchParams.delete('present'); u.searchParams.set('view', S.currentView.id); history.replaceState(null, '', u); }
 }
 let slideBusy = Promise.resolve();
@@ -817,8 +784,8 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, addItems, toast, neighborhood, findPath, pin,
-  switchRenderer, get rendererInfo() { return { pref: S.rnd.pref, active: S.rnd.active, note: S.rnd.note, adapter: renderer?.info || null }; }, captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
+window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, neighborhood, findPath, pin,
+  captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
   try {
@@ -1053,34 +1020,15 @@ async function initMap() {
   setGrid(S.map.grid.kind, S.map.grid.resolution);
   if (S.map.mode !== 'graph') await setMapMode(S.map.mode, { fit: true }); else document.body.dataset.mode = 'graph';
 }
-/** Focus a node picked in the search index: load it if this view does not have it yet, select it, centre the graph on it,
- *  and, when it has a location, centre the map too (opening split view if the map is closed). */
-async function focusFromIndex(id, hit = {}) {
-  if (!graph.hasNode(id)) { try { const r = await api(`/api/explore/session/${S.sessionId}/search`, { text: hit.name || id.replace(/^sg:node:[^:]+:/, ''), limit: 200 }); addItems(r.items); } catch { /* fall through */ } }
-  if (!graph.hasNode(id)) { toast('That result is not in this graph view (it may be hidden by a filter).'); return false; }
-  if (S.hiddenTypes.has(graph.getNodeAttribute(id, 'item')?.type)) toggleType(graph.getNodeAttribute(id, 'item').type);
-  select(id); focusNode(id); $('#search-info').textContent = `focused: ${hit.name || id}`;
-  document.body.dataset.focused = id;
-  const geo = hit.geo || geoOf(graph.getNodeAttribute(id, 'item'));
-  if (geo && Number.isFinite(geo.lat) && Number.isFinite(geo.lon)) {
-    try { if (S.map.mode === 'graph') await setMapMode('split', { fit: false }); S.map.view?.map?.easeTo({ center: [geo.lon, geo.lat], zoom: Math.max(S.map.view.map.getZoom(), 11), duration: 500 }); document.body.dataset.focusedGeo = `${geo.lat},${geo.lon}`; } catch (e) { console.warn('map focus', e); }
-  }
-  return true;
-}
-window.__explore.focusFromIndex = focusFromIndex;
 window.__explore.setMapMode = setMapMode; window.__explore.setGrid = setGrid; window.__explore.ensureMap = ensureMap; window.__explore.mapSync = () => { lastMapSync = 0; mapSync(); };
 Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
 
 (async function main() {
   await loadStyle();
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  await chooseRenderer(loadPref(localStorage, params.get('renderer')));
-  createRenderer(); bind(); bindRendererControl(); updateRendererStatus(true);
-  // search index box goes into the toolbar before the first layout, so the canvas does not move later
-  installIndexSearch({ api, mapView: () => S.map.view, types: () => [...new Set(graph.mapNodes((n, a) => a.item?.type).filter(Boolean))].sort(), focus: focusFromIndex });
+  createRenderer(); bind();
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await api('/api/explore/core/config').catch(() => null);
-  { const el = document.getElementById('dataset-credit'); const credit = coreCfg?.datasetCredit; if (el && credit) { el.textContent = credit; el.hidden = false; el.title = credit; } }
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
   // Phase 2 scale and readability (SPEC §24): semantic zoom, bundling, loaded/total badge, progress bar, cost estimates
   SC.installScale({ config: coreCfg, S, graph, api, toast, setStatus, applyVisibility, addItems, animateTo, renderer: () => renderer, core: CL });
@@ -1106,7 +1054,4 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   document.body.dataset.ready = '1';
   await initMap().catch(e => console.warn('map', e)); document.body.dataset.mapInit = '1';
   await initViews(); document.body.dataset.viewsReady = '1';
-  // search index (OpenSearch / built-in): toolbar box, results grouped by type; a click focuses the node (and the map)
-  { const f = params.get('focus'); if (f) focusFromIndex(f, { name: params.get('focusName') || '', geo: params.get('flat') ? { lat: Number(params.get('flat')), lon: Number(params.get('flon')) } : null }); }
-  document.body.dataset.indexSearch = '1';
 })().catch(e => { console.error(e); toast('Failed to start: ' + e.message); });
