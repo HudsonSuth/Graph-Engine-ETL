@@ -4,6 +4,7 @@ import { nodeId, edgeId } from './graph.js';
 import { provenanceProps } from './llm/etl.js';
 import { ingestStamp } from './provenance.js';
 import { vectorProps } from './search/knn.js';
+import { validTimeProps } from './temporal.js';
 
 async function props(spec, data) {
   if (!spec) return {};
@@ -60,8 +61,8 @@ export class Mapper {
       if (ev.op === 'd') { graph.deleteEdge(edgeId(e.type, from, to)); return [{ op: 'del-edge' }]; }
       if (!graph.hasNode(from)) graph.upsertNode(from, e.from.label, a);
       if (!graph.hasNode(to)) graph.upsertNode(to, e.to.label, b);
-      const edge = rememberRun(graph, edgeId(e.type, from, to), stamped(ev.ingest, await props(e.props, data), provenanceProps(data._llm)));
-      graph.upsertEdge(e.type, from, to, edge.props, { onCreate: edge.onCreate });
+      const edge = rememberRun(graph, edgeId(e.type, from, to), stamped(ev.ingest, await validTimeProps(e, data, ev.ingest), await props(e.props, data), provenanceProps(data._llm)));
+      graph.upsertEdge(e.type, from, to, edge.props, { onCreate: edge.onCreate, runId: edge.lineageRun, txAt: ev.ingest?.at });
       return [{ op: 'edge' }];
     }
     if (ev.op === 'd') {
@@ -76,8 +77,8 @@ export class Mapper {
       const k = await key(n.key, data);
       if (!k) continue;
       const id = this.id(n.label, k), created = !graph.hasNode(id);
-      const node = rememberRun(graph, id, stamped(ev.ingest, await props(n.props, data), vectorProps(data), provenanceProps(data._llm)));
-      graph.upsertNode(id, n.label, k, node.props, { onCreate: node.onCreate }); ops.push({ op: 'node', label: n.label, key: k, created });
+      const node = rememberRun(graph, id, stamped(ev.ingest, await validTimeProps(n, data, ev.ingest), await props(n.props, data), vectorProps(data), provenanceProps(data._llm)));
+      graph.upsertNode(id, n.label, k, node.props, { onCreate: node.onCreate, runId: node.lineageRun, txAt: ev.ingest?.at }); ops.push({ op: 'node', label: n.label, key: k, created });
     }
     const now = await this.endpoints(spec, data);
     if (ev.op === 'u' && ev.before) { // drop edges whose endpoints moved
@@ -90,8 +91,8 @@ export class Mapper {
     for (const x of now) {
       if (!graph.hasNode(x.from)) graph.upsertNode(x.from, x.e.from.label, x.fk);
       if (!graph.hasNode(x.to)) graph.upsertNode(x.to, x.e.to.label, x.tk);
-      const edge = rememberRun(graph, edgeId(x.e.type, x.from, x.to), stamped(ev.ingest, await props(x.e.props, data), provenanceProps(data._llm)));
-      graph.upsertEdge(x.e.type, x.from, x.to, edge.props, { onCreate: edge.onCreate }); ops.push({ op: 'edge' });
+      const edge = rememberRun(graph, edgeId(x.e.type, x.from, x.to), stamped(ev.ingest, await validTimeProps(x.e, data, ev.ingest), await props(x.e.props, data), provenanceProps(data._llm)));
+      graph.upsertEdge(x.e.type, x.from, x.to, edge.props, { onCreate: edge.onCreate, runId: edge.lineageRun, txAt: ev.ingest?.at }); ops.push({ op: 'edge' });
     }
     return ops;
   }

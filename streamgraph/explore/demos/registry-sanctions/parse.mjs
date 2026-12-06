@@ -1,5 +1,5 @@
 // Parsers for the five official formats. They return plain records; model.mjs turns them into a graph.
-import { parseCsv, stripTags, toIsoDate, countryCode } from './text.mjs';
+import { parseCsv, stripTags, toIsoDate, toIsoDateTime, countryCode } from './text.mjs';
 
 function xmlText(block, tag) {
   const m = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, 'i').exec(block);
@@ -71,6 +71,7 @@ export function parseBis(csvText, { entityListOnly = false } = {}) {
       aliases,
       addresses,
       startDate: toIsoDate(row.start_date),
+      endDate: toIsoDate(row.end_date),
       federalRegister: row.federal_register_notice || '',
       licenseRequirement: (row.license_requirement || '').replace(/\s+/g, ' ').trim(),
       licensePolicy: (row.license_policy || '').replace(/\s+/g, ' ').trim(),
@@ -171,7 +172,9 @@ export function parseGleif(bundle) {
       addresses,
       status: a.registration?.status || '',
       initialRegistration: toIsoDate(a.registration?.initialRegistrationDate),
+      initialRegistrationAt: toIsoDateTime(a.registration?.initialRegistrationDate),
       lastUpdate: toIsoDate(a.registration?.lastUpdateDate),
+      lastUpdateAt: toIsoDateTime(a.registration?.lastUpdateDate),
     });
   }
   const parents = [];
@@ -181,11 +184,14 @@ export function parseGleif(bundle) {
     const parent = rel.parentLei || raw.endNode?.id;
     const type = raw.type || rel.type || '';
     if (!child || !parent) continue;
+    const period = raw.periods?.find(p => p.type === 'RELATIONSHIP_PERIOD');
     parents.push({
       childLei: child,
       parentLei: parent,
       type,
-      start: toIsoDate(raw.periods?.find(p => p.type === 'RELATIONSHIP_PERIOD')?.startDate),
+      start: toIsoDate(period?.startDate),
+      startAt: toIsoDateTime(period?.startDate),
+      endAt: toIsoDateTime(period?.endDate),
     });
   }
   return { records, parents };

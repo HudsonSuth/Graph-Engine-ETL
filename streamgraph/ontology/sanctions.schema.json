@@ -12,8 +12,8 @@
   },
   "x-edges": [
     { "type": "located_in", "from": ["Organization", "Person", "Address"], "to": ["Country", "Address"] },
-    { "type": "listed_on", "from": ["Organization", "Person"], "to": "Identifier" },
-    { "type": "parent_of", "from": "Organization", "to": "Organization" },
+    { "type": "listed_on", "from": ["Organization", "Person"], "to": "Identifier", "props": { "valid_from": { "type": "string", "format": "date-time" }, "valid_to": { "type": "string", "format": "date-time" } } },
+    { "type": "parent_of", "from": "Organization", "to": "Organization", "props": { "valid_from": { "type": "string", "format": "date-time" }, "valid_to": { "type": "string", "format": "date-time" } } },
     { "type": "same_as", "from": "Organization", "to": "Organization", "props": { "score": { "type": "number", "required": true } } }
   ],
   "$defs": {
@@ -31,7 +31,9 @@
         "program": { "type": "string", "x-jsonld": { "@id": "reg:program" } },
         "listed": { "type": "string", "x-jsonld": { "@id": "reg:listed" } },
         "countries": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:countries" } },
-        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } }
+        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } },
+        "valid_from": { "type": "string", "format": "date-time", "description": "When the source listing or registration started. Absent when the source has no start, including an EDGAR latest-filing date.", "x-jsonld": { "@id": "https://schema.org/validFrom" } },
+        "valid_to": { "type": "string", "format": "date-time", "description": "When the source listing ended. Absent means still open. Not invented.", "x-jsonld": { "@id": "https://schema.org/validThrough" } }
       }
     },
     "Person": {
@@ -48,7 +50,9 @@
         "program": { "type": "string", "x-jsonld": { "@id": "reg:program" } },
         "listed": { "type": "string", "x-jsonld": { "@id": "reg:listed" } },
         "countries": { "type": "array", "items": { "type": "string" }, "x-jsonld": { "@id": "reg:countries" } },
-        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } }
+        "resolvedEntity": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "reg:resolvedEntity" } },
+        "valid_from": { "type": "string", "format": "date-time", "description": "When the source listing started. Absent means open.", "x-jsonld": { "@id": "https://schema.org/validFrom" } },
+        "valid_to": { "type": "string", "format": "date-time", "description": "When the source listing ended. Absent means open.", "x-jsonld": { "@id": "https://schema.org/validThrough" } }
       }
     },
     "Country": {

@@ -2,8 +2,10 @@
 //   node src/lineage-cli.js --graph graph.db runs [--flow id] [--hash hex]
 //   node src/lineage-cli.js --graph graph.db run <runId>
 //   node src/lineage-cli.js --graph graph.db node <nodeId>
+//   node src/lineage-cli.js --graph graph.db asof <id> [--valid ISO] [--tx ISO]
 import { GraphStore } from './graph.js';
 import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
+import { asOf } from './temporal.js';
 
 function opt(args, name) {
   const i = args.indexOf(name);
@@ -17,11 +19,11 @@ function fail(message, code) {
 
 const args = process.argv.slice(2);
 const graphFile = opt(args, '--graph');
-const valued = new Set(['--graph', '--flow', '--hash']);
+const valued = new Set(['--graph', '--flow', '--hash', '--valid', '--tx']);
 const positional = args.filter((a, i) => !a.startsWith('--') && !valued.has(args[i - 1]));
 const cmd = positional[0];
 if (!graphFile || !cmd) {
-  fail('Usage: node src/lineage-cli.js --graph <file> runs|run <runId>|node <nodeId>', 2);
+  fail('Usage: node src/lineage-cli.js --graph <file> runs|run <runId>|node <nodeId>|asof <id> [--valid ISO] [--tx ISO]', 2);
 }
 
 const graph = new GraphStore(graphFile);
@@ -40,8 +42,15 @@ try {
     const found = lineageOfNode(graph, id);
     if (!found.node) fail(`node not found: ${id}`, 1);
     console.log(JSON.stringify(found, null, 2));
+  } else if (cmd === 'asof') {
+    const id = positional[1];
+    if (!id) fail('Usage: node src/lineage-cli.js --graph <file> asof <id> [--valid ISO] [--tx ISO]', 2);
+    const found = asOf(graph, { id, valid: opt(args, '--valid'), tx: opt(args, '--tx') });
+    if (found.error) fail(found.error, 2);
+    if (!found.focus) fail(`not found at that time: ${id}`, 1);
+    console.log(JSON.stringify(found, null, 2));
   } else {
-    fail(`Unknown lineage command "${cmd}". Use runs, run, or node.`, 2);
+    fail(`Unknown lineage command "${cmd}". Use runs, run, node, or asof.`, 2);
   }
 } finally {
   graph.close();
