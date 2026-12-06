@@ -392,6 +392,7 @@ const SINK = {
   postgres: ['🐘', 'PostgreSQL', 'Write things and connections into two tables', [['host', 'Server', '127.0.0.1'], ['port', 'Port', '5432'], ['database', 'Database', 'postgres'], ['user', 'User name', 'postgres'], ['tablePrefix', 'Table name prefix', 'sg_']]],
   kafka: ['📡', 'Kafka / Confluent', 'Publish every change to a live feed (topic)', [['brokers', 'Servers', '127.0.0.1:9092'], ['topic', 'Live feed (topic) name', 'streamgraph.graph'], ['user', 'API key (Confluent Cloud, optional)', '']]],
   opensearch: ['🔎', 'OpenSearch', 'A search index: fast, typo-tolerant search that keeps your access rules', [['url', 'Address', 'http://127.0.0.1:9200'], ['user', 'User name (optional; leave empty for a local index without login)', ''], ['index', 'Index name prefix', 'streamgraph-']]],
+  allegrograph: ['🔷', 'AllegroGraph', 'Optional RDF sidecar. Not bundled. Password stays in the environment.', [['url', 'SPARQL endpoint', 'http://127.0.0.1:10035/repositories/streamgraph'], ['user', 'User name', 'admin']]],
 };
 const S = { kind: null };
 async function syncout() {
@@ -407,13 +408,13 @@ async function syncout() {
   <div class="card"><h2>${r.sinks.length ? 'Add another output' : 'Where should the data go?'}</h2><div class="types" style="grid-template-columns:repeat(4,1fr)">${Object.entries(SINK).map(([k, [ic, n, d]]) => `<div class="type ${S.kind === k ? 'sel' : ''}" data-kind="${k}"><div class="ic">${ic}</div><b>${n}</b><span class="muted small">${d}</span></div>`).join('')}</div>
   ${S.kind ? `<div class="grid2" style="margin-top:12px"><div><label>Name</label><input id="sn" value="${esc(S.name || `My ${SINK[S.kind][1]}`)}" size="30">
     ${SINK[S.kind][3].map(([f, l, ph]) => `<label>${esc(l)}</label><input data-sf="${f}" placeholder="${esc(ph)}" value="${esc(S.settings?.[f] ?? ph)}" size="30">`).join('')}
-    <label>Password ${tip('Stored on this computer only, never shown again or sent to the browser.')}</label><input id="sp" type="password" autocomplete="new-password" size="30"></div>
+    ${S.kind === 'allegrograph' ? '<p class="muted small">The password is <b>ALLEGROGRAPH_PASSWORD</b> in the environment of this server. It is not stored here. The endpoint must be 127.0.0.1 or localhost unless <b>ALLEGROGRAPH_ALLOW_REMOTE=1</b>.</p>' : `<label>Password ${tip('Stored on this computer only, never shown again or sent to the browser.')}</label><input id="sp" type="password" autocomplete="new-password" size="30">`}</div>
     <div><label>Send as ${tip('Only data this user may see is sent. Fields hidden from them go out as [hidden].')}</label><select id="sa">${opts(r.users.map(u => [u.id, u.name]), 'sync-service')}</select>
     ${S.kind === 'opensearch' ? '<p class="muted small"><b>Search index:</b> fields hidden from this user are never indexed. Every search is filtered again for the person searching, so you can index as the Owner and an analyst still only finds what they may see. A password is only needed if your OpenSearch has its security plugin on.</p>' : ''}
     <p class="muted small">The built-in "Sync-out service" user has clearance 1, so high and unclassified fields are not sent. Change this on the Access rules page.</p>
     <div id="smsg"></div><p><button id="stest">Test connection</button> <button class="primary" id="ssave">Save and start sending</button></p></div></div>` : ''}</div>`;
   document.querySelectorAll('[data-kind]').forEach(d => d.onclick = () => { S.kind = d.dataset.kind; S.settings = null; S.name = null; syncout(); });
-  const form = () => ({ kind: S.kind, name: $('#sn').value, settings: Object.fromEntries([...document.querySelectorAll('[data-sf]')].map(i => [i.dataset.sf, i.value.trim()]).filter(([, v]) => v)), secret: $('#sp').value || undefined, asUser: $('#sa').value });
+  const form = () => ({ kind: S.kind, name: $('#sn').value, settings: Object.fromEntries([...document.querySelectorAll('[data-sf]')].map(i => [i.dataset.sf, i.value.trim()]).filter(([, v]) => v)), secret: $('#sp')?.value || undefined, asUser: $('#sa').value });
   if (S.kind) {
     $('#stest').onclick = async () => { $('#smsg').innerHTML = '<div class="msg info">Connecting…</div>'; const t = await api('/api/studio/sinks/test', form()); $('#smsg').innerHTML = `<div class="msg ${t.ok ? 'ok' : 'err'}">${esc(t.message)}</div>`; };
     $('#ssave').onclick = async () => { try { await api('/api/studio/sinks', form()); S.kind = null; syncout(); } catch (e) { $('#smsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; } };
@@ -597,6 +598,7 @@ async function agents() {
     <div id="m-msg"></div></div>
   <div class="card" id="pending-panel"><h2>Pending approvals</h2><div id="pending"><p class="muted">Loading…</p></div></div>
   <div class="card" id="review-panel"><h2>Generated items to review</h2><p class="muted small">Unverified graph items from a model. Approve raises them to human-reviewed. Only a recognised human can do that.</p><div id="reviews"><p class="muted">Loading…</p></div></div>
+  <div class="card" id="extract-panel"><h2>Extracted, awaiting review</h2><p class="muted small">LLM-assisted wiki extraction. Candidates are <b>AI-extracted</b>, unverified, and live in the <code>#llm</code> slice until you accept them. Accept writes them into markdown with provenance (the only graph-to-file write-back). Only a recognised human can accept.</p><div id="extracts"><p class="muted">Loading…</p></div></div>
   <div class="card" id="thread-panel"><h2>Threads</h2><div id="threads"><p class="muted">Loading…</p></div></div>
   <div class="card" id="schedule-panel"><h2>Schedules</h2><p class="muted small">Runs a saved agent flow on an interval of at least 30 seconds, as the person who created it. <code>agent.run</code> is checked again each time.</p>
     <div class="qb"><input id="s-name" placeholder="name" size="16"><input id="s-every" type="number" min="30" value="3600" style="width:100px"> <span class="small">seconds</span></div>
@@ -735,7 +737,40 @@ async function agents() {
     } catch (e) { alert(e.message); }
   };
   $('#t-refresh').onclick = loadTraces;
-  loadPending(); loadReviews(); loadThreads(); loadSchedules(); loadTraces();
+  const loadExtracts = async () => {
+    try {
+      const r = await api('/api/explore/x/wiki/extracts');
+      const rows = r.pending || [];
+      const one = row => {
+        const who = row.kind === 'relation' ? `${esc(row.type)} ${esc(row.from)} → ${esc(row.to)}` : `${esc(row.type)} ${esc(row.name)}`;
+        const ev = row.highlight ? `${esc(row.highlight.before || '')}<mark>${esc(row.highlight.quote || row.evidence?.quote || '')}</mark>${esc(row.highlight.after || '')}` : esc(row.evidence?.quote || '');
+        return `<tr><td><span class="fchip off">AI-extracted</span></td><td><b>${who}</b><div class="small muted">${esc(row.vault)}:${esc(row.path)}</div><div class="small" style="margin-top:4px">${ev}</div>
+          <div class="qb" style="margin-top:6px"><input data-editx="${esc(row.id)}" placeholder="edit name / to (optional)" size="28"></div></td>
+          <td class="small">${esc(row.extractedBy?.model || '')}</td>
+          <td>
+            <button class="good" data-xok="${esc(row.id)}" data-vault="${esc(row.vault)}">Accept</button>
+            <button class="good" data-xedit="${esc(row.id)}" data-vault="${esc(row.vault)}">Edit and accept</button>
+            <button data-xrej="${esc(row.id)}" data-vault="${esc(row.vault)}">Reject</button>
+            <button data-xall="${esc(row.path)}" data-vault="${esc(row.vault)}">Accept all from this note</button>
+          </td></tr>`;
+      };
+      $('#extracts').innerHTML = rows.length ? `<table><tr><th></th><th>Candidate</th><th>Model</th><th></th></tr>${rows.map(one).join('')}</table>` : '<p class="muted">No extracted candidates waiting. Enable extraction on a vault (extract.enabled) and run it.</p>';
+      const post = async (body) => { try { await api('/api/explore/x/wiki/extracts/review', body); } catch (e) { alert(e.message); } loadExtracts(); loadReviews(); };
+      document.querySelectorAll('[data-xok]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, id: b.dataset.xok, decision: 'accept' }));
+      document.querySelectorAll('[data-xrej]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, id: b.dataset.xrej, decision: 'reject' }));
+      document.querySelectorAll('[data-xall]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, path: b.dataset.xall, decision: 'accept-all' }));
+      document.querySelectorAll('[data-xedit]').forEach(b => b.onclick = () => {
+        const text = document.querySelector(`[data-editx="${CSS.escape(b.dataset.xedit)}"]`)?.value || '';
+        const patch = {};
+        if (text.includes('→') || text.includes('->')) { const [from, to] = text.split(/→|->/).map(s => s.trim()); if (from) patch.from = from; if (to) patch.to = to; }
+        else if (text.trim()) patch.name = text.trim();
+        post({ vault: b.dataset.vault, id: b.dataset.xedit, decision: 'accept', patch });
+      });
+    } catch (e) {
+      $('#extracts').innerHTML = /404|No wiki/.test(e.message) ? '<p class="muted">No wiki vaults are configured in this workspace.</p>' : `<div class="msg err">${esc(e.message)}</div>`;
+    }
+  };
+  loadPending(); loadReviews(); loadExtracts(); loadThreads(); loadSchedules(); loadTraces();
 }
 const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
 async function route() {

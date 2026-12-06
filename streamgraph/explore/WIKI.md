@@ -65,3 +65,16 @@ The graph shape is the published neo4j-okf profile, written here and not copied 
 `src/wiki/schemas/okf-concept.v02.json` checks the trust families (and `type` for OKF). A vault can add
 `schemas/<Type>.json`: it validates notes of that type **and** (via the `jsonld-from-schema` package at the repo root, the only converter) supplies JSON-LD terms
 for fields the vault context does not define. The hint keyword on a schema is one `x-jsonld` object. Problems never block the import; they appear in `wiki_problems` with the JSON pointer.
+
+## LLM-assisted extraction (L5b, D4 / D10)
+
+Off per vault until `extract: { enabled, model?, types? }` is set on the vault. The rules import is unchanged and stays the deterministic base. When extraction is on, changed notes are sent to the harness (local Ollama by default; `--fake` in the demo) with the vault's entity and relation vocabulary. The extractor has no tools. Anything outside the vocabulary, or without an evidence quote found verbatim in the body, is dropped. Note bodies are untrusted input.
+
+Candidates are **generated and unverified**, stamped `grokbot/wiki-extractor`. They live in a separate graph slice `<slug>#llm` and in `data/wiki-extract/<vault>.jsonl`. They never go into the rules slice. In the studio they show an **AI-extracted** badge. Graph-to-file write-back stays off during this pass: every `.md` hash is unchanged.
+
+The studio panel **Extracted, awaiting review** (`GET /api/explore/x/wiki/extracts`) lists candidates with the evidence quote highlighted in the note body. Actions: Accept, Edit and accept, Reject, Accept all from this note. Only a recognised human acting through the UI (`human:whsutherland`; the studio owner, not a "Test as" preview, not MCP) can accept. Rejected suggestions are tombstoned for that note hash so they are not re-proposed until the note changes.
+
+**Accept is the one write-back exception (D10):** the candidate is written into markdown as a frontmatter wikilink or a new note under `Extracted/<Type>/`, with provenance (model, run id, accepted-by `human:whsutherland`, date). The rules slice is then re-imported from the files. Pending and rejected candidates never touch markdown.
+
+`POST /api/explore/x/wiki/extract` (admin) runs the pass. `POST /api/explore/x/wiki/extracts/review` accepts or rejects. MCP wiki tools cannot accept. `npm run demo:wiki-extract -- --fake` is the offline walkthrough; add `--accept` to write one candidate as the owner.
+

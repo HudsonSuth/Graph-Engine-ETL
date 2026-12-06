@@ -20,6 +20,7 @@ import { SyncOut } from '../syncout/index.js';
 import { createSearch } from '../search/service.js';
 import { cypherFor } from '../graph.js';
 import { createHarness } from '../llm/harness.js';
+import { allowRemoteFromEnv, assertLoopbackUrl } from '../rdf/endpoint.js';
 
 const KEEP_ON_RESET = new Set(['workspace.json', 'secrets.json', 'models.json', 'model-prices.json', 'models.probe.json']); // model registry survives a project reset, like outputs
 const KINDS = ['csv', 'json', 'api', 'database', 'stream', 'documents'];
@@ -495,7 +496,12 @@ export async function createStudio({ app, dataDir }) {
       catch (e) { return { ok: false, message: friendlyError(e) }; }
     },
     'POST /api/studio/sinks': async (_, __, b) => {
-      if (!['neo4j', 'memgraph', 'postgres', 'kafka', 'opensearch'].includes(b.kind)) throw fail('Pick where to send the data.');
+      if (!['neo4j', 'memgraph', 'postgres', 'kafka', 'opensearch', 'allegrograph'].includes(b.kind)) throw fail('Pick where to send the data.');
+      if (b.kind === 'allegrograph') {
+        if ((b.secret && b.secret !== '••••••••') || b.settings?.password) throw fail('Set ALLEGROGRAPH_PASSWORD in the environment. This form does not store an AllegroGraph password.');
+        try { assertLoopbackUrl(b.settings?.url || 'http://127.0.0.1:10035/repositories/streamgraph', { allowRemote: allowRemoteFromEnv() }); }
+        catch (e) { throw fail(e.message); }
+      }
       if (!String(b.name || '').trim()) throw fail('Give this output a name.');
       if (!engine.subject(b.asUser || 'sync-service')) throw fail('Pick who the data is sent as.');
       if (b.kind === 'kafka' && !b.settings?.topic) throw fail('Enter the live feed (topic) name to publish to.');
