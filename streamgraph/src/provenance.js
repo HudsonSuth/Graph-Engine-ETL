@@ -3,8 +3,10 @@
 // LLM provenance is separate: the LLM steps put `_llm` inside the record data and provenanceProps() (src/llm/etl.js)
 // stamps generated_by / trust_tier from it. Both can be present on one node.
 //
-// The stamp is the last writer: when two sources write the same node, the props show the record that arrived last.
-// Extending that to a union of sources needs the sink to merge arrays; not done here.
+// source_step / source_type / source_ref / source_vintage and last_ingested_at are the last writer: when two sources
+// write the same node, those props show the record that arrived last. ingested_at is the first writer. The graph sink
+// puts it on the create-only path, so a later upsert does not move it. Extending the other fields to a union of
+// sources needs the sink to merge arrays; not done here.
 
 /** SG_GEO_IMPL=wrong: DELIBERATELY WRONG (no provenance stamp, spatial_bin makes a rounded key instead of an H3 cell,
  *  rollup overwrites instead of accumulating) so test/wrong-geo-etl.test.js proves the geo suite catches a broken build. */
@@ -23,11 +25,16 @@ export function ingestOf(stepId, step, cfg = {}, now = new Date()) {
   };
 }
 
-/** ingest -> node/edge props the sink writes. Empty when the record has no origin (e.g. a preview event). */
-export function ingestProps(ingest) {
-  if (GEO_WRONG() || !ingest || !ingest.step) return {};
-  const out = { source_step: ingest.step, source_type: ingest.type ?? null, ingested_at: ingest.at };
-  if (ingest.ref != null) out.source_ref = ingest.ref;
-  if (ingest.vintage != null) out.source_vintage = ingest.vintage;
-  return out;
+/**
+ * ingest -> props the sink writes on every upsert (`props`) and props written only when the row is created
+ * (`onCreate`, which is `ingested_at`). Empty when the record has no origin (a preview event, `provenance: false`,
+ * or SG_GEO_IMPL=wrong). Explicit mapping props are applied by the mapper on top of `props`, and win.
+ */
+export function ingestStamp(ingest) {
+  if (GEO_WRONG() || !ingest || !ingest.step) return { props: {}, onCreate: {} };
+  const props = { source_step: ingest.step, source_type: ingest.type ?? null, last_ingested_at: ingest.at };
+  if (ingest.ref != null) props.source_ref = ingest.ref;
+  if (ingest.vintage != null) props.source_vintage = ingest.vintage;
+  const onCreate = ingest.at != null ? { ingested_at: ingest.at } : {};
+  return { props, onCreate };
 }

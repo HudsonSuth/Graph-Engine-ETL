@@ -21,8 +21,8 @@ Tiling (vector tiles / PMTiles) is planned separately and deliberately not built
 | Step | What it does | Main config |
 |---|---|---|
 | `spatial_bin` | lat/lon → H3 cell id, plus the cell's centroid | `resolution?` (0–10; omitted uses `GRID_RES.h3.default`, currently 3), `out?` (field name, default `h3`), `lat?`, `lon?` (JSONata expressions), `centroid?` (default true) |
-| `rollup` | Running aggregate per key; emits one upsert per record with the current totals | `key` (expression, required), `agg?` (`{ out: { op, of } }`), `keyField?`, `carry?`, `maxKeys?` (100000), `topic?` |
-| `spatial_join` | Point → properties of the first containing polygon in a GeoJSON layer | one of `layer` (inline), `path` or `url`; `props` (required, `{ out: "feature.property" }`); `lat?`, `lon?` (expressions); `dropUnmatched?` |
+| `rollup` | Running aggregate per key; emits one upsert per record with the current totals | `key` (expression, required), `agg?` (`{ out: { op, of } }`), `keyField?`, `carry?` (last non-null value per field), `maxKeys?` (100000), `topic?` |
+| `spatial_join` | Point → properties of the first containing polygon in a GeoJSON layer | one of `layer` (inline), `path` or `url`; `props` (required, `{ out: "feature.property" }`); `lat?`, `lon?` (expressions); `dropUnmatched?`; `allowPrivate?`; `allowOutside?`; `maxBytes?` (default 50 MB); `timeoutMs?` (default 30 s, at least 1 s) |
 
 All three accept `topics: [...]` like every other transform. Other topics pass through unchanged.
 
@@ -62,16 +62,42 @@ All three accept `topics: [...]` like every other transform. Other topics pass t
 - State is per run (`Pipeline.state`), so **Run** starts totals at zero and Reset stops the old run. `maxKeys` bounds
   memory: once a run has that many distinct keys, new keys are dropped (counted as `dropped`) while existing keys keep
   aggregating. A rollup outside a pipeline run fails with a clear error instead of aggregating nothing.
-- `carry: ["h3_lat", "h3_lon"]` copies plain fields onto every aggregate, which is how a cell node gets a position.
+- `carry: ["h3_lat", "h3_lon"]` keeps plain fields on every aggregate, which is how a cell node gets a position.
+  Each carried field is stored in the per-key state. A new record overwrites a carried field only when that field is
+  present and not null (so `0` is kept, and a later record that omits `h3_lat` still emits the last centroid). The
+  upsert always includes those last values. `validateFlow` rejects a carry name that is also a rollup output: `count`,
+  the key field, or any `agg` output. The step throws the same error if validation was skipped.
 - If the last contributing record carries `_llm` (an LLM step ran before the rollup), the aggregate keeps it, so the
   node is still stamped `generated_by` / `trust_tier: unverified` / `status: draft`.
 
 ### spatial_join
 
 - **Layer.** Exactly one of: `layer` (inline GeoJSON `FeatureCollection`, `Feature` or geometry, so a small lookup
-  table can live in the flow), `path` (a file, relative to the flow's `baseDir`) or `url` (fetched once, 30 s timeout;
-  `timeoutMs` to change it). The layer is parsed once per run and cached in `Pipeline.state`; a failed load is not
-  cached, so a retry can succeed. A new run re-reads the file.
+  table can live in the flow), `path` or `url`. The layer is parsed once per run and cached in `Pipeline.state`; a
+  failed load is not cached, so a retry can succeed. A new run re-reads the file.
+- **Path.** `path` is resolved against the flow's `baseDir` and must stay inside that directory. `..` that escapes, and
+  an absolute path that lands outside, are refused. `layers/../regions.geojson` is fine (it stays inside). An absolute
+  path that is inside `baseDir` is fine. `allowOutside: true` turns the check off. The check is lexical: it does not
+  call `realpath`, so a symlink inside the directory can still point at a file outside it. `validateFlow` reports the
+  same escapes when `baseDir` is known (and against the process directory when it is not).
+- **URL.** Only `http:`, `https:` and `data:` are fetched. Any other scheme (`file:`, `ftp:`, …) is refused.
+  A host that **is** or **resolves to** a loopback address (`127.0.0.0/8`, `::1`), a private address (RFC 1918:
+  `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), a link-local address (`169.254.0.0/16`, including
+  `169.254.169.254`, and `fe80::/10`), a unique-local IPv6 address (`fc00::/7`) or an unspecified address
+  (`0.0.0.0/8`, `::`) is refused. `localhost` and `*.localhost` are refused by name. IPv4 addresses written as a
+  single number, hex, or an IPv4-mapped IPv6 address are normalised first, so `http://2130706433/` is `127.0.0.1`.
+  If DNS returns any blocked address, the host is refused. `allowPrivate: true` permits a blocked address on the
+  **configured** URL. Redirects (up to 5) are checked again. `allowPrivate` also allows a redirect that stays on
+  the same host and port (the scheme may change, so http can bounce to https on that port). A redirect to a
+  **different** blocked host is refused even when `allowPrivate` is set, so
+  a local file server cannot bounce the fetch to `169.254.169.254` or `10.x`. DNS is checked before the request;
+  the connection then uses the hostname, so a resolver that changes its answer in that gap is not pinned.
+  The body is capped at 50 MB (`LAYER_MAX_BYTES`), or `maxBytes`. A `Content-Length` over the cap is refused before
+  the body is buffered, and a body that grows past the cap is refused as it is read. The timeout is 30 s
+  (`timeoutMs` to change it). A value under 1 s is raised to 1 s, matching the previous floor.
+  `validateFlow` reports a bad scheme, an IP literal in the block list, a localhost name, a non-boolean
+  `allowPrivate` / `allowOutside`, and a `maxBytes` or `timeoutMs` that is not a positive number. Other hostnames
+  are checked when the layer is loaded, because that is when DNS runs.
 - **What matches.** A point inside a `Polygon` or `MultiPolygon` (a `GeometryCollection` is walked). Holes are
   subtracted. Rings are unwrapped around the antimeridian before the ray cast, so a polygon whose vertices jump from
   179 to -179 still works. Non-areal features are skipped; a layer with no polygon at all is an error, not "no match".
@@ -128,7 +154,11 @@ never see those records.
 
 ## Source provenance
 
-`Pipeline.emitter` attaches to every source record:
+Set `provenance: false` on the flow to turn the stamp off. Omitted or `true` leaves it on. `validateFlow` rejects any
+other value. With it off, the graph sink writes no `source_*`, `ingested_at` or `last_ingested_at` from the pipeline
+(a mapping that names those fields still writes whatever the mapping says).
+
+With it on, `Pipeline.emitter` attaches to every source record:
 
 ```jsonc
 "ingest": { "step": "src", "type": "file", "ref": "cities.csv", "vintage": "2026-01-01", "at": "2026-12-05T…Z" }
@@ -136,16 +166,36 @@ never see those records.
 
 The graph sink (`src/mapper.js`) writes it as node/edge props:
 
-| Prop | Meaning |
-|---|---|
-| `source_step` | the flow step id that read the record |
-| `source_type` | `file`, `http`, `kafka`, `sql`, `cdc` or `documents` |
-| `source_ref` | the URL, path, table, topics or folder from the step config |
-| `source_vintage` | optional `vintage` on the source step (dataset date) |
-| `ingested_at` | UTC ISO time the record entered the pipeline |
+| Prop | When it is written | Meaning |
+|---|---|---|
+| `source_step` | every upsert | the flow step id that read the record |
+| `source_type` | every upsert | `file`, `http`, `kafka`, `sql`, `cdc` or `documents` |
+| `source_ref` | every upsert | the URL, path, table, topics or folder from the step config |
+| `source_vintage` | every upsert | optional `vintage` on the source step (dataset date) |
+| `ingested_at` | only when the node or edge is created | UTC ISO time of that first write |
+| `last_ingested_at` | every upsert | UTC ISO time of this write (equal to `ingested_at` on the first one) |
 
-Explicit mapping props win over the stamp, so a flow can rename or drop these. Endpoint nodes created only because an
-edge needed them are not stamped: their props did not come from this record.
+`ingested_at` uses the graph store's create-only path. Node and edge properties are one JSON blob, so there is no
+separate SQL `ON CREATE` column: `upsertNode` / `upsertEdge` copy `onCreate` keys in only when the row is not there
+yet. A later upsert leaves `ingested_at` as it was. `source_*` and `last_ingested_at` are ordinary props and move
+with the last record (last writer wins for those).
+
+Explicit mapping props win. If the mapping sets `ingested_at` (or `props: "*"` copies it off the record), that value
+is a normal prop: it is written on create and again on every update, and the create-only stamp does not replace it.
+The same is true for `source_step` and the other stamp fields.
+
+Endpoint nodes created only because an edge needed them are not stamped: their props did not come from this record.
+If a later record maps onto that same node, the row already exists, so `ingested_at` is not backfilled.
+
+Sync-out does not stamp ingest time and has no create-only provenance write of its own. Neo4j and Memgraph replace
+the property map (`SET n = r.props`), Postgres replaces the JSON on conflict, Kafka sends the graph props, OpenSearch
+indexes them, and Kùzu's `ON MATCH SET` / `ON CREATE SET` write the same columns from those props. Kùzu edges are
+deleted and created again, so the edge row is new, but the properties copied across already contain the original
+`ingested_at`. A mirror stays stable because the graph props stay stable, not because those sinks keep a first-seen
+column.
+
+A re-poll still appends a change-log row. `last_ingested_at` changes, so the upsert is not a no-op. What no longer
+moves is `ingested_at`.
 
 ## Limits and known gaps
 
@@ -160,18 +210,24 @@ edge needed them are not stamped: their props did not come from this record.
 - **First match wins.** Overlapping polygons resolve by layer order, so a point in a contested area gets one region,
   not a list. There is no "all matches" output.
 - **H3 only.** MGRS binning would reuse `cellOf('mgrs', …)` from `explore/shared/geo.js` but is not exposed as a step.
-- **Ingest time churn.** `ingested_at` changes on every record, so a polled source that re-sends unchanged rows rewrites
-  the node props each time. That matches the existing upsert behaviour; it does add history entries.
+- **Polls still rewrite `last_ingested_at`.** The first-seen time stays put, and the per-update time does not. A polled
+  source that re-sends the same row still updates the node and still appends a change-log entry.
 
 ## Tests
 
-`test/geo-etl.test.js` (GEO1–GEO16): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
+`test/geo-etl.test.js` (GEO1–GEO23): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
 `cellOf` at the same resolution, an omitted `resolution` following `GRID_RES.h3.default`, position forms and drops,
 resolution clamp and centroid, aggregate maths, key isolation and late updates, the
 key cap, an end-to-end pipeline that checks node props and the full provenance stamp, and `validateFlow` errors. For the
 join: holes, multipolygons, a concave shape, the antimeridian with a hole, unmatched pass-through versus drop and the
 `unmatched` count, a path layer read once per run (and re-read by a new run), a URL layer, an end-to-end join → rollup
-pipeline with provenance, and `validateFlow` config errors.
+pipeline with provenance, and `validateFlow` config errors. Also: a carried centroid kept when a later record omits it
+or sends null, a carry name that collides with `count`, an agg output or the key field rejected by `validateFlow`,
+`ingested_at` unchanged across two runs of the same record while `last_ingested_at` changes (nodes and the edge),
+`provenance: false` writing no stamp, an explicit `ingested_at` / `source_step` mapping winning, and the fetch limits
+(loopback, `10.x`, `169.254.169.254`, localhost, a redirect that stays on the allowed host, a redirect to
+`169.254.169.254` or `10.x` refused even with `allowPrivate`, the size cap, the timeout, and a `..` path escape).
 `test/wrong-geo-etl.test.js` proves the suite fails against `SG_GEO_IMPL=wrong` (rounded key instead of H3, overwrite
-instead of accumulate, no provenance stamp, bbox-only join that ignores rings and holes); its output is kept in
-`test-output/wrong-geo-etl-run.txt`.
+instead of accumulate, carried fields dropped with that reset, no provenance stamp, bbox-only join that ignores rings
+and holes); its output is kept in `test-output/wrong-geo-etl-run.txt`. The fetch-limit tests are not part of that
+wrong build: they pass under `SG_GEO_IMPL=wrong`, because the wrong switch does not disable the URL and path checks.

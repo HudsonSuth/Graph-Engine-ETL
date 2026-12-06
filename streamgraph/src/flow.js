@@ -7,7 +7,8 @@ import { HttpSource } from './sources/http.js';
 import { KafkaSource } from './sources/kafka.js';
 import { SqlTableSource, CdcSource } from './sources/sql.js';
 import { DocumentsSource } from './sources/documents.js';
-import { TRANSFORMS, applyTransform, ROLLUP_OPS } from './transforms.js';
+import { TRANSFORMS, applyTransform, ROLLUP_OPS, rollupProblems } from './transforms.js';
+import { layerPathProblem, layerUrlStaticProblem } from './geo-join.js';
 import { ingestOf } from './provenance.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
@@ -31,13 +32,17 @@ export function loadFlow(path) {
 export function validateFlow(flow) {
   if (isAgentFlow(flow)) return validateAgentFlow(flow);
   const errs = [], steps = flow.steps || [], links = flow.links || [];
+  if (flow.provenance != null && typeof flow.provenance !== 'boolean') errs.push('Flow provenance must be true or false');
   const ids = new Map(steps.map(s => [s.id, s]));
   if (ids.size !== steps.length) errs.push('Duplicate step ids');
   for (const s of steps) {
     if (!KINDS[s.type]) { errs.push(`Step ${s.id}: unknown type "${s.type}"`); continue; }
     for (const f of REQUIRED[s.type] || []) if (s.config?.[f] == null) errs.push(`Step ${s.id}: missing config.${f}`);
     if (s.type === 'filter' && s.config?.expr) { const e = checkSyntax(s.config.expr); if (e) errs.push(`Step ${s.id}: bad expression: ${e}`); }
-    if (s.type === 'rollup') for (const [f, a] of Object.entries(s.config?.agg || {})) if (!ROLLUP_OPS.includes(a?.op)) errs.push(`Step ${s.id}: rollup ${f} needs op ${ROLLUP_OPS.join('|')}`);
+    if (s.type === 'rollup') {
+      for (const [f, a] of Object.entries(s.config?.agg || {})) if (!ROLLUP_OPS.includes(a?.op)) errs.push(`Step ${s.id}: rollup ${f} needs op ${ROLLUP_OPS.join('|')}`);
+      for (const p of rollupProblems(s.config || {})) errs.push(`Step ${s.id}: rollup ${p}`);
+    }
     if (s.type === 'spatial_join') {
       const c = s.config || {}, n = [c.layer, c.path, c.url].filter(v => v != null).length;
       if (n !== 1) errs.push(`Step ${s.id}: spatial_join needs exactly one of config.layer, config.path or config.url`);
@@ -45,6 +50,18 @@ export function validateFlow(flow) {
       else if (c.props != null && (!Object.keys(c.props).length)) errs.push(`Step ${s.id}: spatial_join config.props is empty`);
       else for (const [k, v] of Object.entries(c.props || {})) if (typeof v !== 'string' || !v) errs.push(`Step ${s.id}: spatial_join props.${k} must be a feature property path`);
       if ((c.lat != null) !== (c.lon != null)) errs.push(`Step ${s.id}: spatial_join needs both config.lat and config.lon, or neither`);
+      if (c.url != null) {
+        const p = layerUrlStaticProblem(c.url, { allowPrivate: c.allowPrivate === true });
+        if (p) errs.push(`Step ${s.id}: ${p}`);
+      }
+      if (c.path != null) {
+        const p = layerPathProblem(c.path, { baseDir: flow.baseDir, allowOutside: c.allowOutside === true });
+        if (p) errs.push(`Step ${s.id}: ${p}`);
+      }
+      if (c.allowPrivate != null && typeof c.allowPrivate !== 'boolean') errs.push(`Step ${s.id}: spatial_join allowPrivate must be true or false`);
+      if (c.allowOutside != null && typeof c.allowOutside !== 'boolean') errs.push(`Step ${s.id}: spatial_join allowOutside must be true or false`);
+      if (c.maxBytes != null && !(typeof c.maxBytes === 'number' && Number.isFinite(c.maxBytes) && c.maxBytes > 0)) errs.push(`Step ${s.id}: spatial_join config.maxBytes must be a positive number of bytes`);
+      if (c.timeoutMs != null && !(typeof c.timeoutMs === 'number' && Number.isFinite(c.timeoutMs) && c.timeoutMs > 0)) errs.push(`Step ${s.id}: spatial_join config.timeoutMs must be a positive number of milliseconds`);
     }
     if (LLM_KINDS.includes(s.type)) errs.push(...validateLlmStep(s));
   }
@@ -98,8 +115,9 @@ export class Pipeline extends EventEmitter {
     return ev => (this.closed ? Promise.resolve() : this.queue = this.queue.then(async () => {
       if (this.closed) return; // in-flight record arrived after stop/reset: drop it
       // Source provenance: every record remembers which step, source and dataset vintage it came from (the sink
-      // stamps it on the nodes it writes). Set once here so all sources and transforms carry it.
-      if (!ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg) };
+      // stamps it on the nodes it writes). Set once here so all sources and transforms carry it. `provenance: false`
+      // on the flow turns the stamp off; anything else (including omitted) leaves it on.
+      if (this.flow.provenance !== false && !ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg) };
       const st = this.stats[stepId]; st.out++; note(st.outSchema, ev.data); st.lastAt = Date.now(); (st.times ??= []).push(st.lastAt); if (st.times.length > 5000) st.times.splice(0, 1000);
       await this.#route(stepId, ev);
     }));

@@ -83,7 +83,7 @@ test('workspace compiles to a valid flow whose mapping links two sources into on
   assert.equal(flow.steps.find(s => s.id === 'saved_to_graph').config.mapping.api.nodes[0].key, keyExpr('cust_id', 'ignoreCase'));
   const g = new GraphStore(); await new Pipeline(flow, { graph: g }).runOnce();
   assert.equal(g.nodes('Customer').length, 5, 'C1-C4 combined with c1-c3, plus c9');
-  const { source_step, source_type, source_ref, ingested_at, ...mapped } = g.getNode('Customer:c1').props;
+  const { source_step, source_type, source_ref, ingested_at, last_ingested_at, ...mapped } = g.getNode('Customer:c1').props;
   assert.deepEqual(mapped, { name: 'Ada', _src_csv: true, tier: 'gold', _src_api: true });
   assert.deepEqual(g.nodes('Order').map(n => n.key), ['O2'], 'clean-up filter dropped the small order');
   assert.deepEqual(g.query('(c:Customer)-[:HAS_ORDER]->(o:Order)').map(r => r.c.props.name), ['Ada']);
