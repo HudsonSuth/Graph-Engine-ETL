@@ -597,6 +597,7 @@ async function agents() {
     <div id="m-msg"></div></div>
   <div class="card" id="pending-panel"><h2>Pending approvals</h2><div id="pending"><p class="muted">Loading…</p></div></div>
   <div class="card" id="review-panel"><h2>Generated items to review</h2><p class="muted small">Unverified graph items from a model. Approve raises them to human-reviewed. Only a recognised human can do that.</p><div id="reviews"><p class="muted">Loading…</p></div></div>
+  <div class="card" id="extract-panel"><h2>Extracted, awaiting review</h2><p class="muted small">LLM-assisted wiki extraction. Candidates are <b>AI-extracted</b>, unverified, and live in the <code>#llm</code> slice until you accept them. Accept writes them into markdown with provenance (the only graph-to-file write-back). Only a recognised human can accept.</p><div id="extracts"><p class="muted">Loading…</p></div></div>
   <div class="card" id="thread-panel"><h2>Threads</h2><div id="threads"><p class="muted">Loading…</p></div></div>
   <div class="card" id="schedule-panel"><h2>Schedules</h2><p class="muted small">Runs a saved agent flow on an interval of at least 30 seconds, as the person who created it. <code>agent.run</code> is checked again each time.</p>
     <div class="qb"><input id="s-name" placeholder="name" size="16"><input id="s-every" type="number" min="30" value="3600" style="width:100px"> <span class="small">seconds</span></div>
@@ -735,7 +736,40 @@ async function agents() {
     } catch (e) { alert(e.message); }
   };
   $('#t-refresh').onclick = loadTraces;
-  loadPending(); loadReviews(); loadThreads(); loadSchedules(); loadTraces();
+  const loadExtracts = async () => {
+    try {
+      const r = await api('/api/explore/x/wiki/extracts');
+      const rows = r.pending || [];
+      const one = row => {
+        const who = row.kind === 'relation' ? `${esc(row.type)} ${esc(row.from)} → ${esc(row.to)}` : `${esc(row.type)} ${esc(row.name)}`;
+        const ev = row.highlight ? `${esc(row.highlight.before || '')}<mark>${esc(row.highlight.quote || row.evidence?.quote || '')}</mark>${esc(row.highlight.after || '')}` : esc(row.evidence?.quote || '');
+        return `<tr><td><span class="fchip off">AI-extracted</span></td><td><b>${who}</b><div class="small muted">${esc(row.vault)}:${esc(row.path)}</div><div class="small" style="margin-top:4px">${ev}</div>
+          <div class="qb" style="margin-top:6px"><input data-editx="${esc(row.id)}" placeholder="edit name / to (optional)" size="28"></div></td>
+          <td class="small">${esc(row.extractedBy?.model || '')}</td>
+          <td>
+            <button class="good" data-xok="${esc(row.id)}" data-vault="${esc(row.vault)}">Accept</button>
+            <button class="good" data-xedit="${esc(row.id)}" data-vault="${esc(row.vault)}">Edit and accept</button>
+            <button data-xrej="${esc(row.id)}" data-vault="${esc(row.vault)}">Reject</button>
+            <button data-xall="${esc(row.path)}" data-vault="${esc(row.vault)}">Accept all from this note</button>
+          </td></tr>`;
+      };
+      $('#extracts').innerHTML = rows.length ? `<table><tr><th></th><th>Candidate</th><th>Model</th><th></th></tr>${rows.map(one).join('')}</table>` : '<p class="muted">No extracted candidates waiting. Enable extraction on a vault (extract.enabled) and run it.</p>';
+      const post = async (body) => { try { await api('/api/explore/x/wiki/extracts/review', body); } catch (e) { alert(e.message); } loadExtracts(); loadReviews(); };
+      document.querySelectorAll('[data-xok]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, id: b.dataset.xok, decision: 'accept' }));
+      document.querySelectorAll('[data-xrej]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, id: b.dataset.xrej, decision: 'reject' }));
+      document.querySelectorAll('[data-xall]').forEach(b => b.onclick = () => post({ vault: b.dataset.vault, path: b.dataset.xall, decision: 'accept-all' }));
+      document.querySelectorAll('[data-xedit]').forEach(b => b.onclick = () => {
+        const text = document.querySelector(`[data-editx="${CSS.escape(b.dataset.xedit)}"]`)?.value || '';
+        const patch = {};
+        if (text.includes('→') || text.includes('->')) { const [from, to] = text.split(/→|->/).map(s => s.trim()); if (from) patch.from = from; if (to) patch.to = to; }
+        else if (text.trim()) patch.name = text.trim();
+        post({ vault: b.dataset.vault, id: b.dataset.xedit, decision: 'accept', patch });
+      });
+    } catch (e) {
+      $('#extracts').innerHTML = /404|No wiki/.test(e.message) ? '<p class="muted">No wiki vaults are configured in this workspace.</p>' : `<div class="msg err">${esc(e.message)}</div>`;
+    }
+  };
+  loadPending(); loadReviews(); loadExtracts(); loadThreads(); loadSchedules(); loadTraces();
 }
 const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
 async function route() {

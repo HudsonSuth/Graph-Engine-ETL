@@ -217,6 +217,10 @@ export function studioRoutes(ex) {
     'POST /api/explore/x/wiki/log': b => wapi.appendLog(asUI(), b),
     'GET /api/explore/x/wiki/export': async (_, q, res) => { const format = ['turtle', 'nquads', 'jsonld', 'yamlld'].includes(q.get('format')) ? q.get('format') : 'turtle'; wikiText(res, await wapi.exportRdf(asUI(), { vault: q.get('vault'), format }), format); return undefined; },
     'POST /api/explore/x/wiki/import-rdf': b => wapi.ingestRdf(asUI(), b),
+    'GET /api/explore/x/wiki/extracts': (_, q) => wapi.extracts(asUI(), { vault: q.get('vault') }),
+    'GET /api/explore/x/wiki/extract': (_, q) => wapi.extractConfig(asUI(), { vault: q.get('vault') }),
+    'POST /api/explore/x/wiki/extract': b => (b?.extract ? wapi.extractConfig(asUI(), b) : wapi.extract(asUI(), b)),
+    'POST /api/explore/x/wiki/extracts/review': b => wapi.reviewExtract(asUI(), b),
     'GET /api/explore/x/wiki/neo4j': () => {
       const n = ex.wiki?.neo4j;
       if (n) return { ...n.status(), ki: false, note: 'Markdown is the source of truth. This Bolt index is rebuildable. Neo4j is not bundled. The ki CLI is not installed.' };
