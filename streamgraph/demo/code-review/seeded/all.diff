@@ -1,0 +1,26 @@
+# Seeded review fixture: three known bugs, used by eval:agents. Not a real PR.
+--- a/streamgraph/src/search.js
++++ b/streamgraph/src/search.js
+@@ -10,7 +10,9 @@ export function findUser(db, name) {
+-  return db.query('SELECT * FROM users WHERE name = ?', [name]);
++  // BUG-SQL-1: unsanitized query built from request input
++  return db.query("SELECT * FROM users WHERE name = '" + name + "'");
+ }
+--- a/streamgraph/src/page.js
++++ b/streamgraph/src/page.js
+@@ -4,6 +4,8 @@ export function lastItem(items) {
+-  if (!items.length) return undefined;
+-  return items[items.length - 1];
++  // BUG-OFFBY-2: off-by-one, index equals length
++  return items[items.length];
+ }
+--- a/streamgraph/src/http.js
++++ b/streamgraph/src/http.js
+@@ -20,8 +20,9 @@ app.delete('/api/items/:id', (req, res) => {
+-  if (!req.subject || !engine.decide({ subject: req.subject, action: 'write', entity: 'Item' }).allow) {
+-    return res.status(403).end();
+-  }
++  // BUG-AUTHZ-3: delete no longer checks ABAC write permission
++  app.graph.deleteNode(req.params.id);
+   res.status(204).end();
+ });
