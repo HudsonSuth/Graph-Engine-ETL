@@ -13,7 +13,7 @@ test('offline eval cases pass and a wrong tool expectation fails', async () => {
   const summary = await runEvalSuite(cases, { model: model() });
   const bad = summary.results.filter(r => !r.pass);
   assert.equal(summary.fail, 0, JSON.stringify(bad, null, 2));
-  for (const id of ['echo', 'approve-pauses', 'tool-choice', 'retrieve-before-model', 'export-denied', 'stop-max-steps']) {
+  for (const id of ['echo', 'approve-pauses', 'tool-choice', 'retrieve-before-model', 'export-denied', 'stop-max-steps', 'max-visits', 'fan-out', 'abac-retrieval', 'injection-blocked', 'handoff-cap', 'exec-gating']) {
     assert.equal(summary.results.find(r => r.id === id)?.pass, true, id);
   }
   const tool = cases.find(c => c.id === 'tool-choice');
