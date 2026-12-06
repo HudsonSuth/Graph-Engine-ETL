@@ -1,14 +1,19 @@
-# Geo ETL: hex binning, rollups and source provenance
+# Geo ETL: hex binning, spatial joins, rollups and source provenance
 
-Two ideas taken from the 31-dataset "Civilization map" demo, rebuilt as ordinary ETL steps. They are not a port of
+Ideas taken from the 31-dataset "Civilization map" demo, rebuilt as ordinary ETL steps. They are not a port of
 that project: the code here is written from the behaviour only.
 
 - `spatial_bin` puts each record in an H3 hex cell, using the same h3-js call the map's `grid_counts` uses, so an ETL
   cell and a map cell are the same string.
 - `rollup` keeps running totals per key (usually the cell), so many source records become one node per cell carrying
   what has been seen so far.
+- `spatial_join` tags each record with the properties of the polygon that contains it (region, catchment, territory),
+  so a point can be aggregated by an area without a separate GIS step.
 - Source provenance: every record now remembers the step, source and dataset vintage it came from, and the graph sink
   stamps those on the nodes and edges it writes.
+
+Tiling (vector tiles / PMTiles) is planned separately and deliberately not built yet: see
+[geo-tiling-plan.md](geo-tiling-plan.md) for the triggers and phases.
 
 ## Steps
 
@@ -16,8 +21,9 @@ that project: the code here is written from the behaviour only.
 |---|---|---|
 | `spatial_bin` | lat/lon → H3 cell id, plus the cell's centroid | `resolution?` (0–10, default 4), `out?` (field name, default `h3`), `lat?`, `lon?` (JSONata expressions), `centroid?` (default true) |
 | `rollup` | Running aggregate per key; emits one upsert per record with the current totals | `key` (expression, required), `agg?` (`{ out: { op, of } }`), `keyField?`, `carry?`, `maxKeys?` (100000), `topic?` |
+| `spatial_join` | Point → properties of the first containing polygon in a GeoJSON layer | one of `layer` (inline), `path` or `url`; `props` (required, `{ out: "feature.property" }`); `lat?`, `lon?` (expressions); `dropUnmatched?` |
 
-Both accept `topics: [...]` like every other transform. Other topics pass through unchanged.
+All three accept `topics: [...]` like every other transform. Other topics pass through unchanged.
 
 ### spatial_bin
 
@@ -57,6 +63,27 @@ Both accept `topics: [...]` like every other transform. Other topics pass throug
 - If the last contributing record carries `_llm` (an LLM step ran before the rollup), the aggregate keeps it, so the
   node is still stamped `generated_by` / `trust_tier: unverified` / `status: draft`.
 
+### spatial_join
+
+- **Layer.** Exactly one of: `layer` (inline GeoJSON `FeatureCollection`, `Feature` or geometry, so a small lookup
+  table can live in the flow), `path` (a file, relative to the flow's `baseDir`) or `url` (fetched once, 30 s timeout;
+  `timeoutMs` to change it). The layer is parsed once per run and cached in `Pipeline.state`; a failed load is not
+  cached, so a retry can succeed. A new run re-reads the file.
+- **What matches.** A point inside a `Polygon` or `MultiPolygon` (a `GeometryCollection` is walked). Holes are
+  subtracted. Rings are unwrapped around the antimeridian before the ray cast, so a polygon whose vertices jump from
+  179 to -179 still works. Non-areal features are skipped; a layer with no polygon at all is an error, not "no match".
+- **Point.** `lat`/`lon` if given, otherwise the same auto-detection as `spatial_bin` (`lat|latitude`,
+  `lon|lng|long|longitude`, or a GeoJSON `geometry`). A point outside ±90/±180 counts as unmatched.
+- **Output.** `props` maps an output field to a dotted path into the matched feature's `properties`:
+  `"props": { "region": "name", "region_code": "meta.ISO_A3" }`. A missing property is omitted, not written as null.
+  Fields already on the record are left alone unless overwritten.
+- **No match.** By default the record passes through unchanged and the step's `unmatched` count goes up (visible in
+  `/api/state`). With `dropUnmatched: true` the record is dropped and counted in `dropped`. Overlapping features
+  resolve by layer order: the first containing feature wins.
+- **Geometry model.** Ray casting in lon/lat (planar), not a projected CRS. That is exact for containment in ordinary
+  polygons; it does not measure area or distance. A polygon spanning more than a hemisphere is ambiguous; in practice
+  admin and catchment layers are much smaller.
+
 ## Example
 
 `cities.csv`:
@@ -81,6 +108,20 @@ Flow steps:
 
 Two New York rows share cell `842a107ffffffff` (`pop` 15, `count` 2, placed at 40.588, -74.191); San Jose gets
 `8428347ffffffff` (`pop` 7). Opening the map's H3 grid at resolution 4 shows the same cells.
+
+Joining the same points to a layer instead of binning them (example layer, invented geometry):
+
+```jsonc
+// regions.geojson: one Feature per region, properties.name is the region name
+{ "id": "join", "type": "spatial_join", "config": { "path": "regions.geojson",
+  "props": { "region": "name" } } },
+{ "id": "agg", "type": "rollup", "config": { "key": "region",
+  "agg": { "pop": { "op": "sum" }, "count": { "op": "count" } } } }
+```
+
+A record outside every polygon keeps flowing with no `region`; `rollup` then drops it (no key) and counts it as
+`dropped`, while the join's own `unmatched` count says why. Set `dropUnmatched: true` on the join if the sink should
+never see those records.
 
 ## Source provenance
 
@@ -109,16 +150,24 @@ edge needed them are not stamped: their props did not come from this record.
   all sources per node needs array merging in the sink; not done.
 - **No windows.** `rollup` is a running aggregate, not tumbling windows. The Flink `graph.geo-metrics` job already does
   event-time H3 windows (SPEC section 22.7); wiring those into a flow step is separate work.
-- **No joins.** Reconciling two datasets on a shared cell means two flows writing the same `Cell` label, or a join step
-  that does not exist yet.
+- **Only a spatial join.** `spatial_join` is point-in-polygon; there is no attribute join, interval join or join
+  against graph nodes. Reconciling two datasets on a shared cell still means two flows writing the same `Cell` label.
+- **No spatial index.** Each record scans the layer's feature list, with a per-feature bbox check before the ray cast.
+  That is fine for country/region layers (hundreds of features), not for million-polygon parcel layers.
+- **First match wins.** Overlapping polygons resolve by layer order, so a point in a contested area gets one region,
+  not a list. There is no "all matches" output.
 - **H3 only.** MGRS binning would reuse `cellOf('mgrs', …)` from `explore/shared/geo.js` but is not exposed as a step.
 - **Ingest time churn.** `ingested_at` changes on every record, so a polled source that re-sends unchanged rows rewrites
   the node props each time. That matches the existing upsert behaviour; it does add history entries.
 
 ## Tests
 
-`test/geo-etl.test.js` (GEO1–GEO9): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
+`test/geo-etl.test.js` (GEO1–GEO15): reference H3 cells at res 3/4/5 including the antimeridian, ETL cell = map cell via
 `cellOf`, position forms and drops, resolution clamp and centroid, aggregate maths, key isolation and late updates, the
-key cap, an end-to-end pipeline that checks node props and the full provenance stamp, and `validateFlow` errors.
+key cap, an end-to-end pipeline that checks node props and the full provenance stamp, and `validateFlow` errors. For the
+join: holes, multipolygons, a concave shape, the antimeridian with a hole, unmatched pass-through versus drop and the
+`unmatched` count, a path layer read once per run (and re-read by a new run), a URL layer, an end-to-end join → rollup
+pipeline with provenance, and `validateFlow` config errors.
 `test/wrong-geo-etl.test.js` proves the suite fails against `SG_GEO_IMPL=wrong` (rounded key instead of H3, overwrite
-instead of accumulate, no provenance stamp); its output is kept in `test-output/wrong-geo-etl-run.txt`.
+instead of accumulate, no provenance stamp, bbox-only join that ignores rings and holes); its output is kept in
+`test-output/wrong-geo-etl-run.txt`.

@@ -3,6 +3,7 @@ import { geoOf, GRID_RES } from '../explore/shared/geo-core.js';
 import { evaluate } from './expr.js';
 import { LLM_TRANSFORMS } from './llm/etl.js';
 import { GEO_WRONG } from './provenance.js';
+import { loadLayer, featureAt, pickProps } from './geo-join.js';
 const b = ev => ({ op: ev.op, topic: ev.topic });
 const castOne = (t, v) => {
   if (v === null || v === undefined || v === '') return v;
@@ -55,6 +56,31 @@ export const TRANSFORMS = {
     const next = { ...ev, data: { ...data, [out]: cell, [`${out}_res`]: GEO_WRONG() ? res : getResolution(cell) } };
     if (cfg.centroid !== false && !GEO_WRONG()) { const [clat, clon] = cellToLatLng(cell); next.data[`${out}_lat`] = clat; next.data[`${out}_lon`] = clon; }
     return next;
+  },
+  // spatial_join: point -> properties of the first polygon in a GeoJSON layer that contains it. Ray casting in lon/lat
+  // with dateline unwrapping, holes subtracted, Polygon/MultiPolygon/GeometryCollection accepted. The layer is loaded
+  // once per run: inline `layer`, a `path` (relative to the flow baseDir) or a `url`, cached in the run state. `props`
+  // maps an output field to a dotted path into the matched feature's properties. A record with no usable position, or
+  // no containing polygon, passes through unchanged (or is dropped with dropUnmatched) and is counted in the step's
+  // `unmatched` stat. Overlapping features resolve by layer order (first match wins).
+  async spatial_join(cfg, ev, rt) {
+    const data = ev.data || {};
+    const layer = await loadLayer(cfg, rt);
+    let lat = null, lon = null;
+    if (cfg.lat != null && cfg.lon != null) {
+      lat = numeric(await evaluate(cfg.lat, data, b(ev)));
+      lon = numeric(await evaluate(cfg.lon, data, b(ev)));
+    } else {
+      const g = geoOf({ properties: data, geometry: data.geometry });
+      if (g) { lat = g.lat; lon = g.lon; }
+    }
+    const inRange = lat !== null && lon !== null && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180;
+    const f = inRange ? featureAt(layer, lat, lon) : null;
+    if (!f) {
+      if (rt?.stats) rt.stats.unmatched = (rt.stats.unmatched || 0) + 1;
+      return cfg.dropUnmatched ? null : ev;
+    }
+    return { ...ev, data: { ...data, ...pickProps(f, cfg.props) } };
   },
   // rollup: running aggregate per key (usually the cell id from spatial_bin). Every record updates its key's totals and
   // emits one upsert event with the current totals, so the graph ends with one node per key carrying everything seen so

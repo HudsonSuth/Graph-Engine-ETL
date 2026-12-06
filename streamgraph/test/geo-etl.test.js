@@ -18,6 +18,20 @@ const step = (type, config) => ({ id: 't', type, config });
 const once = async (config, data, state = new Map()) => applyTransform(step('spatial_bin', config), ev(data), { stepId: 't', state });
 const roll = async (config, events, state = new Map()) => { const out = []; for (const e of events) out.push(await applyTransform(step('rollup', config), e, { stepId: 'roll', state })); return out; };
 const CSV = 'name,lat,lon,pop\nA,40.7128,-74.0060,10\nB,40.7150,-74.0100,5\nC,37.3382,-121.8863,7\n';
+const SQUARE = { type: 'Feature', properties: { name: 'Square', code: 'SQ' }, geometry: { type: 'Polygon', coordinates: [[[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]] } };
+const REGIONS = { type: 'FeatureCollection', features: [
+  SQUARE,
+  { type: 'Feature', properties: { name: 'Holey' }, geometry: { type: 'Polygon', coordinates: [
+    [[20, 0], [30, 0], [30, 10], [20, 10], [20, 0]],
+    [[23, 3], [27, 3], [27, 7], [23, 7], [23, 3]],
+  ] } },
+  { type: 'Feature', properties: { name: 'Two' }, geometry: { type: 'MultiPolygon', coordinates: [
+    [[[40, 0], [45, 0], [45, 5], [40, 5], [40, 0]]],
+    [[[50, 0], [55, 0], [55, 5], [50, 5], [50, 0]]],
+  ] } },
+  { type: 'Feature', properties: { name: 'L' }, geometry: { type: 'Polygon', coordinates: [[[60, 0], [70, 0], [70, 4], [64, 4], [64, 10], [60, 10], [60, 0]]] } },
+] };
+const spatial = (config, data, state = new Map(), stats = {}) => applyTransform(step('spatial_join', config), ev(data), { stepId: 'j', state, stats, flow: { baseDir: dir } });
 
 test('GEO1 spatial_bin puts a point in the same H3 cell the map draws', async () => {
   const out = await once({ resolution: 4 }, { lat: 40.7128, lon: -74.006 });
@@ -103,4 +117,92 @@ test('GEO9 validateFlow: rollup needs a key, an unknown op is rejected, spatial_
   assert.deepEqual(ok, [], 'a valid geo flow passes');
   assert.match(validateFlow(base([{ id: 'agg', type: 'rollup', config: { agg: { pop: { op: 'sum' } } } }], [{ from: 'src', to: 'agg' }, { from: 'agg', to: 'sink' }])).join('\n'), /missing config\.key/);
   assert.match(validateFlow(base([{ id: 'agg', type: 'rollup', config: { key: 'h3', agg: { pop: { op: 'median' } } } }], [{ from: 'src', to: 'agg' }, { from: 'agg', to: 'sink' }])).join('\n'), /rollup pop needs op sum\|min\|max\|avg\|count\|first\|last/);
+});
+
+test('GEO10 spatial_join matches polygons, holes, multipolygons and concave shapes', async () => {
+  const cfg = { layer: REGIONS, props: { region: 'name', code: 'code', nested: 'meta.iso' } };
+  const state = new Map();
+  const at = async (lat, lon) => (await spatial(cfg, { lat, lon }, state)).data;
+  const square = await at(5, 5);
+  assert.equal(square.region, 'Square', 'a point inside the outer ring matches');
+  assert.equal(square.code, 'SQ', 'props read a feature property');
+  assert.equal(square.nested, undefined, 'a missing property is omitted, not null');
+  assert.equal((await at(5, 25)).region, undefined, 'a point in a hole is not in the polygon');
+  assert.equal((await at(2, 25)).region, 'Holey', 'the same polygon still matches outside its hole');
+  assert.equal((await at(2, 53)).region, 'Two', 'the second polygon of a MultiPolygon');
+  assert.equal((await at(8, 62)).region, 'L', 'inside the concave shape');
+  assert.equal((await at(8, 68)).region, undefined, 'inside the bbox but outside the concave shape');
+  assert.equal((await at(50, 5)).region, undefined, 'outside every feature');
+});
+
+test('GEO11 spatial_join unwraps the dateline for polygons and their holes', async () => {
+  const fiji = { type: 'Feature', properties: { name: 'Fiji' }, geometry: { type: 'Polygon', coordinates: [
+    [[179, -20], [-179, -20], [-179, -16], [179, -16], [179, -20]],
+    [[179.8, -19], [-179.8, -19], [-179.8, -17], [179.8, -17], [179.8, -19]],
+  ] } };
+  const cfg = { layer: fiji, props: { region: 'name' } };
+  assert.equal((await spatial(cfg, { lat: -18, lon: 179.2 })).data.region, 'Fiji', 'east side of the antimeridian');
+  assert.equal((await spatial(cfg, { lat: -18, lon: -179.2 })).data.region, 'Fiji', 'west side of the antimeridian');
+  assert.equal((await spatial(cfg, { lat: -18, lon: 179.9 })).data.region, undefined, 'hole on the east side');
+  assert.equal((await spatial(cfg, { lat: -18, lon: -179.9 })).data.region, undefined, 'hole on the west side');
+  assert.equal((await spatial(cfg, { lat: -18, lon: 178 })).data.region, undefined, 'outside the polygon');
+});
+
+test('GEO12 spatial_join passes unmatched records through, or drops them, and counts them', async () => {
+  const cfg = { layer: SQUARE, props: { region: 'name' } };
+  const stats = {};
+  const miss = await spatial(cfg, { name: 'x', lat: 50, lon: 50 }, new Map(), stats);
+  assert.deepEqual(miss.data, { name: 'x', lat: 50, lon: 50 }, 'unmatched data is unchanged by default');
+  await spatial(cfg, { name: 'no coords' }, new Map(), stats);
+  await spatial(cfg, { name: 'bad', lat: 91, lon: 0 }, new Map(), stats);
+  assert.equal(stats.unmatched, 3, 'no position and out-of-range count as unmatched');
+  assert.equal(await spatial({ ...cfg, dropUnmatched: true }, { name: 'x', lat: 50, lon: 50 }), null, 'dropUnmatched drops');
+  assert.equal((await spatial(cfg, { name: 'in', lat: 5, lon: 5 })).data.region, 'Square');
+});
+
+test('GEO13 spatial_join reads the layer from a path once per run, or from a URL', async () => {
+  writeFileSync(join(dir, 'regions.geojson'), JSON.stringify(REGIONS));
+  const state = new Map();
+  assert.equal((await spatial({ path: 'regions.geojson', props: { region: 'name' } }, { lat: 5, lon: 5 }, state)).data.region, 'Square');
+  writeFileSync(join(dir, 'regions.geojson'), JSON.stringify({ type: 'Feature', properties: { name: 'Other' }, geometry: { type: 'Polygon', coordinates: [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]] } }));
+  assert.equal((await spatial({ path: 'regions.geojson', props: { region: 'name' } }, { lat: 5, lon: 5 }, state)).data.region, 'Square', 'the run keeps the layer it loaded');
+  assert.equal((await spatial({ path: 'regions.geojson', props: { region: 'name' } }, { lat: 0.5, lon: 0.5 }, new Map())).data.region, 'Other', 'a new run re-reads the file');
+  const url = `data:application/json,${encodeURIComponent(JSON.stringify(SQUARE))}`;
+  assert.equal((await spatial({ url, props: { region: 'name' } }, { lat: 5, lon: 5 })).data.region, 'Square', 'a URL layer is fetched');
+});
+
+test('GEO14 pipeline: spatial join feeds a rollup, and provenance survives both steps', async () => {
+  writeFileSync(join(dir, 'regions.geojson'), JSON.stringify(REGIONS));
+  writeFileSync(join(dir, 'joined.csv'), 'name,lat,lon,pop\nA,5,5,10\nB,6,6,5\nC,2,25,7\nD,2,53,3\nE,8,68,4\n');
+  const { g, p } = await run({ baseDir: dir, steps: [
+    { id: 'src', type: 'file', config: { path: 'joined.csv', topic: 'raw', vintage: '2026-02-02' } },
+    { id: 'join', type: 'spatial_join', config: { path: 'regions.geojson', props: { region: 'name' } } },
+    { id: 'agg', type: 'rollup', config: { key: 'region', carry: ['lat', 'lon'], agg: { pop: { op: 'sum' } } } },
+    sink({ raw: { nodes: [{ label: 'Region', key: 'region', props: { pop: 'pop', lat: 'lat', lon: 'lon' } }] } })], 
+    links: [{ from: 'src', to: 'join' }, { from: 'join', to: 'agg' }, { from: 'agg', to: 'sink' }] });
+  assert.equal(g.counts().nodes, 3, 'Square, Holey and Two; E matched nothing and the rollup dropped it');
+  assert.equal(g.getNode('Region:Square').props.pop, 15);
+  assert.equal(g.getNode('Region:Holey').props.pop, 7);
+  assert.equal(g.getNode('Region:Two').props.pop, 3);
+  const sq = g.getNode('Region:Square').props;
+  assert.equal(sq.source_step, 'src');
+  assert.equal(sq.source_ref, 'joined.csv');
+  assert.equal(sq.source_vintage, '2026-02-02');
+  assert.equal(p.stats.join.unmatched, 1, 'the point in the concave notch is counted as unmatched');
+  assert.equal(p.stats.agg.dropped, 1, 'the unmatched record has no key, so the rollup drops it');
+});
+
+test('GEO15 validateFlow: spatial_join needs one layer source and props, and lat/lon together', () => {
+  const flow = (cfg) => ({ steps: [
+    { id: 'src', type: 'file', config: { path: 'x.csv', topic: 'raw' } },
+    { id: 'j', type: 'spatial_join', config: cfg },
+    sink({ raw: { nodes: [{ label: 'X', key: 'k' }] } })],
+  links: [{ from: 'src', to: 'j' }, { from: 'j', to: 'sink' }] });
+  assert.deepEqual(validateFlow(flow({ layer: SQUARE, props: { region: 'name' } })), []);
+  assert.match(validateFlow(flow({ props: { region: 'name' } })).join('\n'), /needs exactly one of config\.layer, config\.path or config\.url/);
+  assert.match(validateFlow(flow({ layer: SQUARE, path: 'x.geojson', props: { region: 'name' } })).join('\n'), /needs exactly one/);
+  assert.match(validateFlow(flow({ layer: SQUARE })).join('\n'), /missing config\.props/);
+  assert.match(validateFlow(flow({ layer: SQUARE, props: {} })).join('\n'), /config\.props is empty/);
+  assert.match(validateFlow(flow({ layer: SQUARE, props: { region: 5 } })).join('\n'), /props\.region must be a feature property path/);
+  assert.match(validateFlow(flow({ layer: SQUARE, props: { region: 'name' }, lat: 'y' })).join('\n'), /both config\.lat and config\.lon/);
 });
