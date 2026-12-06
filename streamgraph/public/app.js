@@ -82,7 +82,8 @@ function inspect() {
   const chosen = typeof s.config?.model === 'string' ? s.config.model : '';
   const picker = llmish ? `<label>Model <select id="modelpick">${['<option value="">workspace default</option>', ...modelList.map(m => `<option value="${m.name}"${m.name === chosen ? ' selected' : ''}>${m.name} · ${m.locality || m.provider}</option>`)].join('')}</select></label>` : '';
   const badge = x.llm ? `<p class="badge-line">${x.llm.locality || ''} ${x.llm.model || ''} · ${x.llm.calls || 0} calls · ${x.llm.costUsd == null ? 'cost unknown' : '$' + Number(x.llm.costUsd).toFixed(4)}</p>` : '';
-  $('#insp').innerHTML = `<b>${s.id}</b> (${k}: ${s.type})${picker}${badge}<textarea id="cfg">${JSON.stringify(s.config, null, 2)}</textarea><div><button id="apply">Apply config</button></div>
+  const quality = x.expect ? `<p class="badge-line">${x.expect.failedRecords} failed records · ${x.expect.failedChecks} failed checks</p>` : '';
+  $('#insp').innerHTML = `<b>${s.id}</b> (${k}: ${s.type})${picker}${badge}${quality}<textarea id="cfg">${JSON.stringify(s.config, null, 2)}</textarea><div><button id="apply">Apply config</button></div>
    ${k !== 'source' && k !== 'agent' ? schemaTable('Input schema', x.inSchema) : ''}${k !== 'sink' && k !== 'agent' ? schemaTable('Output schema', x.outSchema) : ''}`;
   $('#modelpick') && ($('#modelpick').onchange = () => {
     const cfg = JSON.parse($('#cfg').value || '{}');
@@ -175,5 +176,5 @@ $('#agentmode').onclick = () => {
   $('#flowname').textContent = flow.name; fillPalette();
   autoLayout();
   const es = new EventSource('/api/events');
-  es.addEventListener('state', e => { st = JSON.parse(e.data); $('#status').textContent = `${st.running ? '● live' : '○ stopped'} · v${st.version}${st.errors.length ? ' · ' + st.errors.at(-1) : ''}`; renderSchema(st.schema); draw(); if (sel) inspect(); refreshGraph(); });
+  es.addEventListener('state', e => { st = JSON.parse(e.data); $('#status').textContent = `${st.running ? '● live' : '○ stopped'} · v${st.version}${st.health?.status && st.health.status !== 'unknown' ? ` · ${st.health.status}` : ''}${st.errors.length ? ' · ' + st.errors.at(-1) : ''}`; renderSchema(st.schema); draw(); if (sel) inspect(); refreshGraph(); });
 })();

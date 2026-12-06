@@ -59,7 +59,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     ...statePaths,
     flow,
     resolveSecrets: f => f, onApplied: () => {},
-    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
+    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, health: p?.health() || { status: 'unknown', checks: [] }, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
     broadcast(event, data) { const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const c of clients) c.write(msg); },
     async run(mode = 'continuous') {
       await app.pipe?.stop(); graph.clear();
