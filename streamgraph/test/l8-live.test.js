@@ -24,6 +24,18 @@ before(async () => {
   } else skip = false;
 });
 
+test('the sandbox can run a short Python script as a non-root user', { timeout: 120000 }, async (t) => {
+  if (skip) { t.skip(skip); return; }
+  const r = await runSandbox({
+    code: 'import os, pathlib\nprint("ok-sandbox", os.getuid(), pathlib.Path("/work/main.py").exists())\n',
+    limits: { timeoutSeconds: 20, memoryMb: 256, cpus: 0.5 },
+    runtime,
+  });
+  assert.equal(r.status, 'completed', r.stderr || r.stdout || r.status);
+  assert.match(r.stdout, /ok-sandbox/);
+  assert.doesNotMatch(r.stderr || '', /Permission denied/);
+});
+
 test('A8.1 with no network inside the sandbox, an egress attempt fails', { timeout: 120000 }, async (t) => {
   if (skip) { t.skip(skip); return; }
   const r = await runSandbox({
@@ -33,8 +45,10 @@ test('A8.1 with no network inside the sandbox, an egress attempt fails', { timeo
     runtime,
   });
   assert.notEqual(r.status, 'unavailable');
+  assert.notEqual(r.status, 'completed');
   assert.doesNotMatch(r.stdout || '', /REACHED/);
-  assert.ok(r.exitCode !== 0 || /Network is unreachable|Network unreachable|Name or service not known|Temporary failure|timed out|Isolation|Permission denied|errno/i.test(r.stderr || r.stdout || ''), r.stderr || r.stdout || r.status);
+  assert.doesNotMatch(r.stderr || '', /Permission denied/);
+  assert.ok(/Network is unreachable|Network unreachable|Name or service not known|Temporary failure|timed out|Isolation|errno/i.test(r.stderr || r.stdout || ''), r.stderr || r.stdout || r.status);
 });
 
 test('A8.2 a time limit kills the process', { timeout: 60000 }, async (t) => {
@@ -44,8 +58,9 @@ test('A8.2 a time limit kills the process', { timeout: 60000 }, async (t) => {
     limits: { timeoutSeconds: 3, memoryMb: 256, cpus: 0.5 },
     runtime,
   });
-  assert.ok(r.timedOut || r.status === 'stopped:timeout' || r.exitCode !== 0, JSON.stringify({ status: r.status, timedOut: r.timedOut, exit: r.exitCode, err: r.stderr }));
+  assert.ok(r.timedOut || r.status === 'stopped:timeout', JSON.stringify({ status: r.status, timedOut: r.timedOut, exit: r.exitCode, err: r.stderr }));
   assert.doesNotMatch(r.stdout || '', /TOO_LONG/);
+  assert.doesNotMatch(r.stderr || '', /Permission denied/);
 });
 
 test('A8.4 the host is not mounted; changes come back only as a diff artifact', { timeout: 120000 }, async (t) => {

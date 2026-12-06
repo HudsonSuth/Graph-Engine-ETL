@@ -7,7 +7,7 @@
 // into a host repo.
 import { execFile as execFileCb, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, readdirSync, statSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { promisify } from 'node:util';
@@ -108,12 +108,33 @@ function writeTree(dir, files = {}) {
     mkdirSync(dirname(dest), { recursive: true });
     writeFileSync(dest, typeof body === 'string' ? body : String(body ?? ''));
   }
+  // mkdtemp is 0700 and the container may run as nobody (65534); open the throwaway workdir so it can read and write.
+  openWorkdir(dir);
+}
+
+function openWorkdir(dir) {
+  if (!existsSync(dir)) return;
+  try { chmodSync(dir, 0o0777); } catch { /* best effort on Windows */ }
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    try {
+      const st = statSync(p);
+      if (st.isDirectory()) openWorkdir(p);
+      else chmodSync(p, 0o0666);
+    } catch { /* leave the file as-is */ }
+  }
 }
 
 /**
  * argv for `docker`/`podman`/`wsl.exe` (excluding the binary). Used by tests to prove
  * default flags: no network, read-only root, one workdir mount, caps, pinned image.
  */
+function sandboxUser() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 65534;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : 65534;
+  return `${uid}:${gid}`;
+}
+
 export function sandboxArgs({ runtime, workdir, containerName, network, limits = {}, image = SANDBOX_IMAGE, command }) {
   const lim = { ...DEFAULT_SANDBOX_LIMITS, ...limits };
   const netOn = brokenL8() ? network !== false : !!network; // DELIBERATELY WRONG: network on unless explicitly off
@@ -131,7 +152,7 @@ export function sandboxArgs({ runtime, workdir, containerName, network, limits =
     `--memory=${lim.memoryMb}m`,
     `--memory-swap=${lim.memoryMb}m`,
     `--pids-limit=${lim.pids}`,
-    '--user', '65534:65534',
+    '--user', sandboxUser(),
     '-e', 'PYTHONDONTWRITEBYTECODE=1',
     '-e', 'PYTHONUNBUFFERED=1',
     '-v', mount,
