@@ -4,6 +4,7 @@
 // marks the fields low sensitivity except callsign and imo (high, to show field-level filtering), adds an OpenSearch output
 // through POST /api/studio/sinks (sent as the Owner), syncs, and runs the sample searches. --serve keeps it running.
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { pingInterval } from '../../../src/temporal.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 const args = process.argv.slice(2), opt = (n, d) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : d; };
@@ -29,10 +30,10 @@ if (!g.counts().nodes) {
   for (const p of ports) g.upsertNode(`Port:${p.port_id}`, 'Port', p.port_id, { ...num(p) });
   for (const v of vessels) g.upsertNode(`Vessel:${v.mmsi}`, 'Vessel', v.mmsi, { ...num(v), ts: lastPing[v.mmsi] || t0 });
   for (const w of wl) g.upsertNode(`Vessel:${w.watchlist_id}`, 'Vessel', w.watchlist_id, { ...num(w) });
-  for (const p of positions) g.upsertNode(`Position:${p.ping_id}`, 'Position', p.ping_id, { ...num(p), name: `${p.ping_id} ${String(p.ts).slice(11, 16)}Z` });
+  for (const p of positions) g.upsertNode(`Position:${p.ping_id}`, 'Position', p.ping_id, { ...num(p), name: `${p.ping_id} ${String(p.ts).slice(11, 16)}Z`, ...pingInterval(p) });
   const vs = new Set(vessels.map(v => v.mmsi)), ps = new Set(ports.map(p => p.port_id)), vt = new Set(types.map(t => t.vessel_type));
   for (const v of vessels) if (vt.has(v.vessel_type)) g.upsertEdge('IS_TYPE', `Vessel:${v.mmsi}`, `VesselType:${v.vessel_type}`, {});
-  for (const p of positions) { if (vs.has(p.mmsi)) g.upsertEdge('REPORTED_BY', `Position:${p.ping_id}`, `Vessel:${p.mmsi}`, {}); if (p.port_id && ps.has(p.port_id)) g.upsertEdge('NEAR_PORT', `Position:${p.ping_id}`, `Port:${p.port_id}`, {}); }
+  for (const p of positions) { const when = pingInterval(p); if (vs.has(p.mmsi)) g.upsertEdge('REPORTED_BY', `Position:${p.ping_id}`, `Vessel:${p.mmsi}`, when); if (p.port_id && ps.has(p.port_id)) g.upsertEdge('NEAR_PORT', `Position:${p.ping_id}`, `Port:${p.port_id}`, when); }
 }
 await call('/api/studio/home'); // registers every type and field in the access rules
 const sch = g.schema();

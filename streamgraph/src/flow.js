@@ -10,6 +10,7 @@ import { DocumentsSource } from './sources/documents.js';
 import { TRANSFORMS, applyTransform, ROLLUP_OPS, rollupProblems } from './transforms.js';
 import { layerPathProblem, layerUrlStaticProblem } from './geo-join.js';
 import { ingestOf } from './provenance.js';
+import { validTimeProblem } from './temporal.js';
 import { beginRun, finishRun } from './lineage.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
@@ -67,6 +68,19 @@ export function validateFlow(flow) {
       if (c.allowOutside != null && typeof c.allowOutside !== 'boolean') errs.push(`Step ${s.id}: spatial_join allowOutside must be true or false`);
       if (c.maxBytes != null && !(typeof c.maxBytes === 'number' && Number.isFinite(c.maxBytes) && c.maxBytes > 0)) errs.push(`Step ${s.id}: spatial_join config.maxBytes must be a positive number of bytes`);
       if (c.timeoutMs != null && !(typeof c.timeoutMs === 'number' && Number.isFinite(c.timeoutMs) && c.timeoutMs > 0)) errs.push(`Step ${s.id}: spatial_join config.timeoutMs must be a positive number of milliseconds`);
+    }
+    if (s.type === 'graph' && s.config?.mapping && typeof s.config.mapping === 'object') {
+      for (const [topic, spec] of Object.entries(s.config.mapping)) {
+        if (!spec || typeof spec !== 'object') continue;
+        for (const n of spec.nodes || []) {
+          const p = validTimeProblem(n?.validTime, `Step ${s.id} ${topic} ${n?.label || 'node'}`);
+          if (p) errs.push(p);
+        }
+        for (const e of [...(spec.edges || []), spec.asEdge].filter(Boolean)) {
+          const p = validTimeProblem(e?.validTime, `Step ${s.id} ${topic} ${e?.type || 'edge'}`);
+          if (p) errs.push(p);
+        }
+      }
     }
     if (LLM_KINDS.includes(s.type)) errs.push(...validateLlmStep(s));
   }

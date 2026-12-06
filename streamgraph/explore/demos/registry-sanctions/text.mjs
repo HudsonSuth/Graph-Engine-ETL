@@ -74,6 +74,18 @@ export function toIsoDate(value) {
   return null;
 }
 
+/** ISO dateTime when the source has a time, otherwise midnight UTC of toIsoDate. Null when neither parses. */
+export function toIsoDateTime(value) {
+  const s = String(value || '').trim();
+  if (!s) return null;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const t = new Date(s);
+    return Number.isNaN(t.getTime()) ? null : t.toISOString();
+  }
+  const day = toIsoDate(s);
+  return day ? `${day}T00:00:00.000Z` : null;
+}
+
 const US_STATE = new Set('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY'.split(' '));
 
 const COUNTRY_NAME = {

@@ -1,6 +1,7 @@
 // Embedded property graph on SQLite (node:sqlite, built into Node 22+).
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { TEMPORAL_WRONG, contentKey } from './temporal.js';
 
 export const nodeId = (label, key) => `${label}:${key}`;
 export const edgeId = (type, from, to) => `${from}-[${type}]->${to}`;
@@ -18,7 +19,15 @@ export class GraphStore {
       CREATE TABLE IF NOT EXISTS pipeline_runs(
         run_id TEXT PRIMARY KEY, flow_id TEXT, flow_hash TEXT, started_at TEXT, ended_at TEXT, status TEXT,
         inputs TEXT, outputs TEXT, counts TEXT, shacl_mode TEXT, shacl_violations INTEGER, shacl_rejected INTEGER, error TEXT);
-      CREATE INDEX IF NOT EXISTS pipeline_runs_flow ON pipeline_runs(flow_id, flow_hash);`);
+      CREATE INDEX IF NOT EXISTS pipeline_runs_flow ON pipeline_runs(flow_id, flow_hash);
+      CREATE TABLE IF NOT EXISTS temporal_current(id TEXT PRIMARY KEY, kind TEXT NOT NULL, tx_from TEXT NOT NULL, run_id TEXT);
+      CREATE TABLE IF NOT EXISTS temporal_versions(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, label TEXT, key TEXT,
+        type TEXT, src TEXT, dst TEXT, props TEXT NOT NULL, valid_from TEXT, valid_to TEXT,
+        tx_from TEXT NOT NULL, tx_to TEXT NOT NULL, run_id TEXT);
+      CREATE INDEX IF NOT EXISTS temporal_versions_id ON temporal_versions(id, tx_from);
+      CREATE INDEX IF NOT EXISTS temporal_versions_src ON temporal_versions(src);
+      CREATE INDEX IF NOT EXISTS temporal_versions_dst ON temporal_versions(dst);`);
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
     this.epoch = this.db.prepare("SELECT v FROM meta WHERE k='epoch'").get()?.v || this.#newEpoch();
@@ -44,54 +53,109 @@ export class GraphStore {
   // `onCreate` is this store's create-only path. Props are one JSON blob, so there is no SQL `ON CREATE SET`
   // column: keys in `onCreate` are copied in only when the row is inserted. An existing row keeps them unless `props`
   // sets the same key (an explicit value wins on create and on update).
+  // A re-load that only moves transaction stamps (ingested_at, last_ingested_at, source_run, source_runs) updates the
+  // row and does not append history or a change-log row. A change to any other property, including valid time, keeps
+  // the previous version in temporal_versions before the row is overwritten.
   upsertNode(id, label, key, props = {}, opts = {}) {
-    const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
-    const prev = row ? JSON.parse(row.props) : null;
-    const merged = { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
-    this.#check(id, label, key, merged);
-    this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
-      .run(id, label, String(key), JSON.stringify(merged));
-    this.#log('node', 'upsert', id, { label, key: String(key), props: merged });
-    this.version++; return id;
+    return this.#commitNode(id, label, key, props, opts);
   }
   upsertEdge(type, src, dst, props = {}, opts = {}) {
+    return this.#commitEdge(type, src, dst, props, opts);
+  }
+  /** Wiki import (src/wiki/sync.js): like upsertNode/upsertEdge but REPLACES props instead of merging, so a field removed
+   *  from a Markdown note disappears from the graph on re-import. A real change is still kept in temporal_versions. */
+  replaceNode(id, label, key, props = {}, opts = {}) {
+    return this.#commitNode(id, label, key, props, { ...opts, replace: true });
+  }
+  replaceEdge(type, src, dst, props = {}, opts = {}) {
+    return this.#commitEdge(type, src, dst, props, { ...opts, replace: true });
+  }
+  #txAt(opts) { return opts.txAt || new Date().toISOString(); }
+  #runOf(opts, props) {
+    if (opts.runId != null) return opts.runId;
+    return typeof props?.source_run === 'string' ? props.source_run : null;
+  }
+  #clock(id) {
+    const r = this.db.prepare('SELECT id, kind, tx_from, run_id FROM temporal_current WHERE id=?').get(id);
+    return r && { id: r.id, kind: r.kind, tx_from: r.tx_from, run_id: r.run_id };
+  }
+  #setClock(id, kind, tx, runId) {
+    this.db.prepare('INSERT INTO temporal_current(id,kind,tx_from,run_id) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, tx_from=excluded.tx_from, run_id=excluded.run_id')
+      .run(id, kind, tx, runId);
+  }
+  #dropClock(id) { this.db.prepare('DELETE FROM temporal_current WHERE id=?').run(id); }
+  #archive(kind, row, txTo) {
+    if (TEMPORAL_WRONG()) return;
+    const clock = this.#clock(row.id);
+    const txFrom = clock?.tx_from || row.props?.ingested_at || row.props?.last_ingested_at || '1970-01-01T00:00:00.000Z';
+    const runId = clock?.run_id ?? (typeof row.props?.source_run === 'string' ? row.props.source_run : null);
+    this.db.prepare(`INSERT INTO temporal_versions(kind,id,label,key,type,src,dst,props,valid_from,valid_to,tx_from,tx_to,run_id)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+      kind, row.id, row.label ?? null, row.key ?? null, row.type ?? null, row.from ?? null, row.to ?? null,
+      JSON.stringify(row.props || {}), row.props?.valid_from ?? null, row.props?.valid_to ?? null, txFrom, txTo, runId,
+    );
+  }
+  #commitNode(id, label, key, props, opts = {}) {
+    const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
+    const prev = row ? JSON.parse(row.props) : null;
+    const merged = opts.replace ? { ...props } : { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
+    this.#check(id, label, key, merged);
+    const tx = this.#txAt(opts);
+    if (prev && JSON.stringify(prev) === JSON.stringify(merged)) return id;
+    const contentChanged = !prev || contentKey(prev) !== contentKey(merged);
+    if (contentChanged && prev) this.#archive('node', { id, label, key, props: prev }, tx);
+    this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, key=excluded.key, props=excluded.props')
+      .run(id, label, String(key), JSON.stringify(merged));
+    if (contentChanged) {
+      this.#setClock(id, 'node', tx, this.#runOf(opts, merged));
+      this.#log('node', 'upsert', id, { label, key: String(key), props: merged });
+    }
+    this.version++;
+    return id;
+  }
+  #commitEdge(type, src, dst, props, opts = {}) {
     const id = edgeId(type, src, dst);
     const row = this.db.prepare('SELECT props FROM edges WHERE id=?').get(id);
     const prev = row ? JSON.parse(row.props) : null;
-    const merged = { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
+    const merged = opts.replace ? { ...props } : { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
     this.#checkEdge(id, type, src, dst, merged);
+    const tx = this.#txAt(opts);
+    if (prev && JSON.stringify(prev) === JSON.stringify(merged)) return id;
+    const contentChanged = !prev || contentKey(prev) !== contentKey(merged);
+    if (contentChanged && prev) this.#archive('edge', { id, type, from: src, to: dst, props: prev }, tx);
     this.db.prepare('INSERT INTO edges(id,type,src,dst,props) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
       .run(id, type, src, dst, JSON.stringify(merged));
-    this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props: merged });
-    this.version++; return id;
-  }
-  /** Wiki import (src/wiki/sync.js): like upsertNode/upsertEdge but REPLACES props instead of merging, so a field removed
-   *  from a Markdown note disappears from the graph on re-import. Logged as a normal upsert, so sync-out, history and Kafka see it. */
-  replaceNode(id, label, key, props = {}) {
-    this.#check(id, label, key, props);
-    this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, key=excluded.key, props=excluded.props')
-      .run(id, label, String(key), JSON.stringify(props));
-    this.#log('node', 'upsert', id, { label, key: String(key), props });
-    this.version++; return id;
-  }
-  replaceEdge(type, src, dst, props = {}) {
-    const id = edgeId(type, src, dst);
-    this.#checkEdge(id, type, src, dst, props);
-    this.db.prepare('INSERT INTO edges(id,type,src,dst,props) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props').run(id, type, src, dst, JSON.stringify(props));
-    this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props });
-    this.version++; return id;
+    if (contentChanged) {
+      this.#setClock(id, 'edge', tx, this.#runOf(opts, merged));
+      this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props: merged });
+    }
+    this.version++;
+    return id;
   }
   deleteNode(id) {
-    for (const e of this.db.prepare('SELECT id,type,src,dst FROM edges WHERE src=? OR dst=?').all(id, id)) this.#log('edge', 'delete', e.id, { type: e.type, ...this.#ends(e.src, e.dst) });
-    const n = this.db.prepare('SELECT label,key FROM nodes WHERE id=?').get(id);
-    if (n) this.#log('node', 'delete', id, { label: n.label, key: n.key });
+    const tx = new Date().toISOString();
+    for (const e of this.db.prepare('SELECT * FROM edges WHERE src=? OR dst=?').all(id, id).map(r => this.#e(r))) {
+      this.#archive('edge', e, tx);
+      this.#dropClock(e.id);
+      this.#log('edge', 'delete', e.id, { type: e.type, ...this.#ends(e.from, e.to) });
+    }
+    const n = this.getNode(id);
+    if (n) {
+      this.#archive('node', n, tx);
+      this.#dropClock(n.id);
+      this.#log('node', 'delete', id, { label: n.label, key: n.key });
+    }
     this.db.prepare('DELETE FROM edges WHERE src=? OR dst=?').run(id, id);
     const r = this.db.prepare('DELETE FROM nodes WHERE id=?').run(id);
     this.version++; return r.changes > 0;
   }
   deleteEdge(id) {
-    const e = this.db.prepare('SELECT type,src,dst FROM edges WHERE id=?').get(id);
-    if (e) this.#log('edge', 'delete', id, { type: e.type, ...this.#ends(e.src, e.dst) });
+    const e = this.getEdge(id);
+    if (e) {
+      this.#archive('edge', e, new Date().toISOString());
+      this.#dropClock(id);
+      this.#log('edge', 'delete', id, { type: e.type, ...this.#ends(e.from, e.to) });
+    }
     const r = this.db.prepare('DELETE FROM edges WHERE id=?').run(id); this.version++; return r.changes > 0;
   }
   hasNode(id) { return !!this.db.prepare('SELECT 1 FROM nodes WHERE id=?').get(id); }
@@ -101,9 +165,29 @@ export class GraphStore {
   nodes(label) { return (label ? this.db.prepare('SELECT * FROM nodes WHERE label=?').all(label) : this.db.prepare('SELECT * FROM nodes').all()).map(r => this.#n(r)); }
   edges() { return this.db.prepare('SELECT * FROM edges').all().map(r => this.#e(r)); }
   counts() { return { nodes: this.db.prepare('SELECT count(*) c FROM nodes').get().c, edges: this.db.prepare('SELECT count(*) c FROM edges').get().c }; }
-  // Wipes the working graph and its change log. Pipeline run records stay: a new run must not erase the history
-  // of the runs that wrote the previous graph. Callers that need an empty lineage file start a new database.
-  clear() { this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes;'); this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++; }
+  // Wipes the working graph, its change log and its bitemporal versions. Pipeline run records stay: a new run
+  // must not erase the history of the runs that wrote the previous graph. Callers that need an empty lineage file
+  // start a new database.
+  clear() {
+    this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current;');
+    this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++;
+  }
+  currentClock(id) { return this.#clock(id); }
+  versions(id) {
+    return this.db.prepare('SELECT * FROM temporal_versions WHERE id=? ORDER BY tx_from, seq').all(id).map(r => this.#version(r));
+  }
+  edgeIdsTouching(nodeId) {
+    const cur = this.db.prepare('SELECT id FROM edges WHERE src=? OR dst=?').all(nodeId, nodeId).map(r => r.id);
+    const old = this.db.prepare("SELECT DISTINCT id FROM temporal_versions WHERE kind='edge' AND (src=? OR dst=?)").all(nodeId, nodeId).map(r => r.id);
+    return [...new Set([...cur, ...old])];
+  }
+  #version(r) {
+    return {
+      kind: r.kind, id: r.id, label: r.label, key: r.key, type: r.type, from: r.src, to: r.dst,
+      props: JSON.parse(r.props), valid_from: r.valid_from, valid_to: r.valid_to,
+      tx_from: r.tx_from, tx_to: r.tx_to, run_id: r.run_id, current: false,
+    };
+  }
   close() { this.db.close(); }
 
   saveRun(run) {
