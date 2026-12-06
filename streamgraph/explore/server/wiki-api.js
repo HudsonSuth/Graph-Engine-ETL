@@ -139,5 +139,48 @@ export function wikiApi(ex) {
       return r;
     },
     async ingestRdf(as, { vault, text, format = 'turtle' } = {}) { await requireAdmin(as); return W().ingest(vault, String(text || ''), { format }); },
+    async extractConfig(as, { vault, extract } = {}) {
+      const w = W(); if (!w.vaults.has(vault)) throw fail(404, `no wiki vault "${vault}"`);
+      if (extract) { await requireAdmin(as); return w.setExtract(vault, extract); }
+      return w.extractConfig(vault);
+    },
+    async extract(as, { vault, force = false } = {}) {
+      await requireAdmin(as);
+      const w = W(); if (!w.vaults.has(vault)) throw fail(404, `no wiki vault "${vault}"`);
+      const llm = w.llm || {};
+      return w.extract(vault, { harness: llm.harness, engine: llm.engine, subject: as.subjectId, force });
+    },
+    async extracts(as, { vault = null } = {}) {
+      const w = W();
+      const out = [];
+      for (const r of w.pendingExtracts(vault)) {
+        const x = w.find({ vault: r.vault, path: r.path });
+        const v = x ? await view(as, x, { body: true, bodyMax: 4000 }) : null;
+        if (x && !v) continue; // type not readable
+        const body = v?.body && v.body !== MASK ? v.body : '';
+        const off = r.evidence?.offset ?? -1, q = r.evidence?.quote || '';
+        const highlight = body && off >= 0 ? { before: body.slice(Math.max(0, off - 80), off), quote: q, after: body.slice(off + q.length, off + q.length + 80) } : { quote: q };
+        out.push({
+          id: r.id, vault: r.vault, path: r.path, sha256: r.sha256, kind: r.kind, type: r.type,
+          name: r.name || null, from: r.from || null, to: r.to || null, field: r.field || null,
+          evidence: r.evidence, highlight, status: r.status, generated: r.generated, extractedBy: r.extractedBy,
+          runId: r.runId, sources: r.sources, badge: 'AI-extracted',
+        });
+      }
+      return { pending: out, writeBack: 'accept-only', sourceOfTruth: 'markdown' };
+    },
+    async reviewExtract(as, body = {}) {
+      const vault = body.vault; if (!vault) throw fail(400, 'vault is required');
+      const w = W(); if (!w.vaults.has(vault)) throw fail(404, `no wiki vault "${vault}"`);
+      const want = body.decision === 'yes' || body.decision === 'approve' ? 'accept' : body.decision;
+      if (want === 'accept' || want === 'accept-all' || want === 'accept_all') {
+        if (!as.human || !as.humanActor) throw fail(403, 'Only a recognised human (wiki.humanSubjects) can accept an extracted candidate from the UI; agents and "Test as" previews cannot.');
+      }
+      return w.reviewExtract(vault, {
+        id: body.id, ids: body.ids, path: body.path, decision: body.decision, patch: body.patch || null, note: body.note,
+        actor: as.human ? as.humanActor : as.actor, allowHuman: !!as.human, expectedSha: body.expectedSha || null,
+      });
+    },
   };
 }
+
