@@ -18,8 +18,15 @@ export class GraphStore {
       CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT);
       CREATE TABLE IF NOT EXISTS pipeline_runs(
         run_id TEXT PRIMARY KEY, flow_id TEXT, flow_hash TEXT, started_at TEXT, ended_at TEXT, status TEXT,
-        inputs TEXT, outputs TEXT, counts TEXT, shacl_mode TEXT, shacl_violations INTEGER, shacl_rejected INTEGER, error TEXT);
+        inputs TEXT, outputs TEXT, counts TEXT, shacl_mode TEXT, shacl_violations INTEGER, shacl_rejected INTEGER, error TEXT,
+        quality TEXT, watermarks TEXT, resumed_from TEXT);
       CREATE INDEX IF NOT EXISTS pipeline_runs_flow ON pipeline_runs(flow_id, flow_hash);
+      CREATE TABLE IF NOT EXISTS run_checkpoints(
+        flow_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, origin_run_id TEXT NOT NULL, flow_hash TEXT NOT NULL,
+        batches INTEGER NOT NULL, cursors TEXT NOT NULL, rollup TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS source_watermarks(
+        flow_id TEXT NOT NULL, step_id TEXT NOT NULL, cursor TEXT NOT NULL, run_id TEXT, updated_at TEXT,
+        PRIMARY KEY (flow_id, step_id));
       CREATE TABLE IF NOT EXISTS temporal_current(id TEXT PRIMARY KEY, kind TEXT NOT NULL, tx_from TEXT NOT NULL, run_id TEXT);
       CREATE TABLE IF NOT EXISTS temporal_versions(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, id TEXT NOT NULL, label TEXT, key TEXT,
@@ -28,11 +35,19 @@ export class GraphStore {
       CREATE INDEX IF NOT EXISTS temporal_versions_id ON temporal_versions(id, tx_from);
       CREATE INDEX IF NOT EXISTS temporal_versions_src ON temporal_versions(src);
       CREATE INDEX IF NOT EXISTS temporal_versions_dst ON temporal_versions(dst);`);
+    this.#ensureRunColumns();
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
     this.epoch = this.db.prepare("SELECT v FROM meta WHERE k='epoch'").get()?.v || this.#newEpoch();
   }
   #newEpoch() { const e = randomUUID(); this.db.prepare("INSERT INTO meta(k,v) VALUES('epoch',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(e); return e; }
+  // Databases created before quality gates and cursors are missing the extra run columns. New files get them from CREATE TABLE.
+  #ensureRunColumns() {
+    const cols = new Set(this.db.prepare('PRAGMA table_info(pipeline_runs)').all().map(c => c.name));
+    if (!cols.has('quality')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN quality TEXT');
+    if (!cols.has('watermarks')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN watermarks TEXT');
+    if (!cols.has('resumed_from')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN resumed_from TEXT');
+  }
   #log(kind, op, id, data) { this.db.prepare('INSERT INTO changes(kind,op,id,data) VALUES(?,?,?,?)').run(kind, op, id, JSON.stringify(data)); }
   #ends(src, dst) { const a = this.db.prepare('SELECT label,key FROM nodes WHERE id=?'); const f = a.get(src), t = a.get(dst); return { from: f && { label: f.label, key: f.key }, to: t && { label: t.label, key: t.key } }; }
   maxSeq() { return Math.max(this.db.prepare('SELECT coalesce(max(seq),0) m FROM changes').get().m, this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='changes'").get()?.seq || 0); }
@@ -165,11 +180,11 @@ export class GraphStore {
   nodes(label) { return (label ? this.db.prepare('SELECT * FROM nodes WHERE label=?').all(label) : this.db.prepare('SELECT * FROM nodes').all()).map(r => this.#n(r)); }
   edges() { return this.db.prepare('SELECT * FROM edges').all().map(r => this.#e(r)); }
   counts() { return { nodes: this.db.prepare('SELECT count(*) c FROM nodes').get().c, edges: this.db.prepare('SELECT count(*) c FROM edges').get().c }; }
-  // Wipes the working graph, its change log and its bitemporal versions. Pipeline run records stay: a new run
-  // must not erase the history of the runs that wrote the previous graph. Callers that need an empty lineage file
-  // start a new database.
+  // Wipes the working graph, its change log, its bitemporal versions, and the incremental checkpoint and
+  // watermarks (they point at rows that are gone). Pipeline run records stay: a new run must not erase the
+  // history of the runs that wrote the previous graph. Callers that need an empty lineage file start a new database.
   clear() {
-    this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current;');
+    this.db.exec('DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current; DELETE FROM run_checkpoints; DELETE FROM source_watermarks;');
     this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++;
   }
   currentClock(id) { return this.#clock(id); }
@@ -192,14 +207,18 @@ export class GraphStore {
 
   saveRun(run) {
     const shacl = run.shacl || {};
-    this.db.prepare(`INSERT INTO pipeline_runs(run_id,flow_id,flow_hash,started_at,ended_at,status,inputs,outputs,counts,shacl_mode,shacl_violations,shacl_rejected,error)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+    this.db.prepare(`INSERT INTO pipeline_runs(run_id,flow_id,flow_hash,started_at,ended_at,status,inputs,outputs,counts,shacl_mode,shacl_violations,shacl_rejected,error,quality,watermarks,resumed_from)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(run_id) DO UPDATE SET flow_id=excluded.flow_id, flow_hash=excluded.flow_hash, started_at=excluded.started_at,
         ended_at=excluded.ended_at, status=excluded.status, inputs=excluded.inputs, outputs=excluded.outputs, counts=excluded.counts,
-        shacl_mode=excluded.shacl_mode, shacl_violations=excluded.shacl_violations, shacl_rejected=excluded.shacl_rejected, error=excluded.error`)
+        shacl_mode=excluded.shacl_mode, shacl_violations=excluded.shacl_violations, shacl_rejected=excluded.shacl_rejected, error=excluded.error,
+        quality=excluded.quality, watermarks=excluded.watermarks, resumed_from=excluded.resumed_from`)
       .run(run.runId, run.flowId ?? null, run.flowHash, run.startedAt, run.endedAt ?? null, run.status,
         JSON.stringify(run.inputs || []), JSON.stringify(run.outputs || []), JSON.stringify(run.counts || {}),
-        shacl.mode || 'off', shacl.violations || 0, shacl.rejected || 0, run.error ?? null);
+        shacl.mode || 'off', shacl.violations || 0, shacl.rejected || 0, run.error ?? null,
+        run.quality ? JSON.stringify(run.quality) : null,
+        run.watermarks ? JSON.stringify(run.watermarks) : null,
+        run.resumedFrom ?? null);
   }
   deleteRun(runId) { this.db.prepare('DELETE FROM pipeline_runs WHERE run_id=?').run(runId); }
   getRun(runId) { const r = this.db.prepare('SELECT * FROM pipeline_runs WHERE run_id=?').get(runId); return r && this.#run(r); }
@@ -217,8 +236,42 @@ export class GraphStore {
       inputs: JSON.parse(r.inputs || '[]'), outputs: JSON.parse(r.outputs || '[]'), counts: JSON.parse(r.counts || '{}'),
       shacl: { mode: r.shacl_mode || 'off', violations: r.shacl_violations || 0, rejected: r.shacl_rejected || 0 },
       error: r.error,
+      quality: r.quality ? JSON.parse(r.quality) : null,
+      watermarks: r.watermarks ? JSON.parse(r.watermarks) : null,
+      resumedFrom: r.resumed_from || null,
     };
   }
+
+  saveCheckpoint(cp) {
+    this.db.prepare(`INSERT INTO run_checkpoints(flow_id, run_id, origin_run_id, flow_hash, batches, cursors, rollup, updated_at)
+      VALUES(?,?,?,?,?,?,?,?)
+      ON CONFLICT(flow_id) DO UPDATE SET run_id=excluded.run_id, origin_run_id=excluded.origin_run_id, flow_hash=excluded.flow_hash,
+        batches=excluded.batches, cursors=excluded.cursors, rollup=excluded.rollup, updated_at=excluded.updated_at`)
+      .run(cp.flowId, cp.runId, cp.originRunId, cp.flowHash, cp.batches, JSON.stringify(cp.cursors || {}), JSON.stringify(cp.rollup || {}), cp.updatedAt);
+  }
+  getCheckpoint(flowId) {
+    const r = this.db.prepare('SELECT * FROM run_checkpoints WHERE flow_id=?').get(flowId);
+    if (!r) return null;
+    return {
+      flowId: r.flow_id, runId: r.run_id, originRunId: r.origin_run_id, flowHash: r.flow_hash, batches: r.batches,
+      cursors: JSON.parse(r.cursors || '{}'), rollup: JSON.parse(r.rollup || '{}'), updatedAt: r.updated_at,
+    };
+  }
+  deleteCheckpoint(flowId) { this.db.prepare('DELETE FROM run_checkpoints WHERE flow_id=?').run(flowId); }
+  saveWatermarks(flowId, marks, runId) {
+    const stmt = this.db.prepare(`INSERT INTO source_watermarks(flow_id, step_id, cursor, run_id, updated_at)
+      VALUES(?,?,?,?,?) ON CONFLICT(flow_id, step_id) DO UPDATE SET cursor=excluded.cursor, run_id=excluded.run_id, updated_at=excluded.updated_at`);
+    const at = new Date().toISOString();
+    for (const [stepId, cursor] of Object.entries(marks || {})) {
+      if (!cursor || cursor.value == null) continue;
+      stmt.run(flowId, stepId, JSON.stringify(cursor), runId ?? null, at);
+    }
+  }
+  watermarks(flowId) {
+    const rows = this.db.prepare('SELECT step_id, cursor FROM source_watermarks WHERE flow_id=?').all(flowId);
+    return Object.fromEntries(rows.map(r => [r.step_id, JSON.parse(r.cursor)]));
+  }
+  deleteWatermarks(flowId) { this.db.prepare('DELETE FROM source_watermarks WHERE flow_id=?').run(flowId); }
 
   schema() {
     const labels = {}, edgeTypes = {};

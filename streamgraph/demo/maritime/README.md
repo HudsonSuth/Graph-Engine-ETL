@@ -66,6 +66,10 @@ Open http://127.0.0.1:8090 on the PC running the app.
 
 Optional: **Clean up** can treat `sog` as a number, but it is not required. **Send data out** can sync the graph to Neo4j once that service is running.
 
+## Quality checks
+
+`flow.json` in this folder is the same five files run as a batch. Expectations are the counts, ranges, and the 1 January 2018 timestamp window measured from these CSVs. A block failure writes nothing. The loader still omits `IS_TYPE` when `vessel_type` is not in `vessel_types.csv` (8 vessels in this pack), so the flow does not emit that edge and the referential check stays on `REPORTED_BY` and `NEAR_PORT`.
+
 ## What this pack does not do
 
 - It is not a live AIS feed. The studio’s **Live feed** source type is Kafka. Flink here measures changes already in the graph after you start stream processing.

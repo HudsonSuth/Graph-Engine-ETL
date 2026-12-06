@@ -1,0 +1,60 @@
+{
+  "id": "maritime-ais",
+  "name": "maritime-ais",
+  "expectations": [
+    { "id": "vessels-rows", "dataset": "vessels", "severity": "block", "count": { "min": 531, "max": 531 } },
+    { "id": "positions-rows", "dataset": "positions", "severity": "block", "count": { "min": 4000, "max": 4000 } },
+    { "id": "ports-rows", "dataset": "ports", "severity": "block", "count": { "min": 16, "max": 16 } },
+    { "id": "types-rows", "dataset": "types", "severity": "block", "count": { "min": 18, "max": 18 } },
+    { "id": "watch-rows", "dataset": "watchlist", "severity": "block", "count": { "min": 250, "max": 250 } },
+    { "id": "vessel-nodes", "entity": "Vessel", "severity": "block", "count": { "min": 781, "max": 781 } },
+    { "id": "position-nodes", "entity": "Position", "severity": "block", "count": { "min": 4000, "max": 4000 } },
+    { "id": "port-nodes", "entity": "Port", "severity": "block", "count": { "min": 16, "max": 16 } },
+    { "id": "type-nodes", "entity": "VesselType", "severity": "block", "count": { "min": 18, "max": 18 } },
+    { "id": "vessels-change", "dataset": "vessels", "severity": "warn", "change": { "maxRatio": 0.5 } },
+    { "id": "mmsi-present", "dataset": "vessels", "severity": "block", "nullRate": { "field": "mmsi", "max": 0 } },
+    { "id": "ping-present", "dataset": "positions", "severity": "block", "nullRate": { "field": "ping_id", "max": 0 } },
+    { "id": "vessel-name", "dataset": "vessels", "severity": "block", "nullRate": { "field": "name", "max": 0 } },
+    { "id": "mmsi-unique", "dataset": "vessels", "severity": "block", "unique": { "field": "mmsi" } },
+    { "id": "ping-unique", "dataset": "positions", "severity": "block", "unique": { "field": "ping_id" } },
+    { "id": "port-unique", "dataset": "ports", "severity": "block", "unique": { "field": "port_id" } },
+    { "id": "type-unique", "dataset": "types", "severity": "block", "unique": { "field": "vessel_type" } },
+    { "id": "watch-unique", "dataset": "watchlist", "severity": "block", "unique": { "field": "watchlist_id" } },
+    { "id": "nav-status", "dataset": "positions", "severity": "warn", "allowed": { "field": "nav_status", "values": ["Under way using engine", "Moored", "At anchor", "Not defined", "Engaged in fishing", "Restricted maneuverability", "Under way sailing"] } },
+    { "id": "vessel-lat", "dataset": "vessels", "severity": "block", "range": { "field": "lat", "min": 36, "max": 40 } },
+    { "id": "vessel-lon", "dataset": "vessels", "severity": "block", "range": { "field": "lon", "min": -78, "max": -74 } },
+    { "id": "position-lat", "dataset": "positions", "severity": "block", "range": { "field": "lat", "min": 36, "max": 40 } },
+    { "id": "position-lon", "dataset": "positions", "severity": "block", "range": { "field": "lon", "min": -78, "max": -74 } },
+    { "id": "port-lat", "dataset": "ports", "severity": "block", "range": { "field": "lat", "min": 36, "max": 42 } },
+    { "id": "port-lon", "dataset": "ports", "severity": "block", "range": { "field": "lon", "min": -78, "max": -72 } },
+    { "id": "endpoints", "severity": "block", "referential": true },
+    { "id": "position-day", "dataset": "positions", "severity": "block", "freshness": { "field": "ts", "notBefore": "2018-01-01T00:00:00.000Z", "notAfter": "2018-01-02T00:00:00.000Z" } }
+  ],
+  "steps": [
+    { "id": "types", "type": "file", "config": { "path": "vessel_types.csv", "topic": "types" } },
+    { "id": "ports", "type": "file", "config": { "path": "ports.csv", "topic": "ports" } },
+    { "id": "vessels", "type": "file", "config": { "path": "vessels.csv", "topic": "vessels" } },
+    { "id": "watchlist", "type": "file", "config": { "path": "vessel_watchlist.csv", "topic": "watchlist" } },
+    { "id": "positions", "type": "file", "config": { "path": "positions.csv", "topic": "positions" } },
+    { "id": "graph", "type": "graph", "config": { "mapping": {
+      "types": { "nodes": [{ "label": "VesselType", "key": "vessel_type", "props": { "name": "name" } }] },
+      "ports": { "nodes": [{ "label": "Port", "key": "port_id", "props": { "name": "name", "lat": "lat", "lon": "lon" } }] },
+      "vessels": { "nodes": [{ "label": "Vessel", "key": "mmsi", "props": { "name": "name", "lat": "lat", "lon": "lon", "imo": "imo", "callsign": "callsign", "vessel_type": "vessel_type" } }] },
+      "watchlist": { "nodes": [{ "label": "Vessel", "key": "watchlist_id", "props": { "name": "name" } }] },
+      "positions": {
+        "nodes": [{ "label": "Position", "key": "ping_id", "props": { "mmsi": "mmsi", "lat": "lat", "lon": "lon", "ts": "ts", "sog": "sog", "nav_status": "nav_status" }, "validTime": { "at": "ts" } }],
+        "edges": [
+          { "type": "REPORTED_BY", "from": { "label": "Position", "key": "ping_id" }, "to": { "label": "Vessel", "key": "mmsi" }, "validTime": { "at": "ts" } },
+          { "type": "NEAR_PORT", "from": { "label": "Position", "key": "ping_id" }, "to": { "label": "Port", "key": "port_id" }, "validTime": { "at": "ts" } }
+        ]
+      }
+    } } }
+  ],
+  "links": [
+    { "from": "types", "to": "graph" },
+    { "from": "ports", "to": "graph" },
+    { "from": "vessels", "to": "graph" },
+    { "from": "watchlist", "to": "graph" },
+    { "from": "positions", "to": "graph" }
+  ]
+}
