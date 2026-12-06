@@ -198,8 +198,7 @@ deleted and created again, so the edge row is new, but the properties copied acr
 `ingested_at`. A mirror stays stable because the graph props stay stable, not because those sinks keep a first-seen
 column.
 
-A re-poll still appends a change-log row. `last_ingested_at` changes, so the upsert is not a no-op. What no longer
-moves is `ingested_at`.
+A re-poll still moves `last_ingested_at`. It does not append a change-log row when that, `source_run` and `source_runs` are the only differences. `ingested_at` stays put. Valid time, when a mapping declares it, is a different clock. See [temporal.md](temporal.md).
 
 ## Limits and known gaps
 
@@ -216,7 +215,7 @@ moves is `ingested_at`.
   not a list. There is no "all matches" output.
 - **H3 only.** MGRS binning would reuse `cellOf('mgrs', …)` from `explore/shared/geo.js` but is not exposed as a step.
 - **Polls still rewrite `last_ingested_at`.** The first-seen time stays put, and the per-update time does not. A polled
-  source that re-sends the same row still updates the node and still appends a change-log entry.
+  source that re-sends the same row updates the node. It does not append a change-log entry for that timestamp alone.
 
 ## Tests
 

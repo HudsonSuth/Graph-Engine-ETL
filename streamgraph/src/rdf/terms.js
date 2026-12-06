@@ -24,6 +24,15 @@ export const PROVENANCE_PROPS = Object.freeze([
   'source_run', 'source_runs',
 ]);
 
+// schema.org datatype properties. OWL-Time hasBeginning / hasEnd point at Instant nodes, so they
+// are not used for these literal bounds. Transaction time stays in the SQLite version row.
+export const TEMPORAL_PREDICATES = Object.freeze({
+  valid_from: 'https://schema.org/validFrom',
+  valid_to: 'https://schema.org/validThrough',
+});
+
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
 const enc = s => encodeURIComponent(String(s)).replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
 
 export const nodeIri = (label, key) => `${NS}node:${enc(label)}:${enc(key)}`;
@@ -148,9 +157,12 @@ export function isScalar(v) {
   return typeof v === 'number' && Number.isFinite(v);
 }
 
-export function literalOf(v) {
+export function literalOf(v, name) {
   if (typeof v === 'boolean') return literal(v ? 'true' : 'false', namedNode(XSD + 'boolean'));
   if (typeof v === 'number') return literal(String(v), namedNode(XSD + (Number.isInteger(v) ? 'integer' : 'double')));
+  if ((name === 'valid_from' || name === 'valid_to') && typeof v === 'string' && DATE_TIME.test(v)) {
+    return literal(v, namedNode(XSD + 'dateTime'));
+  }
   return literal(String(v));
 }
 
@@ -166,9 +178,12 @@ const q = (s, p, o) => quad(typeof s === 'string' ? namedNode(s) : s, typeof p =
 function writeFields(out, subject, name, value, mapped) {
   if (name === '_key' || name === '_sg_run') return;
   const values = Array.isArray(value) ? value.filter(isScalar) : (isScalar(value) ? [value] : []);
+  const preds = new Set([fieldIri(name)]);
+  if (mapped) preds.add(mapped);
+  if (TEMPORAL_PREDICATES[name]) preds.add(TEMPORAL_PREDICATES[name]);
   for (const item of values) {
-    out.push(q(subject, fieldIri(name), literalOf(item)));
-    if (mapped) out.push(q(subject, mapped, literalOf(item)));
+    const lit = literalOf(item, name);
+    for (const pred of preds) out.push(q(subject, pred, lit));
   }
 }
 

@@ -5,6 +5,7 @@ import { countryCode, countryFromEdgar, safeKey, shortHash } from './text.mjs';
 import { cleanCompany } from './duke-style.mjs';
 import { parseOfac, parseBis, parseFcc, parseGleif, parseEdgarTickers, parseEdgarSubmission } from './parse.mjs';
 import { resolveOrganizations } from './resolve.mjs';
+import { openInterval } from '../../../src/temporal.js';
 
 const COUNTRY_LABEL = {
   CN: 'China', HK: 'Hong Kong', US: 'United States', GB: 'United Kingdom', SG: 'Singapore',
@@ -15,6 +16,11 @@ const COUNTRY_LABEL = {
   NG: 'Nigeria', HU: 'Hungary', CO: 'Colombia', ID: 'Indonesia', PL: 'Poland',
 };
 
+function validity(list = {}) {
+  const from = list.validFrom !== undefined ? list.validFrom : list.date;
+  const to = list.validTo !== undefined ? list.validTo : list.end;
+  return openInterval(from, to);
+}
 function prov(sourceId, nativeId, retrieved) {
   const src = SOURCES[sourceId];
   return {
@@ -133,7 +139,7 @@ export function buildModel(parsed) {
       const p = prov(sourceId, nativeId, retrieved);
       if (!node.props.provenance.some(x => x.nativeId === p.nativeId)) node.props.provenance.push(p);
       const ident = identifierNode(list.scheme, list.value, sourceId, nativeId, { list: list.name });
-      addEdge('listed_on', id, ident, { list: list.name, program: list.program, date: list.date || '', provenance: [p] });
+      addEdge('listed_on', id, ident, { list: list.name, program: list.program, date: list.date || '', ...validity(list), provenance: [p] });
       for (const c of countries) {
         const cid = countryNode(c, sourceId, nativeId);
         if (cid) addEdge('located_in', id, cid, { provenance: [p] });
@@ -158,6 +164,7 @@ export function buildModel(parsed) {
         program: list.program,
         listed: list.date || '',
         countries: countries.filter(Boolean),
+        ...validity(list),
         provenance: [prov(sourceId, nativeId, retrieved)],
       },
     });
@@ -166,6 +173,7 @@ export function buildModel(parsed) {
       list: list.name,
       program: list.program,
       date: list.date || '',
+      ...validity(list),
       provenance: [prov(sourceId, nativeId, retrieved)],
     });
     for (const c of countries) {
@@ -219,6 +227,7 @@ export function buildModel(parsed) {
       name: 'BIS Entity List',
       program: row.federalRegister || 'Entity List',
       date: row.startDate || '',
+      end: row.endDate || '',
       scheme: 'el',
       value: row.id,
     };
@@ -257,6 +266,7 @@ export function buildModel(parsed) {
         list: 'GLEIF LEI',
         program: lei.type,
         date: row.published || '',
+        ...openInterval(row.published, null),
         provenance: [prov('ofac', row.uid, retrieved)],
       });
     }
@@ -277,6 +287,7 @@ export function buildModel(parsed) {
         name: 'GLEIF LEI',
         program: row.status || 'LEI',
         date: row.lastUpdate || row.initialRegistration || '',
+        validFrom: row.initialRegistrationAt || row.lastUpdateAt || '',
         scheme: 'lei',
         value: row.lei,
       },
@@ -290,6 +301,7 @@ export function buildModel(parsed) {
     addEdge('parent_of', parent, child, {
       relationship: rel.type || 'IS_DIRECTLY_CONSOLIDATED_BY',
       date: rel.start || '',
+      ...openInterval(rel.startAt || rel.start, rel.endAt),
       provenance: [prov('gleif', `${rel.childLei}->${rel.parentLei}`, retrieved)],
     });
   }
@@ -310,6 +322,7 @@ export function buildModel(parsed) {
         name: 'SEC EDGAR',
         program: row.sic || 'registrant',
         date: latest,
+        validFrom: '',
         scheme: 'cik',
         value: row.cikPadded,
       },

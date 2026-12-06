@@ -8,6 +8,7 @@ import { GraphStore } from '../graph.js';
 import { loadVault } from '../wiki/vault.js';
 import { mapVault } from '../wiki/mapper.js';
 import { applySlice } from '../wiki/sync.js';
+import { pingInterval } from '../temporal.js';
 
 export const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DATA = join(ROOT, 'demo/maritime');
@@ -53,14 +54,15 @@ export function loadMaritimeGraph() {
   for (const p of ports) graph.upsertNode(`Port:${p.port_id}`, 'Port', p.port_id, num(p));
   for (const v of vessels) graph.upsertNode(`Vessel:${v.mmsi}`, 'Vessel', v.mmsi, { ...num(v), ts: lastPing[v.mmsi] || t0 });
   for (const w of watch) graph.upsertNode(`Vessel:${w.watchlist_id}`, 'Vessel', w.watchlist_id, num(w));
-  for (const p of positions) graph.upsertNode(`Position:${p.ping_id}`, 'Position', p.ping_id, { ...num(p), name: `${p.ping_id} ${String(p.ts).slice(11, 16)}Z` });
+  for (const p of positions) graph.upsertNode(`Position:${p.ping_id}`, 'Position', p.ping_id, { ...num(p), name: `${p.ping_id} ${String(p.ts).slice(11, 16)}Z`, ...pingInterval(p) });
   const vesselIds = new Set(vessels.map(v => v.mmsi));
   const portIds = new Set(ports.map(p => p.port_id));
   const typeIds = new Set(types.map(t => t.vessel_type));
   for (const v of vessels) if (typeIds.has(v.vessel_type)) graph.upsertEdge('IS_TYPE', `Vessel:${v.mmsi}`, `VesselType:${v.vessel_type}`, {});
   for (const p of positions) {
-    if (vesselIds.has(p.mmsi)) graph.upsertEdge('REPORTED_BY', `Position:${p.ping_id}`, `Vessel:${p.mmsi}`, {});
-    if (p.port_id && portIds.has(p.port_id)) graph.upsertEdge('NEAR_PORT', `Position:${p.ping_id}`, `Port:${p.port_id}`, {});
+    const when = pingInterval(p);
+    if (vesselIds.has(p.mmsi)) graph.upsertEdge('REPORTED_BY', `Position:${p.ping_id}`, `Vessel:${p.mmsi}`, when);
+    if (p.port_id && portIds.has(p.port_id)) graph.upsertEdge('NEAR_PORT', `Position:${p.ping_id}`, `Port:${p.port_id}`, when);
   }
   for (const slug of ['maritime-kb', 'app-docs']) {
     const model = loadVault(join(ROOT, 'demo/wiki', slug), { slug });

@@ -16,6 +16,7 @@ import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
 import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
+import { asOf } from './temporal.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -151,6 +152,14 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         if (!id) return json(res, 400, { error: 'id is required' });
         const found = lineageOfNode(graph, id);
         if (!found.node) return json(res, 404, { error: 'node not found' });
+        return json(res, 200, found);
+      }
+      if (p === '/api/lineage/asof' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = asOf(graph, { id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx') });
+        if (found.error) return json(res, 400, { error: found.error });
+        if (!found.focus) return json(res, 404, { error: 'not found at that time' });
         return json(res, 200, found);
       }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
