@@ -45,13 +45,20 @@ function writeDoc(file, doc) {
 /** A trace the API and the file may keep. Drops message text. */
 export function publicTrace(raw, knownSecrets = []) {
   const redact = makeRedactor(knownSecrets);
-  const nodes = (raw.nodes || []).map(n => ({
-    node: String(n.node || ''),
-    type: String(n.type || ''),
-    ms: Number(n.ms) || 0,
-    status: String(n.status || ''),
-    ...(n.code ? { code: String(n.code).slice(0, 80) } : {}),
-  }));
+  const publicNode = (n) => {
+    const out = {
+      node: String(n.node || ''),
+      type: String(n.type || ''),
+      ms: Number(n.ms) || 0,
+      status: String(n.status || ''),
+      ...(n.code ? { code: String(n.code).slice(0, 80) } : {}),
+      ...(n.flow ? { flow: String(n.flow).slice(0, 120) } : {}),
+      ...(n.role ? { role: String(n.role).slice(0, 80) } : {}),
+    };
+    if (Array.isArray(n.children) && n.children.length) out.children = n.children.map(publicNode);
+    return out;
+  };
+  const nodes = (raw.nodes || []).map(publicNode);
   const out = {
     id: String(raw.id || ''),
     threadId: raw.threadId || null,

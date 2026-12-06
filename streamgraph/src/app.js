@@ -37,6 +37,7 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
     agentRunsFile: join(dir, 'agent-runs.json'),
     agentTraceFile: join(dir, 'agent-traces.json'),
     agentScheduleFile: join(dir, 'agent-schedules.json'),
+    agentMemoryFile: join(dir, 'agents', 'memory.db'),
   };
 }
 
@@ -183,5 +184,5 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
   app.port = server.address().port;
   log?.(`StreamGraph on http://${host.includes(':') ? `[${host}]` : host}:${app.port}${app.demo ? '  (demo simulator on)' : ''}`);
   if (runAtBoot) await app.run('continuous');
-  return { server, app, studio, close: async () => { app.agentScheduler?.stop(); try { const { closeAgentTools } = await import('./agents/tool-registry.js'); await closeAgentTools(app); } catch {} app.agentLocalVectors?.store?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); await kuzu?.close().catch(() => {}); } };
+  return { server, app, studio, close: async () => { app.agentScheduler?.stop(); try { const { closeAgentTools } = await import('./agents/tool-registry.js'); await closeAgentTools(app); } catch {} app.agentLocalVectors?.store?.close?.(); app.agentStore?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); await kuzu?.close().catch(() => {}); } };
 }
