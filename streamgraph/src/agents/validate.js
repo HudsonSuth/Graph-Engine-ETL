@@ -11,7 +11,7 @@ const AGENT_NODE_TYPES = new Set(['model', 'tools', 'retrieve', 'approve', 'sink
  * config.write: true, is a write step. Tool results and retrieved text are untrusted input (plan §9.1, A5.3).
  */
 export const WRITE_TOOLS = new Set(['remove_item', 'upsert_item', 'upsert_node', 'add_link', 'remove_link', 'set_property', 'save_view', 'set_layout', 'delete_view',
-  'wiki_write_note', 'wiki_append_log', 'wiki_verify', 'wiki_ingest', 'wiki_write_draft', 'graph_upsert', 'send_email', 'post_message', 'http_post']);
+  'wiki_write_note', 'wiki_append_log', 'wiki_verify', 'wiki_ingest', 'wiki_write_draft', 'graph_upsert', 'send_email', 'post_message', 'http_post', 'code_exec']);
 const WRITE_NODES = new Set(['wiki_write_draft', 'graph_upsert', 'sink']);
 const UNTRUSTED_NODES = new Set(['retrieve', 'tools']);
 
@@ -97,7 +97,8 @@ export function validateAgentFlow(flow) {
   return errs;
 }
 
-const isWriteNode = n => WRITE_NODES.has(n.type) || (n.type === 'tools' && (n.config.write === true || (Array.isArray(n.config.tools) && n.config.tools.some(t => WRITE_TOOLS.has(String(t))))));
+const EXEC_GATED = new Set(['code_exec']); // compiler always interrupts before code_exec (A8.3)
+const isWriteNode = n => WRITE_NODES.has(n.type) || (n.type === 'tools' && (n.config.write === true || (Array.isArray(n.config.tools) && n.config.tools.some(t => WRITE_TOOLS.has(String(t)) && !EXEC_GATED.has(String(t))))));
 
 /**
  * Plan L5: node config for wiki_write_draft and graph_upsert, tool allowlists, and A5.3: a step that reads untrusted

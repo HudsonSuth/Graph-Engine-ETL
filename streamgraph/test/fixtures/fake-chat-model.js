@@ -77,13 +77,15 @@ export class FakeChatModel extends BaseChatModel {
       if (last._getType() === 'human' || (loop && last._getType() === 'tool') || forced) {
         // [tool:name] is a fixture cue so an offline case can require one bound tool. It is not a quality score.
       const cue = /\[tool:([\w.-]+)\]/.exec(all);
-      const named = cue && tools.find(x => x.function.name === cue[1]);
-      const t = tools.find(x => x.function.name === forced) || named || tools[0];
-        const args = sample(t.function.parameters, lastText.slice(0, 40) || 'x');
+      const tname = x => x?.function?.name || x?.name;
+      const named = cue && tools.find(x => tname(x) === cue[1]);
+      const t = tools.find(x => tname(x) === forced) || named || tools[0];
+        const params = t.function?.parameters || t.parameters || {};
+        const args = sample(params, lastText.slice(0, 40) || 'x');
         // [route:name conf:0.4] is a fixture cue for structured {route, confidence} answers (the triage demo)
         const rc = /\[route:([\w-]+) conf:([\d.]+)\]/.exec(all);
         if (rc && args && typeof args === 'object') { if ('route' in args) args.route = rc[1]; if ('confidence' in args) args.confidence = Number(rc[2]); }
-        return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: t.function.name, args, type: 'tool_call' }] });
+        return new AIMessage({ content: '', tool_calls: [{ id: `call_${++seq}`, name: tname(t), args, type: 'tool_call' }] });
       }
       return new AIMessage(`done: ${lastText}`);
     }

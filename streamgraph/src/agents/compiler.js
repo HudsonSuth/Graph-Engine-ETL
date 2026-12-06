@@ -19,6 +19,7 @@ import { brokenL5 } from './l5-wrong.js';
 import { brokenRetrieve } from './retrieve-query.js';
 import { assertNoHumanActor } from './actors.js';
 import { brokenL7 } from './l7-wrong.js';
+import { brokenL8 } from './l8-wrong.js';
 import { memoryNamespace } from './store.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -244,6 +245,19 @@ function handlerFor(node, ctx) {
             ctx.events?.('tool.blocked', { node: node.id, nodeType: node.type, tool: attempt.tool, code: t ? 'not_allowlisted' : 'unknown_tool' });
             out.push(new ToolMessage({ tool_call_id: id, name: call.name, content: 'error: tool not allowed' }));
             continue;
+          }
+          // A8.3: every code_exec needs an interrupt for approval. The sandbox never starts before that.
+          if (!brokenL8() && call.name === 'code_exec') {
+            const raw = interrupt({
+              kind: 'exec', node: node.id, tool: call.name, args: call.args,
+              question: 'Approve running this code in the sandbox? It will not run on the host.',
+              options: ['approve', 'reject'],
+            });
+            const d = decisionOf(raw);
+            if (d.decision !== 'approve' && d.decision !== 'yes') {
+              out.push(new ToolMessage({ tool_call_id: id, name: call.name, content: 'error: exec_denied' }));
+              continue;
+            }
           }
           const r = await t.invoke(call.args || {}, { signal: ctx.guard?.signal });
           out.push(new ToolMessage({ tool_call_id: id, name: call.name, content: UNTRUSTED(typeof r === 'string' ? r : JSON.stringify(r)) }));

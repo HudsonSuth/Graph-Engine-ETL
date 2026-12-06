@@ -108,7 +108,11 @@
     "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js",
     "demo:content-pipeline": "node demo/content-pipeline/run.mjs",
     "demo:assistant": "node demo/assistant/run.mjs",
-    "test:l7": "node --test --test-force-exit --test-concurrency=1 test/l7.test.js test/wrong-l7.test.js"
+    "test:l7": "node --test --test-force-exit --test-concurrency=1 test/l7.test.js test/wrong-l7.test.js",
+    "demo:dev-system": "node demo/dev-system/run.mjs",
+    "demo:data-analysis": "node demo/data-analysis/run.mjs",
+    "test:l8": "node --test --test-force-exit --test-concurrency=1 test/l8.test.js test/wrong-l8.test.js",
+    "test:l8-live": "node --test --test-force-exit --test-concurrency=1 test/l8-live.test.js"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",
