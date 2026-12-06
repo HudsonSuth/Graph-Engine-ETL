@@ -7,7 +7,8 @@ import { HttpSource } from './sources/http.js';
 import { KafkaSource } from './sources/kafka.js';
 import { SqlTableSource, CdcSource } from './sources/sql.js';
 import { DocumentsSource } from './sources/documents.js';
-import { TRANSFORMS, applyTransform } from './transforms.js';
+import { TRANSFORMS, applyTransform, ROLLUP_OPS } from './transforms.js';
+import { ingestOf } from './provenance.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
 import { checkSyntax } from './expr.js';
@@ -20,7 +21,7 @@ export const KINDS = { ...Object.fromEntries(Object.keys(SOURCES).map(k => [k, '
 /** Agent-flow node types for the editor palette. Not ETL steps: validateFlow routes kind "agent" through validateAgentFlow. */
 export const AGENT_KINDS = Object.freeze({ model: 'agent', tools: 'agent', retrieve: 'agent', branch: 'agent', approve: 'agent', sink: 'agent', transform: 'agent', send_map: 'agent', wiki_write_draft: 'agent', graph_upsert: 'agent', llm_router: 'agent' });
 export const editorKinds = flow => (flow?.kind === 'agent' ? { ...AGENT_KINDS } : { ...KINDS });
-const REQUIRED = { file: ['path', 'topic'], http: ['url', 'topic'], kafka: ['brokers', 'topics'], sql: ['table'], cdc: ['table', 'key'], documents: ['folder', 'topic'], graph: ['mapping'], filter: ['expr'], ...LLM_REQUIRED };
+const REQUIRED = { file: ['path', 'topic'], http: ['url', 'topic'], kafka: ['brokers', 'topics'], sql: ['table'], cdc: ['table', 'key'], documents: ['folder', 'topic'], graph: ['mapping'], filter: ['expr'], rollup: ['key'], spatial_join: ['props'], ...LLM_REQUIRED };
 
 export function loadFlow(path) {
   const flow = (path.endsWith('.yaml') || path.endsWith('.yml') ? YAML.parse : JSON.parse)(readFileSync(path, 'utf8'));
@@ -36,6 +37,15 @@ export function validateFlow(flow) {
     if (!KINDS[s.type]) { errs.push(`Step ${s.id}: unknown type "${s.type}"`); continue; }
     for (const f of REQUIRED[s.type] || []) if (s.config?.[f] == null) errs.push(`Step ${s.id}: missing config.${f}`);
     if (s.type === 'filter' && s.config?.expr) { const e = checkSyntax(s.config.expr); if (e) errs.push(`Step ${s.id}: bad expression: ${e}`); }
+    if (s.type === 'rollup') for (const [f, a] of Object.entries(s.config?.agg || {})) if (!ROLLUP_OPS.includes(a?.op)) errs.push(`Step ${s.id}: rollup ${f} needs op ${ROLLUP_OPS.join('|')}`);
+    if (s.type === 'spatial_join') {
+      const c = s.config || {}, n = [c.layer, c.path, c.url].filter(v => v != null).length;
+      if (n !== 1) errs.push(`Step ${s.id}: spatial_join needs exactly one of config.layer, config.path or config.url`);
+      if (c.props != null && (typeof c.props !== 'object' || Array.isArray(c.props))) errs.push(`Step ${s.id}: spatial_join config.props must be an object`);
+      else if (c.props != null && (!Object.keys(c.props).length)) errs.push(`Step ${s.id}: spatial_join config.props is empty`);
+      else for (const [k, v] of Object.entries(c.props || {})) if (typeof v !== 'string' || !v) errs.push(`Step ${s.id}: spatial_join props.${k} must be a feature property path`);
+      if ((c.lat != null) !== (c.lon != null)) errs.push(`Step ${s.id}: spatial_join needs both config.lat and config.lon, or neither`);
+    }
     if (LLM_KINDS.includes(s.type)) errs.push(...validateLlmStep(s));
   }
   const kind = id => KINDS[ids.get(id)?.type];
@@ -71,9 +81,10 @@ export class Pipeline extends EventEmitter {
     this.errors = validateFlow(flow);
     this.steps = new Map((flow.steps || []).map(s => [s.id, s]));
     this.next = new Map(); for (const l of flow.links || []) (this.next.get(l.from) ?? this.next.set(l.from, []).get(l.from)).push(l.to);
-    this.stats = Object.fromEntries([...this.steps.keys()].map(id => [id, { in: 0, out: 0, dropped: 0, errors: 0, inSchema: {}, outSchema: {} }]));
+    this.stats = Object.fromEntries([...this.steps.entries()].map(([id, s]) => [id, { in: 0, out: 0, dropped: 0, ...(s.type === 'spatial_join' ? { unmatched: 0 } : {}), errors: 0, inSchema: {}, outSchema: {} }]));
     this.mappers = new Map(); this.queue = Promise.resolve(); this.running = false; this.lastErrors = [];
     this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps: provenance run id, and cancel in-flight model calls on stop
+    this.state = new Map(); // per-run transform state (rollup totals); a new Pipeline starts empty, so Run resets totals
   }
   #err(where, e) { this.lastErrors = [...this.lastErrors.slice(-19), `${where}: ${e.message}`]; this.emit('error-event', { where, message: e.message }); }
   #tick() { if (this.tickT) return; this.tickT = setTimeout(() => { this.tickT = null; this.emit('tick'); }, 150); }
@@ -83,8 +94,12 @@ export class Pipeline extends EventEmitter {
       onPoll: () => { this.stats[s.id].lastPollAt = Date.now(); } }) }));
   }
   emitter(stepId) {
+    const step = this.steps.get(stepId), cfg = step?.config || {};
     return ev => (this.closed ? Promise.resolve() : this.queue = this.queue.then(async () => {
       if (this.closed) return; // in-flight record arrived after stop/reset: drop it
+      // Source provenance: every record remembers which step, source and dataset vintage it came from (the sink
+      // stamps it on the nodes it writes). Set once here so all sources and transforms carry it.
+      if (!ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg) };
       const st = this.stats[stepId]; st.out++; note(st.outSchema, ev.data); st.lastAt = Date.now(); (st.times ??= []).push(st.lastAt); if (st.times.length > 5000) st.times.splice(0, 1000);
       await this.#route(stepId, ev);
     }));
@@ -100,7 +115,7 @@ export class Pipeline extends EventEmitter {
           const ops = await m.apply(ev, this.graph); st.out += ops.length;
           this.emit('applied', { ev, ops });
         } else {
-          const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm });
+          const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm, state: this.state });
           if (!out) { st.dropped++; continue; }
           for (const o of Array.isArray(out) ? out : [out]) { st.out++; note(st.outSchema, o.data); await this.#route(id, o); }
         }
