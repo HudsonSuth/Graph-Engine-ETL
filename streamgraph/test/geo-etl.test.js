@@ -4,10 +4,12 @@
 // The wrong-build proof is test/wrong-geo-etl.test.js (SG_GEO_IMPL=wrong).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { validateFlow } from '../src/flow.js';
+import { join, relative } from 'node:path';
+import { validateFlow, Pipeline } from '../src/flow.js';
+import { GraphStore } from '../src/graph.js';
 import { applyTransform, ROLLUP_OPS } from '../src/transforms.js';
 import { cellOf } from '../explore/shared/geo.js';
 import { GRID_RES } from '../explore/shared/geo-core.js';
@@ -108,6 +110,7 @@ test('GEO8 pipeline: hex-binned rollup writes one positioned node per cell with 
   assert.equal(nyc.source_step, 'src'); assert.equal(nyc.source_type, 'file');
   assert.equal(nyc.source_ref, 'cities.csv'); assert.equal(nyc.source_vintage, '2026-01-01');
   assert.match(nyc.ingested_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'ingest time is a UTC ISO stamp');
+  assert.match(nyc.last_ingested_at, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'last ingest time is a UTC ISO stamp');
   assert.equal(g.getNode('Cell:8428347ffffffff').props.pop, 7);
   assert.equal(p.stats.agg.out, 3, 'one aggregate event per input record');
 });
@@ -226,4 +229,197 @@ test('GEO16 a flow omitting resolution bins at the map default', async () => {
     assert.equal(node.props.res, res);
   }
   assert.equal(g.counts().nodes, points.length);
+});
+
+const ISO = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+test('GEO17 rollup keeps a carried centroid when a later record omits it', async () => {
+  // Old behaviour: carry copied fields from the latest record only, so a late record missing h3_lat/h3_lon emitted an
+  // upsert without them and a sink that replaces props could wipe the node's position.
+  const cfg = { key: 'h3', carry: ['h3_lat', 'h3_lon'], agg: { pop: { op: 'sum' } } };
+  const outs = await roll(cfg, [
+    ev({ h3: 'A', pop: 1, h3_lat: 40.5, h3_lon: -74.1 }),
+    ev({ h3: 'A', pop: 2 }),
+    ev({ h3: 'A', pop: 3, h3_lat: null, h3_lon: null }),
+  ]);
+  assert.equal(outs[1].data.h3_lat, 40.5, 'a missing field keeps the previous centroid');
+  assert.equal(outs[1].data.h3_lon, -74.1);
+  assert.equal(outs[2].data.h3_lat, 40.5, 'an explicit null does not wipe the centroid');
+  assert.equal(outs[2].data.h3_lon, -74.1);
+  assert.equal(outs[2].data.pop, 6);
+  const zero = await roll(cfg, [ev({ h3: 'Z', pop: 1, h3_lat: 0, h3_lon: 0 }), ev({ h3: 'Z', pop: 1 })]);
+  assert.equal(zero[1].data.h3_lat, 0, 'a carried 0 is a value, not a missing one');
+  assert.equal(zero[1].data.h3_lon, 0);
+  const moved = await roll(cfg, [ev({ h3: 'A', pop: 1, h3_lat: 1, h3_lon: 2 }), ev({ h3: 'A', pop: 1, h3_lat: 3, h3_lon: 4 })]);
+  assert.equal(moved[1].data.h3_lat, 3, 'a new non-null value replaces the carried one');
+  assert.equal(moved[1].data.h3_lon, 4);
+});
+
+test('GEO18 validateFlow rejects a carry field that collides with a rollup output', () => {
+  // Old behaviour: carry: ["count"] (or an agg output name) was accepted, and the carried value overwrote that output.
+  const flow = (carry, agg = { pop: { op: 'sum' } }) => ({ steps: [
+    { id: 'src', type: 'file', config: { path: 'x.csv', topic: 'raw' } },
+    { id: 'agg', type: 'rollup', config: { key: 'h3', carry, agg } },
+    sink({ raw: { nodes: [{ label: 'X', key: 'h3' }] } })],
+  links: [{ from: 'src', to: 'agg' }, { from: 'agg', to: 'sink' }] });
+  assert.deepEqual(validateFlow(flow(['h3_lat', 'h3_lon'])), [], 'a centroid carry does not collide');
+  assert.match(validateFlow(flow(['count'])).join('\n'), /carry field "count" collides with rollup output "count"/);
+  assert.match(validateFlow(flow(['pop'])).join('\n'), /carry field "pop" collides with rollup output "pop"/);
+  assert.match(validateFlow(flow(['h3'])).join('\n'), /carry field "h3" collides with rollup output "h3"/);
+});
+
+test('GEO19 ingested_at stays at first seen while last_ingested_at moves', async () => {
+  // Old behaviour: every upsert rewrote ingested_at, so a second run of the same record changed it.
+  writeFileSync(join(dir, 'once.csv'), 'name,pop,region\nA,3,East\n');
+  const flow = { baseDir: dir, steps: [
+    { id: 'src', type: 'file', config: { path: 'once.csv', topic: 'raw', vintage: '2026-03-03' } },
+    sink({ raw: { nodes: [
+      { label: 'City', key: 'name', props: { pop: 'pop' } },
+      { label: 'Region', key: 'region', props: { label: 'region' } },
+    ], edges: [{ type: 'IN', from: { label: 'City', key: 'name' }, to: { label: 'Region', key: 'region' } }] } })],
+  links: [{ from: 'src', to: 'sink' }] };
+  const g = new GraphStore();
+  await new Pipeline(flow, { graph: g }).runOnce();
+  const city1 = g.getNode('City:A').props, edge1 = g.edges()[0].props;
+  assert.match(city1.ingested_at, ISO);
+  assert.equal(city1.last_ingested_at, city1.ingested_at, 'the first write sets both times from the same instant');
+  assert.equal(city1.source_vintage, '2026-03-03');
+  assert.equal(edge1.ingested_at, city1.ingested_at);
+  await new Promise(r => setTimeout(r, 50));
+  await new Pipeline(flow, { graph: g }).runOnce();
+  const city2 = g.getNode('City:A').props, edge2 = g.edges()[0].props;
+  assert.equal(city2.ingested_at, city1.ingested_at, 'a second run does not move ingested_at');
+  assert.notEqual(city2.last_ingested_at, city1.last_ingested_at, 'last_ingested_at records the second run');
+  assert.match(city2.last_ingested_at, ISO);
+  assert.equal(edge2.ingested_at, edge1.ingested_at, 'an edge keeps the time it was created');
+  assert.notEqual(edge2.last_ingested_at, edge1.last_ingested_at);
+  assert.equal(g.getNode('Region:East').props.ingested_at, city1.ingested_at);
+});
+
+test('GEO20 provenance:false writes no source stamp', async () => {
+  // Old behaviour: there was no switch, so every pipeline wrote source_* and ingested_at.
+  writeFileSync(join(dir, 'off.csv'), 'name,pop\nA,1\n');
+  const flow = { baseDir: dir, provenance: false, steps: [
+    { id: 'src', type: 'file', config: { path: 'off.csv', topic: 'raw', vintage: '2026-04-04' } },
+    sink({ raw: { nodes: [{ label: 'City', key: 'name', props: { pop: 'pop' } }] } })],
+  links: [{ from: 'src', to: 'sink' }] };
+  assert.deepEqual(validateFlow(flow), []);
+  const g = new GraphStore();
+  await new Pipeline(flow, { graph: g }).runOnce();
+  const props = g.getNode('City:A').props;
+  for (const k of ['source_step', 'source_type', 'source_ref', 'source_vintage', 'ingested_at', 'last_ingested_at']) {
+    assert.equal(props[k], undefined, `${k} is not written when provenance is off`);
+  }
+  assert.equal(props.pop, '1');
+  const bad = validateFlow({ ...flow, provenance: 'no' });
+  assert.deepEqual(bad, ['Flow provenance must be true or false']);
+});
+
+test('GEO21 an explicit mapping prop wins over the provenance stamp', async () => {
+  // The create-only ingested_at must not replace a value the mapping set. Old behaviour already let the mapping win
+  // by spread order; the create-only path has to keep doing that.
+  writeFileSync(join(dir, 'pinned.csv'), 'name,pop,seen\nA,4,from-row\n');
+  const flow = { baseDir: dir, steps: [
+    { id: 'src', type: 'file', config: { path: 'pinned.csv', topic: 'raw' } },
+    sink({ raw: { nodes: [{ label: 'City', key: 'name', props: { pop: 'pop', ingested_at: 'seen', source_step: "'manual'" } }] } })],
+  links: [{ from: 'src', to: 'sink' }] };
+  const g = new GraphStore();
+  await new Pipeline(flow, { graph: g }).runOnce();
+  await new Promise(r => setTimeout(r, 20));
+  await new Pipeline(flow, { graph: g }).runOnce();
+  const props = g.getNode('City:A').props;
+  assert.equal(props.ingested_at, 'from-row', 'the mapped ingested_at is written on create and on update');
+  assert.equal(props.source_step, 'manual');
+  assert.match(props.last_ingested_at, ISO, 'fields the mapping does not set are still stamped');
+});
+
+test('GEO22 validateFlow rejects unsafe spatial_join URLs and paths', () => {
+  // Old behaviour: any scheme, any host and any path (including .. and an absolute path outside the flow) passed.
+  const flow = (cfg) => ({ baseDir: dir, steps: [
+    { id: 'src', type: 'file', config: { path: 'x.csv', topic: 'raw' } },
+    { id: 'j', type: 'spatial_join', config: cfg },
+    sink({ raw: { nodes: [{ label: 'X', key: 'k' }] } })],
+  links: [{ from: 'src', to: 'j' }, { from: 'j', to: 'sink' }] });
+  const errs = cfg => validateFlow(flow(cfg)).join('\n');
+  const props = { region: 'name' };
+  assert.deepEqual(validateFlow(flow({ url: 'https://example.com/regions.geojson', props })), []);
+  assert.deepEqual(validateFlow(flow({ url: 'http://8.8.8.8/regions.geojson', props })), []);
+  assert.match(errs({ url: 'file:///etc/passwd', props }), /scheme "file" is not allowed/);
+  assert.match(errs({ url: 'ftp://example.com/a.geojson', props }), /scheme "ftp" is not allowed/);
+  assert.match(errs({ url: 'http://127.0.0.1/x', props }), /loopback/);
+  assert.match(errs({ url: 'http://127.0.0.1/x', allowPrivate: true, props }), /^$/);
+  assert.match(errs({ url: 'http://10.1.2.3/x', props }), /private/);
+  assert.match(errs({ url: 'http://172.16.5.1/x', props }), /private/);
+  assert.match(errs({ url: 'http://192.168.1.1/x', props }), /private/);
+  assert.match(errs({ url: 'http://169.254.169.254/latest', props }), /link-local/);
+  assert.match(errs({ url: 'http://[::1]/x', props }), /loopback/);
+  assert.match(errs({ url: 'http://[fd00::1]/x', props }), /unique-local/);
+  assert.match(errs({ url: 'http://[fe80::1]/x', props }), /link-local/);
+  assert.match(errs({ url: 'http://0.0.0.0/x', props }), /unspecified/);
+  assert.match(errs({ url: 'http://[::ffff:10.1.2.3]/x', props }), /private/);
+  assert.match(errs({ url: 'http://localhost/x', props }), /loopback/);
+  assert.match(errs({ url: 'http://127.0.0.1/x', allowPrivate: 'yes', props }), /allowPrivate must be true or false/);
+  assert.match(errs({ path: '../secret.geojson', props }), /outside the flow directory/);
+  assert.match(errs({ path: join(tmpdir(), 'secret.geojson'), props }), /outside the flow directory/);
+  assert.deepEqual(validateFlow(flow({ path: 'regions.geojson', props })), []);
+  assert.deepEqual(validateFlow(flow({ path: '../secret.geojson', allowOutside: true, props })), []);
+  assert.match(errs({ layer: SQUARE, props, maxBytes: 0 }), /maxBytes/);
+  assert.match(errs({ layer: SQUARE, props, timeoutMs: -5 }), /timeoutMs/);
+});
+
+test('GEO23 spatial_join refuses blocked fetches, a redirect to one, an oversize body and a path escape', { timeout: 15000 }, async () => {
+  // Old behaviour: config.url was an unrestricted fetch (redirects followed) and config.path was any path resolve()
+  // could open, so 127.0.0.1, 10.x, 169.254.169.254 and a redirect onto them all loaded, and ../ escaped the flow.
+  const hits = { n: 0 };
+  const sockets = new Set();
+  const srv = http.createServer((req, res) => {
+    hits.n++;
+    const path = req.url.split('?')[0];
+    if (path === '/layer') return res.end(JSON.stringify(SQUARE));
+    if (path === '/bounce') { res.writeHead(302, { Location: `http://127.0.0.1:${srv.address().port}/layer` }); return res.end(); }
+    if (path === '/meta') { res.writeHead(302, { Location: 'http://169.254.169.254/latest/meta-data' }); return res.end(); }
+    if (path === '/ten') { res.writeHead(302, { Location: 'http://10.1.2.3/secret' }); return res.end(); }
+    if (path === '/big') return res.end(JSON.stringify(SQUARE) + 'x'.repeat(200));
+    if (path === '/lie') { res.writeHead(200, { 'Content-Length': '1000000' }); return res.end('{}'); }
+    if (path === '/hang') return; // never respond
+    res.statusCode = 404; res.end('no');
+  });
+  srv.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const port = srv.address().port;
+  const base = `http://127.0.0.1:${port}`;
+  const at = (config) => spatial(config, { lat: 5, lon: 5 });
+  try {
+    const before = hits.n;
+    await assert.rejects(() => at({ url: `${base}/layer`, props: { region: 'name' } }), /loopback/);
+    assert.equal(hits.n, before, 'a blocked host is refused before the request is sent');
+    assert.equal((await at({ url: `${base}/layer`, allowPrivate: true, props: { region: 'name' } })).data.region, 'Square');
+    await assert.rejects(() => at({ url: 'http://10.1.2.3/regions.geojson', props: { region: 'name' } }), /private address/);
+    await assert.rejects(() => at({ url: 'http://169.254.169.254/latest/meta-data', props: { region: 'name' } }), /link-local/);
+    await assert.rejects(() => at({ url: 'http://localhost/regions.geojson', props: { region: 'name' } }), /loopback/);
+    const mid = hits.n;
+    await assert.rejects(() => at({ url: `${base}/bounce`, props: { region: 'name' } }), /loopback/);
+    assert.equal(hits.n, mid, 'a redirecting loopback URL is refused before the request');
+    const followed = hits.n;
+    assert.equal((await at({ url: `${base}/bounce`, allowPrivate: true, props: { region: 'name' } })).data.region, 'Square', 'allowPrivate follows a redirect that stays on that host and port');
+    assert.equal(hits.n, followed + 2, 'the redirect and the layer were both requested');
+    await assert.rejects(() => at({ url: `${base}/meta`, allowPrivate: true, props: { region: 'name' } }), /refused redirect to http:\/\/169\.254\.169\.254\/.*link-local/);
+    await assert.rejects(() => at({ url: `${base}/ten`, allowPrivate: true, props: { region: 'name' } }), /refused redirect to http:\/\/10\.1\.2\.3\/.*private/);
+    await assert.rejects(() => at({ url: `${base}/big`, allowPrivate: true, maxBytes: 32, props: { region: 'name' } }), /32 byte/);
+    await assert.rejects(() => at({ url: `${base}/lie`, allowPrivate: true, maxBytes: 1000, props: { region: 'name' } }), /1000000 byte/);
+    await assert.rejects(() => at({ url: `data:text/plain,${'x'.repeat(80)}`, maxBytes: 40, props: { region: 'name' } }), /40 byte/);
+    await assert.rejects(() => at({ url: `${base}/hang`, allowPrivate: true, timeoutMs: 1000, props: { region: 'name' } }), /timed out after 1000ms/);
+    const outside = mkdtempSync(join(tmpdir(), 'sg-geo-out-'));
+    writeFileSync(join(outside, 'secret.geojson'), JSON.stringify(SQUARE));
+    const escaped = relative(dir, join(outside, 'secret.geojson'));
+    assert.match(escaped, /^\.\.[/\\]/);
+    await assert.rejects(() => at({ path: escaped, props: { region: 'name' } }), /outside the flow directory/);
+    assert.equal((await at({ path: escaped, allowOutside: true, props: { region: 'name' } })).data.region, 'Square');
+    await assert.rejects(() => at({ path: join(outside, 'secret.geojson'), props: { region: 'name' } }), /outside the flow directory/);
+    writeFileSync(join(dir, 'inside.geojson'), JSON.stringify(SQUARE));
+    assert.equal((await at({ path: join(dir, 'inside.geojson'), props: { region: 'name' } })).data.region, 'Square', 'an absolute path inside the flow directory is allowed');
+  } finally {
+    for (const s of sockets) s.destroy();
+    await new Promise(r => srv.close(r));
+  }
 });

@@ -23,6 +23,25 @@ const h3Res = r => { const n = Math.round(Number(r)); return Number.isFinite(n) 
 const isIdent = s => typeof s === 'string' && /^[A-Za-z_$][\w$]*$/.test(s);
 export const ROLLUP_OPS = Object.freeze(['sum', 'min', 'max', 'avg', 'count', 'first', 'last']);
 
+/** Field names a rollup always emits: the key field, `count`, and each `agg` output. */
+export function rollupOutputNames(cfg = {}) {
+  const keyField = cfg.keyField || (isIdent(cfg.key) ? cfg.key : 'key');
+  return { keyField, names: new Set([keyField, 'count', ...Object.keys(cfg.agg || {})]) };
+}
+
+/** Problems with `carry` that validateFlow (and the step) reject. Empty when carry is fine or absent. */
+export function rollupProblems(cfg = {}) {
+  const errs = [];
+  if (cfg.carry == null) return errs;
+  if (!Array.isArray(cfg.carry)) return ['config.carry must be an array of field names'];
+  const { names } = rollupOutputNames(cfg);
+  for (const f of cfg.carry) {
+    if (typeof f !== 'string' || !f) errs.push('config.carry entries must be field names');
+    else if (names.has(f)) errs.push(`carry field "${f}" collides with rollup output "${f}"`);
+  }
+  return errs;
+}
+
 export const TRANSFORMS = {
   async map(cfg, ev) { const data = { ...ev.data }; for (const [k, ex] of Object.entries(cfg.set || {})) data[k] = await evaluate(ex, ev.data, b(ev)); return { ...ev, data }; },
   async rename(cfg, ev) {
@@ -60,7 +79,8 @@ export const TRANSFORMS = {
   },
   // spatial_join: point -> properties of the first polygon in a GeoJSON layer that contains it. Ray casting in lon/lat
   // with dateline unwrapping, holes subtracted, Polygon/MultiPolygon/GeometryCollection accepted. The layer is loaded
-  // once per run: inline `layer`, a `path` (relative to the flow baseDir) or a `url`, cached in the run state. `props`
+  // once per run: inline `layer`, a `path` (inside the flow directory unless allowOutside) or a `url` (http, https or
+  // data; private and link-local hosts refused unless allowPrivate; size cap and timeout), cached in the run state. `props`
   // maps an output field to a dotted path into the matched feature's properties. A record with no usable position, or
   // no containing polygon, passes through unchanged (or is dropped with dropUnmatched) and is counted in the step's
   // `unmatched` stat. Overlapping features resolve by layer order (first match wins).
@@ -88,8 +108,12 @@ export const TRANSFORMS = {
   // far, and a late record just updates it. State lives in the run (rt.state), not in this module. `key` is an
   // expression; `agg` maps an output field to { op: sum|min|max|avg|count|first|last, of: <expression> } (of defaults to
   // the output field); `carry` copies plain fields (e.g. h3_lat, h3_lon) onto every aggregate; `maxKeys` (default
-  // 100000) bounds memory and drops new keys beyond it. The output topic is cfg.topic or the input topic.
+  // 100000) bounds memory and drops new keys beyond it. `carry` keeps the last non-null value of each named field
+  // in the per-key state, so a later record that omits the field (a centroid, for example) does not emit an upsert
+  // without it. The output topic is cfg.topic or the input topic.
   async rollup(cfg, ev, rt) {
+    const carryErr = rollupProblems(cfg);
+    if (carryErr.length) throw new Error(`rollup ${carryErr[0]}`);
     const state = rt?.state;
     if (!(state instanceof Map)) throw new Error('rollup needs a pipeline run (no per-run state)');
     const kv = await evaluate(cfg.key, ev.data, b(ev));
@@ -99,9 +123,9 @@ export const TRANSFORMS = {
     let acc = by.get(id);
     if (!acc) {
       if (by.size >= (cfg.maxKeys ?? 100000)) return null;
-      acc = { key: id, records: 0, f: {} }; by.set(id, acc);
+      acc = { key: id, records: 0, f: {}, carry: {} }; by.set(id, acc);
     }
-    if (GEO_WRONG()) { acc = { key: id, records: 0, f: {} }; by.set(id, acc); } // wrong: last record only
+    if (GEO_WRONG()) { acc = { key: id, records: 0, f: {}, carry: {} }; by.set(id, acc); } // wrong: last record only, carry included
     acc.records++;
     for (const [out, spec] of Object.entries(cfg.agg || {})) {
       const op = spec?.op;
@@ -129,7 +153,12 @@ export const TRANSFORMS = {
       else v = s[spec.op];
       if (v !== undefined) data[out] = v;
     }
-    for (const f of cfg.carry || []) if (ev.data?.[f] !== undefined) data[f] = ev.data[f];
+    acc.carry ??= {};
+    for (const f of cfg.carry || []) {
+      const v = ev.data?.[f];
+      if (v !== undefined && v !== null) acc.carry[f] = v; // a missing or null field keeps the last non-null value
+    }
+    Object.assign(data, acc.carry);
     if (ev.data?._llm) data._llm = ev.data._llm; // keep the LLM provenance of the last contributing record
     return { op: 'u', topic: cfg.topic || ev.topic, data, ingest: ev.ingest };
   },

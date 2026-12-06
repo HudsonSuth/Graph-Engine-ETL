@@ -2,7 +2,7 @@
 import { evaluate } from './expr.js';
 import { nodeId, edgeId } from './graph.js';
 import { provenanceProps } from './llm/etl.js';
-import { ingestProps } from './provenance.js';
+import { ingestStamp } from './provenance.js';
 import { vectorProps } from './search/knn.js';
 
 async function props(spec, data) {
@@ -15,6 +15,15 @@ async function props(spec, data) {
 async function key(ex, data) {
   const v = await evaluate(ex, data);
   return v === undefined || v === null || v === '' ? null : String(v);
+}
+// Stamp first, then the caller's props, so an explicit mapping (or a vector / LLM field) wins. ingested_at stays on
+// the create-only path unless one of those props sets it, in which case that value is written on every upsert.
+function stamped(ingest, ...parts) {
+  const { props: stamp, onCreate } = ingestStamp(ingest);
+  const props = Object.assign({}, stamp, ...parts);
+  const create = { ...onCreate };
+  for (const k of Object.keys(props)) delete create[k];
+  return { props, onCreate: create };
 }
 
 export class Mapper {
@@ -41,7 +50,8 @@ export class Mapper {
       if (ev.op === 'd') { graph.deleteEdge(edgeId(e.type, from, to)); return [{ op: 'del-edge' }]; }
       if (!graph.hasNode(from)) graph.upsertNode(from, e.from.label, a);
       if (!graph.hasNode(to)) graph.upsertNode(to, e.to.label, b);
-      graph.upsertEdge(e.type, from, to, { ...ingestProps(ev.ingest), ...await props(e.props, data), ...provenanceProps(data._llm) });
+      const edge = stamped(ev.ingest, await props(e.props, data), provenanceProps(data._llm));
+      graph.upsertEdge(e.type, from, to, edge.props, { onCreate: edge.onCreate });
       return [{ op: 'edge' }];
     }
     if (ev.op === 'd') {
@@ -56,7 +66,8 @@ export class Mapper {
       const k = await key(n.key, data);
       if (!k) continue;
       const id = this.id(n.label, k), created = !graph.hasNode(id);
-      graph.upsertNode(id, n.label, k, { ...ingestProps(ev.ingest), ...await props(n.props, data), ...vectorProps(data), ...provenanceProps(data._llm) }); ops.push({ op: 'node', label: n.label, key: k, created });
+      const node = stamped(ev.ingest, await props(n.props, data), vectorProps(data), provenanceProps(data._llm));
+      graph.upsertNode(id, n.label, k, node.props, { onCreate: node.onCreate }); ops.push({ op: 'node', label: n.label, key: k, created });
     }
     const now = await this.endpoints(spec, data);
     if (ev.op === 'u' && ev.before) { // drop edges whose endpoints moved
@@ -69,7 +80,8 @@ export class Mapper {
     for (const x of now) {
       if (!graph.hasNode(x.from)) graph.upsertNode(x.from, x.e.from.label, x.fk);
       if (!graph.hasNode(x.to)) graph.upsertNode(x.to, x.e.to.label, x.tk);
-      graph.upsertEdge(x.e.type, x.from, x.to, { ...ingestProps(ev.ingest), ...await props(x.e.props, data), ...provenanceProps(data._llm) }); ops.push({ op: 'edge' });
+      const edge = stamped(ev.ingest, await props(x.e.props, data), provenanceProps(data._llm));
+      graph.upsertEdge(x.e.type, x.from, x.to, edge.props, { onCreate: edge.onCreate }); ops.push({ op: 'edge' });
     }
     return ops;
   }

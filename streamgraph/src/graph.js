@@ -36,19 +36,24 @@ export class GraphStore {
     const labelOf = nid => this.db.prepare('SELECT label FROM nodes WHERE id=?').get(nid)?.label;
     this.validator({ kind: 'edge', id, type, from: src, to: dst, fromLabel: labelOf(src), toLabel: labelOf(dst), props });
   }
-  upsertNode(id, label, key, props = {}) {
+  // `onCreate` is this store's create-only path. Props are one JSON blob, so there is no SQL `ON CREATE SET`
+  // column: keys in `onCreate` are copied in only when the row is inserted. An existing row keeps them unless `props`
+  // sets the same key (an explicit value wins on create and on update).
+  upsertNode(id, label, key, props = {}, opts = {}) {
     const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
-    const merged = { ...(row ? JSON.parse(row.props) : {}), ...props };
+    const prev = row ? JSON.parse(row.props) : null;
+    const merged = { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
     this.#check(id, label, key, merged);
     this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
       .run(id, label, String(key), JSON.stringify(merged));
     this.#log('node', 'upsert', id, { label, key: String(key), props: merged });
     this.version++; return id;
   }
-  upsertEdge(type, src, dst, props = {}) {
+  upsertEdge(type, src, dst, props = {}, opts = {}) {
     const id = edgeId(type, src, dst);
     const row = this.db.prepare('SELECT props FROM edges WHERE id=?').get(id);
-    const merged = { ...(row ? JSON.parse(row.props) : {}), ...props };
+    const prev = row ? JSON.parse(row.props) : null;
+    const merged = { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
     this.#checkEdge(id, type, src, dst, merged);
     this.db.prepare('INSERT INTO edges(id,type,src,dst,props) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET props=excluded.props')
       .run(id, type, src, dst, JSON.stringify(merged));
