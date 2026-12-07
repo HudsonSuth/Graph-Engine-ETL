@@ -96,6 +96,40 @@ export class Mapper {
     }
     return ops;
   }
+  // What apply would write, without writing. `have` is the set of node ids already in the graph or planned
+  // earlier in this batch. An edge whose end is not in that set is implicit: the sink would invent the node.
+  async plan(ev, have) {
+    const spec = this.mapping[ev.topic];
+    const nodes = [], edges = [];
+    if (!spec || ev.op === 'd') return { nodes, edges };
+    const data = ev.data || {}, topic = ev.topic;
+    if (spec.asEdge) {
+      const e = spec.asEdge;
+      const a = await key(e.from.key, data), b = await key(e.to.key, data);
+      if (!a || !b) return { nodes, edges };
+      const from = this.id(e.from.label, a), to = this.id(e.to.label, b);
+      const implicitFrom = !have.has(from), implicitTo = !have.has(to);
+      if (implicitFrom) have.add(from);
+      if (implicitTo) have.add(to);
+      edges.push({ type: e.type, from, to, topic, implicitFrom, implicitTo });
+      return { nodes, edges };
+    }
+    for (const n of spec.nodes || []) {
+      const k = await key(n.key, data);
+      if (!k) continue;
+      const id = this.id(n.label, k);
+      nodes.push({ id, label: n.label, key: k, topic, implicit: false, props: data });
+      have.add(id);
+    }
+    for (const x of await this.endpoints(spec, data)) {
+      const implicitFrom = !have.has(x.from);
+      const implicitTo = !have.has(x.to);
+      if (implicitFrom) have.add(x.from);
+      if (implicitTo) have.add(x.to);
+      edges.push({ type: x.e.type, from: x.from, to: x.to, topic, implicitFrom, implicitTo });
+    }
+    return { nodes, edges };
+  }
 }
 
 // DELIBERATELY WRONG: ignores keys, so every record mints a fresh node. Used only to prove tests catch it.

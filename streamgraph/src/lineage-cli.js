@@ -1,6 +1,7 @@
 // Read dataset lineage from an embedded graph file. Does not listen on a port.
 //   node src/lineage-cli.js --graph graph.db runs [--flow id] [--hash hex]
 //   node src/lineage-cli.js --graph graph.db run <runId>
+// The run object includes quality (gate results) and watermarks when the flow recorded them.
 //   node src/lineage-cli.js --graph graph.db node <nodeId>
 //   node src/lineage-cli.js --graph graph.db asof <id> [--valid ISO] [--tx ISO]
 import { GraphStore } from './graph.js';

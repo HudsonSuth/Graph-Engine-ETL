@@ -180,3 +180,14 @@ test('EXP11 an expect stop finishes a continuous lineage run', async () => {
     assert.equal(g.counts().nodes, 0, 'the first record failed, so nothing reached the sink');
   } finally { await p.stop(); }
 });
+
+test('EXP12 an expect stop also suppresses writes staged by batch expectations', async () => {
+  writeFileSync(join(dir, 'expect.csv'), 'id,total\nO1,10\nO2,0\nO3,20\n');
+  const step = { id: 'q', type: 'expect', config: { onFail: 'stop', checks: [{ name: 'positive total', expr: '$number(total) > 0' }] } };
+  const flow = { ...flowWith(step), expectations: [{ id: 'rows', severity: 'warn', count: { min: 0 } }] };
+  const { g, p } = await run(flow);
+  assert.equal(g.counts().nodes, 0, 'deferred batch writes are discarded after the per-record stop');
+  assert.deepEqual(p.staged, []);
+  assert.equal(g.getRun(p.runId).status, 'failed');
+  assert.equal(p.qualityReport, null, 'the batch gate did not publish or replace the stop with its own result');
+});

@@ -1,0 +1,24 @@
+{
+  "id": "registry-sanctions",
+  "name": "registry-sanctions",
+  "description": "Expectations the sanctions loader checks before it writes. The records come from the parsers in model.mjs, not from these steps. Counts are the committed fixtures.",
+  "expectations": [
+    { "id": "fcc-rows", "dataset": "fcc", "severity": "block", "count": { "min": 13, "max": 13 } },
+    { "id": "bis-rows", "dataset": "bis", "severity": "block", "count": { "min": 143, "max": 143 } },
+    { "id": "ofac-rows", "dataset": "ofac", "severity": "block", "count": { "min": 2, "max": 2 } },
+    { "id": "gleif-rows", "dataset": "gleif", "severity": "block", "count": { "min": 40, "max": 40 } },
+    { "id": "edgar-rows", "dataset": "edgar", "severity": "block", "count": { "min": 17, "max": 17 } },
+    { "id": "org-nodes", "entity": "Organization", "severity": "block", "count": { "min": 205, "max": 205 } },
+    { "id": "id-nodes", "entity": "Identifier", "severity": "block", "count": { "min": 215, "max": 215 } },
+    { "id": "country-nodes", "entity": "Country", "severity": "block", "count": { "min": 50, "max": 50 } },
+    { "id": "address-nodes", "entity": "Address", "severity": "block", "count": { "min": 218, "max": 218 } },
+    { "id": "org-change", "entity": "Organization", "severity": "warn", "change": { "maxRatio": 0.5 } },
+    { "id": "org-name", "entity": "Organization", "severity": "block", "nullRate": { "field": "name", "max": 0 } },
+    { "id": "id-name", "entity": "Identifier", "severity": "block", "nullRate": { "field": "name", "max": 0 } },
+    { "id": "org-key", "entity": "Organization", "severity": "block", "unique": { "field": "key" } },
+    { "id": "id-key", "entity": "Identifier", "severity": "block", "unique": { "field": "key" } },
+    { "id": "id-scheme", "entity": "Identifier", "severity": "block", "allowed": { "field": "scheme", "values": ["fcc", "el", "sdn", "lei", "cik"] } },
+    { "id": "endpoints", "severity": "block", "referential": true },
+    { "id": "retrieved", "dataset": "manifest", "severity": "block", "freshness": { "field": "retrieved", "notBefore": "2026-11-23T00:00:00.000Z", "notAfter": "2026-11-23T23:59:59.000Z" } }
+  ]
+}

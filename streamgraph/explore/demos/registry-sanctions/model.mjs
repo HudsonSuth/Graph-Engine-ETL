@@ -1,5 +1,8 @@
 // Turns parsed source records into StreamGraph nodes and edges. Every node and edge gets provenance.
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { GraphStore } from '../../../src/graph.js';
+import { evaluateExpectations, QualityBlocked } from '../../../src/quality.js';
 import { SOURCES } from './sources.mjs';
 import { countryCode, countryFromEdgar, safeKey, shortHash } from './text.mjs';
 import { cleanCompany } from './duke-style.mjs';
@@ -337,9 +340,39 @@ function formatEdgarAddress(address) {
   return [address.street1, address.street2, address.city, address.stateOrCountry, address.zipCode].filter(Boolean).join(', ');
 }
 
+export function sanctionsExpectations() {
+  const flow = JSON.parse(readFileSync(fileURLToPath(new URL('./flow.json', import.meta.url)), 'utf8'));
+  return flow.expectations || [];
+}
+
+/** Gate the loader's nodes and edges before any graph write. `sameAs` edges are included when resolution has already run. */
+export function assessSanctions(parsed, model, sameAs = []) {
+  const nodeIds = new Set(model.nodes.map(n => n.id));
+  const plan = {
+    nodes: model.nodes.map(n => ({ id: n.id, label: n.label, key: n.key, topic: n.props?.source || n.label, implicit: false, props: { ...n.props, key: n.key } })),
+    edges: [...model.edges, ...sameAs].map(e => ({
+      type: e.type, from: e.from, to: e.to, topic: e.type,
+      implicitFrom: !nodeIds.has(e.from), implicitTo: !nodeIds.has(e.to),
+    })),
+  };
+  const records = [
+    ...parsed.fcc.map(r => ({ step: 'fcc', topic: 'fcc', data: r })),
+    ...parsed.bis.map(r => ({ step: 'bis', topic: 'bis', data: r })),
+    ...parsed.ofac.map(r => ({ step: 'ofac', topic: 'ofac', data: r })),
+    ...parsed.gleif.records.map(r => ({ step: 'gleif', topic: 'gleif', data: r })),
+    ...parsed.submissions.map(r => ({ step: 'edgar', topic: 'edgar', data: r })),
+    { step: 'manifest', topic: 'manifest', data: { retrieved: parsed.retrieved } },
+  ];
+  return evaluateExpectations(sanctionsExpectations(), {
+    records, plan, observed: {}, previous: null, now: Date.now(),
+  });
+}
+
 export async function materialize(parsed) {
   const model = buildModel(parsed);
   const resolved = await resolveOrganizations(model.orgs);
+  const report = assessSanctions(parsed, model, resolved.sameAs);
+  if (report.blocked) throw new QualityBlocked(report);
   const g = new GraphStore(':memory:');
   for (const n of model.nodes) g.upsertNode(n.id, n.label, n.key, n.props);
   for (const e of model.edges) g.upsertEdge(e.type, e.from, e.to, e.props);

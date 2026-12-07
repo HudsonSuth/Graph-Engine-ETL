@@ -101,7 +101,14 @@ test('question builder compiles dropdown choices to pattern queries', () => {
 
 // ---------- wizard and studio HTTP API
 const TOKEN = 'tok-s3cret-123';
-const crm = http.createServer((q, r) => { if (q.headers.authorization !== `Bearer ${TOKEN}`) { r.statusCode = 401; return r.end('{}'); } r.end(JSON.stringify({ data: API_ROWS })); }).listen(0);
+// Bind the mock to 127.0.0.1 and close each response. On Windows, listen() with no host
+// is IPv6-only, and a keep-alive reuse of that socket can sit until the 6s studio abort.
+const crm = http.createServer((q, r) => {
+  r.setHeader('connection', 'close');
+  if (q.headers.authorization !== `Bearer ${TOKEN}`) { r.statusCode = 401; r.end('{}'); return; }
+  r.end(JSON.stringify({ data: API_ROWS }));
+});
+await new Promise(resolve => crm.listen(0, '127.0.0.1', resolve));
 const S = await startServer({ port: 0, dataDir: join(dir, 'data'), log: null });
 after(async () => { await S.close(); crm.close(); });
 const base = `http://127.0.0.1:${S.app.port}`;

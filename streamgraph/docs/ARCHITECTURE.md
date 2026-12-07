@@ -2,7 +2,7 @@
 
 **Status:** direction, plus the first slice. Dataset lineage and pipeline run history are in the embedded store. The other layers below are the target. They are not built here except where this file names code that already runs.
 
-**Read this with:** [data-agnostic-platform.md](data-agnostic-platform.md) (object sets, packs, indexed map — a plan, not runtime), [geo-etl.md](geo-etl.md) (bin, join, rollup, the provenance stamp), [SPEC.md](SPEC.md) (exploration behavior), and the StreamGraph [README](../README.md) (what the process actually does today).
+**Read this with:** [data-agnostic-platform.md](data-agnostic-platform.md) (object sets, packs, indexed map — a plan, not runtime), [geo-etl.md](geo-etl.md) (bin, join, rollup, the provenance stamp), [quality-incremental.md](quality-incremental.md) (expectations and cursors), [SPEC.md](SPEC.md) (exploration behavior), and the StreamGraph [README](../README.md) (what the process actually does today).
 
 This is the layered shape, in our own words, of the kind of system Palantir Foundry and Gotham separate into pipelines, an ontology, a security model, and applications. It is not a copy of either product and it does not vendor either one. The behavior spec still rules. This file says where the code is, where it is thin, and the order to thicken it.
 
@@ -39,7 +39,7 @@ flowchart LR
 
 Sync-out (`src/syncout/`) copies the change log to Neo4j, Memgraph, Postgres, Kafka, Kùzu, or OpenSearch. StreamGraph does not bundle or start Neo4j. Neo4j Community is GPL and stays a program you run yourself. Kafka and OpenSearch are optional and are not configured by this document.
 
-There is no dataset branch, no transaction around a whole flow, and no watermark on the SQL source. HTTP poll and CDC already diff. A re-poll still appends a change-log row because `last_ingested_at` changes. That is called out again under gaps.
+There is no dataset branch and no transaction around a whole flow. A flow can store a per-source cursor, described under Quality gates and incremental runs. The SQL one-shot source still reads its table; a timestamp cursor on that step drops rows already past the watermark. CDC keeps its in-process `updated_at` watermark and can persist a timestamp cursor the same way. HTTP poll and CDC already diff. A re-poll with no cursor still appends a change-log row because `last_ingested_at` changes. That is called out again under gaps.
 
 ### 2. Ontology
 
@@ -87,15 +87,27 @@ What this slice adds, in the same SQLite file, is one **run record** per `Pipeli
 - counts written
 - SHACL mode and the violation and rejection counts for that run
 
-A failed run is kept, including a run that throws (a missing file) and a run that `strict` SHACL refuses. `GraphStore.clear()` wipes nodes, edges, the change log, and bitemporal versions. It does not wipe run records.
+A failed run is kept, including a run that throws (a missing file), a run that `strict` SHACL refuses, and a run that a block gate stops. `GraphStore.clear()` wipes nodes, edges, the change log, bitemporal versions, and the incremental checkpoint and watermarks. It does not wipe run records.
 
-The flow hash covers id, name, kind, provenance, steps, and links. It ignores `baseDir` and live driver handles such as a PGlite instance. Two runs of an unchanged definition share a hash. A changed step does not. A changed file does not change the hash. It changes the input fingerprint. That is how a rerun is recognizable. It is not yet an immutable dataset version you can read as of a time. That is a later phase.
+The flow hash covers id, name, kind, provenance, steps, and links. When a flow declares them, expectations and incremental settings are part of the hash too. A flow that declares neither hashes as before. The hash ignores `baseDir` and live driver handles such as a PGlite instance. Two runs of an unchanged definition share a hash. A changed step does not. A changed file does not change the hash. It changes the input fingerprint. That is how a rerun is recognizable. It is not yet an immutable dataset version you can read as of a time. That is a later phase.
 
 Querying lineage does not add a service. `node src/lineage-cli.js --graph <file> runs|run <id>|node <id>|asof <id>` reads the file and does not listen. `GET /api/lineage/runs`, `/api/lineage/run?id=`, `/api/lineage/node?id=` and `/api/lineage/asof` are routes on the existing server, which binds to `127.0.0.1`. They go through the same access check as the rest of `/api/` (admin for these reads). The node query returns the runs whose ids are on the stamp, and each run's inputs. The run query returns the nodes and edges currently stamped with that run. With `provenance: false` the run row still exists and the node lists are empty, because there is no stamp to follow.
 
 `source_step` and `source_ref` are still last-writer. The run list is the part that remembers more than the last write. "Which sources produced this node" is the inputs of those runs, not a union stored on the node.
 
 Valid time is separate from those stamps. A node or edge mapping can name the source fields for `valid_from` and `valid_to`, or a single event time. A missing bound stays open. Ingest time is not used to fill it. When a later write changes properties or validity, the previous version is appended in this same SQLite file with `tx_from`, `tx_to` and the run id. A re-load that only moves `last_ingested_at`, `source_run` or `source_runs` does not append a version and does not append a change-log row. `node src/lineage-cli.js asof` and `GET /api/lineage/asof` read a node, an edge, or its neighborhood as of a valid time, a transaction time, or both. Neo4j sync-out stays the current row. The AllegroGraph sink copies `valid_from` and `valid_to` as `xsd:dateTime` triples (`schema:validFrom`, `schema:validThrough`). The model is [temporal.md](temporal.md).
+
+## Quality gates and incremental runs
+
+Two batch controls sit on the same run record. Neither runs unless the flow asks for it.
+
+**Expectations** are declared on the flow, one object per check, each `warn` or `block`. The checks are row or node counts, change against the previous succeeded run, null or empty rate, uniqueness, allowed values, numeric ranges (latitude and longitude included), referential integrity of edges, and source freshness. A block gate is decided after the batch is read and before any sink write. The graph, the change log, and anything that tails the change log stay as they were. Warn records the miss and writes. The result list is on the run, so `node src/lineage-cli.js` and `GET /api/lineage/run` show it. No new listen address. How to declare them is in [quality-incremental.md](quality-incremental.md).
+
+The maritime flow (`demo/maritime/flow.json`) and the sanctions loader (`explore/demos/registry-sanctions/flow.json`, applied in `materialize` before the first upsert) use counts, ranges, and freshness taken from the files those loaders actually read.
+
+**Incremental runs** store a cursor per source on the run and in `source_watermarks`: max timestamp, HTTP ETag, Last-Modified, file fingerprint, or ndjson line offset. The next run emits only what is past that cursor. An unchanged fingerprint or a 304 is a no-op: no upsert, so `last_ingested_at` does not move. `runOnce({ fullRefresh: true })` ignores the cursor and reads the whole source. `incremental.batchSize` commits source records in batches and stores the rollup accumulators in `run_checkpoints`. A run stopped after a committed batch (`stopAfterBatches`, or a kill at that boundary) stays `interrupted`. The next run of the same flow hash resumes from that batch, restores the rollup state, and sets `resumedFrom` to the original run. Replaying a committed batch would add the rollup twice. Upserts stay keyed by `(label, key)`, so a replayed node does not become a second node. `GraphStore.clear()` drops checkpoints and watermarks with the graph. It does not drop run records.
+
+Scheduling is not part of this. Neither is writing the graph back out as markdown.
 
 ### 5. Security markings
 
@@ -185,6 +197,8 @@ Effort here is which code moves and how it is tested. Not a calendar.
 | F. Markings | An object or property mark on top of type clearance. Aggregates and exports omit what the caller cannot open. Marks survive a transform instead of being stripped | A marked field is masked below its clearance, absent from CSV and sync-out, and absent from a cell count. A wrong engine that default-allows still fails `test/wrong-abac.test.js` | Not started. Type and field rules exist |
 | G. Resolution on the ontology | Splink stays the default. A candidate becomes a reviewable link. Accept and reject are actions from phase C, so they get an audit row. Keys are not merged silently | A planted duplicate is proposed. Accept links the pair. Reject does not. The existing ER tests stay green, and they skip when Python or Java is absent | Not started. The sidecar and the review UI exist |
 | H. Apps on the same objects | Explorer, map, and Q&A take an object set, and a selected node can show the phase A runs that wrote it | Existing explore, map, and Q&A tests stay green. A fixture with provenance on includes the run id. The same fixture with `provenance: false` does not | Not started |
+| I. Quality gates | Expectations per dataset or entity: count, change versus the previous run, null rate, uniqueness, allowed values, ranges, edge endpoints, freshness. `warn` or `block`. Block writes nothing | `test/quality-incremental.test.js`: each gate in warn and block, a block that leaves the graph and the change log untouched, maritime and sanctions expectations taken from their loaders. `test/wrong-etl-gaps.test.js` fails when a block writes | Delivered. Declaration: [quality-incremental.md](quality-incremental.md) |
+| J. Resumable incremental | Per-source cursor and batch checkpoints. Resume continues after the last committed batch and links `resumedFrom`. Full refresh. Rollup state is restored | Same file: only new rows, unchanged source is a no-op, full refresh, kill-and-resume matches one clean run. The wrong build re-applies the committed batch and the rollup totals move | Delivered |
 
 Phases B, F, G, and H overlap the platform plan's slices (roles, object sets, markings, layouts). That plan is still the geospatial sequence. This table is the governance sequence. Neither one replaces the other. A change should say which row it is closing.
 
@@ -194,7 +208,7 @@ These are in the code today. Naming them here is so a later phase does not prete
 
 - **DNS-rebinding gap on `spatial_join`.** `src/geo-join.js` resolves the host and refuses loopback, private, and link-local answers before the request. The connection then uses the hostname. A resolver that changes its answer in that gap is not pinned. `allowPrivate` does not close it.
 - **Symlink path escape.** `config.path` is checked lexically against the flow directory. There is no `realpath`. A symlink inside the directory can point outside. `allowOutside` is a separate, explicit opt-in for paths that already fail the lexical check.
-- **Re-poll of the same fact.** `last_ingested_at` still moves, and a new run still appends `source_runs`. That write does not append a change-log row and does not append a version. A change to any other property, or to valid time, does both. `source_runs` still does not grow when the same run writes the row twice.
+- **Re-poll of the same fact.** Without a cursor, `last_ingested_at` still moves, and a new run still appends `source_runs`. That write does not append a change-log row and does not append a version. A change to any other property, or to valid time, does both. A fingerprint cursor or an HTTP 304 emits nothing, so the stamp stays put. `source_runs` still does not grow when the same run writes the row twice.
 - **Last writer on source fields.** Two sources in one run leave `source_step` and `source_ref` from whichever record arrived last. The run's input list has both sources. The node does not.
 - **Lineage scan.** "What did this run write" walks the nodes and edges currently in the store. There is no index from run id to row. A cleared graph still has the run row and the counts, and it no longer has the nodes.
 - **Fingerprint timing.** File bytes are hashed when the run starts. A continuous run that appends to the file after `start` does not update the fingerprint. SQL, HTTP, and Kafka fingerprints are the locator, not a snapshot of the payload.

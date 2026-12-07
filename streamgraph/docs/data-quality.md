@@ -30,7 +30,7 @@ null and undefined fail the check. Every check runs, then the strongest failure 
   decides what happens to that record.
 - **Stop is not a rollback.** Nodes and edges written before the failure remain in the graph. It prevents subsequent
   writes; it does not restore a previous snapshot. The dataset-lineage run is closed as `failed`, for both batch and
-  continuous runs.
+  continuous runs. When batch `expectations` have deferred sink writes, those staged writes are discarded too.
 - An expression that throws is a step **error**, not a data-quality warning. The existing router drops that record,
   increments `errors`, and records the error. Syntax is checked by `validateFlow` before a run.
 - `topics: [...]` scopes the step like every other transform.
@@ -109,8 +109,9 @@ The advanced editor includes non-unknown health in its status line. The full mac
 
 ## Limits and next work
 
-- Checks are **per record**. Cross-record rules such as uniqueness, totals over a batch, and comparisons with the
-  previous run are not implemented yet.
+- The `expect` transform checks **per record**. Batch-level rules such as uniqueness, row counts, null rates and
+  comparisons with the previous run use the separate flow-level `expectations` feature documented in
+  [quality-incremental.md](quality-incremental.md).
 - There is no dataset snapshot or transaction rollback. A stopped run can leave earlier writes in place.
 - Run and transform state remain in memory for one `Pipeline`; resumable incremental state is separate work.
 - Health is reported in the API and UI only. Notifications, scheduled runs and downstream dependency triggers are not
@@ -119,9 +120,9 @@ The advanced editor includes non-unknown health in its status line. The full mac
 
 ## Tests
 
-`test/expect.test.js` (EXP1-EXP11) covers warn/drop/stop, strongest-action precedence, failure metadata without record
-values, expression errors, validation, freshness, completed batches, duration, error limits, `/api/run` health, and
-closing a continuous dataset-lineage run after an expect stop.
+`test/expect.test.js` (EXP1-EXP12) covers warn/drop/stop, strongest-action precedence, failure metadata without record
+values, expression errors, validation, freshness, completed batches, duration, error limits, `/api/run` health,
+closing a continuous dataset-lineage run after an expect stop, and discarding writes staged by batch expectations.
 `test/wrong-expect.test.js` reruns the suite with `SG_EXPECT_IMPL=wrong` (all checks pass and health is always `ok`)
 and passes only if the suite fails. Its output is written to `test-output/wrong-expect-run.txt`.
 
