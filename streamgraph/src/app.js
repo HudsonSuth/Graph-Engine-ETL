@@ -18,6 +18,9 @@ import { latestBatchReport } from './shacl/batch.js';
 import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
 import { asOf } from './temporal.js';
 import { diffVersions, listVersions, pinVersion, pruneDatasetVersions, resolveVersion, restoreVersion, showVersion } from './versions.js';
+import { listObjects, objectModel, readObject } from './objects.js';
+import { actionCatalog, applyAction, listAudit } from './actions.js';
+import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -203,6 +206,46 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
           maxAgeDays: enabled && typeof posted.maxAgeDays === 'number' ? posted.maxAgeDays : null,
         };
         return json(res, 200, pruneDatasetVersions(graph, policy));
+      }
+      // Typed objects and actions. Same loopback server. Objects are a view of this graph, not a second store.
+      if ((p === '/api/objects/types' || p === '/api/actions/types') && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        if (!id) return json(res, 400, { error: 'no TBox' });
+        const schema = loadTboxSchema(id);
+        const model = objectModel(id, schema);
+        if (p === '/api/actions/types') return json(res, 200, { actions: actionCatalog(model, { schema }) });
+        return json(res, 200, model);
+      }
+      if (p === '/api/objects' && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        const type = url.searchParams.get('type');
+        if (!id || !type) return json(res, 400, { error: 'tbox and type are required' });
+        const found = listObjects(graph, objectModel(id), type);
+        if (found.error) return json(res, 404, found);
+        return json(res, 200, found);
+      }
+      if (p === '/api/objects/object' && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        const type = url.searchParams.get('type');
+        const objectId = url.searchParams.get('id');
+        if (!id || !type || !objectId) return json(res, 400, { error: 'tbox, type, and id are required' });
+        const found = readObject(graph, objectModel(id), type, objectId);
+        if (found.error) return json(res, 404, found);
+        return json(res, 200, found);
+      }
+      if (p === '/api/actions/apply' && req.method === 'POST') {
+        const posted = await body();
+        const result = await applyAction(graph, posted, {
+          tboxId: posted.tbox || graph.validation?.tbox,
+          sync: studio.syncout,
+          engine: studio.engine,
+          declarations: posted.declarations,
+          expectations: posted.expectations,
+        });
+        return json(res, 200, result);
+      }
+      if (p === '/api/actions/audit' && req.method === 'GET') {
+        return json(res, 200, { audit: listAudit(graph, { actor: url.searchParams.get('actor'), action: url.searchParams.get('action'), result: url.searchParams.get('result') }) });
       }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
