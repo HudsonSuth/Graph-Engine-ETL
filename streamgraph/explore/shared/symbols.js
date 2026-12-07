@@ -7,30 +7,54 @@
 export const FRAMES = ['circle', 'square', 'diamond', 'quatrefoil', 'hexagon', 'octagon', 'triangle', 'rectangle', 'shield'];
 export const CORNERS = ['ne', 'nw', 'se', 'sw'];
 export const BADGE_KINDS = ['alert', 'count', 'lock', 'text', 'icon'];
-/** icon sets bundled with the app (all permissive; see explore/LICENSES.md). id -> licence + served path. */
+// Built-in package sets. Adding another npm icon package is: install it, add one descriptor to
+// explore/icon-sets.json (package, folder, suffix, licence), then reference its id in the style.
+// A descriptor stays in this file only when the app needs it in the browser without a server round trip.
 export const ICON_SETS = {
-  lucide: { license: 'ISC', name: 'Lucide', url: 'https://lucide.dev', attribution: null },
-  'majesticons:line': { license: 'MIT', name: 'Majesticons (line)', url: 'https://github.com/halfmage/majesticons', attribution: null },
-  'majesticons:solid': { license: 'MIT', name: 'Majesticons (solid)', url: 'https://github.com/halfmage/majesticons', attribution: null },
+  lucide: { license: 'ISC', name: 'Lucide', url: 'https://lucide.dev', attribution: null, package: 'lucide-static', dir: 'icons', suffix: '' },
+  'majesticons:line': { license: 'MIT', name: 'Majesticons (line)', url: 'https://github.com/halfmage/majesticons', attribution: null, package: 'majesticons', dir: 'line', suffix: '-line' },
+  'majesticons:solid': { license: 'MIT', name: 'Majesticons (solid)', url: 'https://github.com/halfmage/majesticons', attribution: null, package: 'majesticons', dir: 'solid', suffix: '' },
 };
 export const DEFAULT_STATUS_COLORS = { ok: '#2E9E6B', warning: '#D9A21B', critical: '#D9483B', unknown: '#7A8599', planned: '#5B7BD5' };
-const NAME = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const NAME = /^[a-z0-9][a-z0-9-]{0,80}(?:\.(?:svg|png|jpe?g|webp|gif|avif))?$/i;
 const SET_NAME = /^[a-z0-9][a-z0-9_-]{0,40}$/;
+const SET_ID = /^[a-z0-9][a-z0-9:_-]{0,80}$/;
+const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]{0,40}\/)?[a-z0-9][a-z0-9._-]{0,80}$/;
+const SUBDIR = /^(?!.*(?:^|\/)\.\.?)(?:[a-z0-9][a-z0-9._-]*\/?)*$/;
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+const ASSET = /^(?:\/|\.\/|data:image\/)/i;
+
+/** A same-origin asset path or an inline image. Remote URLs are refused (they taint the WebGL atlas). */
+export const isImageAsset = v => typeof v === 'string' && ASSET.test(v) && !/[\u0000-\u001f]/.test(v);
+/** route id used by the explore server: custom sets keep their folder, package sets use `:` -> `-` */
+export const iconSetRoute = set => (set?.startsWith('custom:') && SET_NAME.test(set.slice(7)) ? `custom/${set.slice(7)}` : SET_ID.test(set || '') ? set.replace(/:/g, '-') : null);
 
 /** URL path of an icon (served by the explore server; never a remote URL). null if the name is not valid. */
 export function iconPath(set, name) {
-  if (!NAME.test(name || '')) return null;
-  if (set === 'lucide') return `/explore/icons/lucide/${name}.svg`;
-  if (set === 'majesticons:line') return `/explore/icons/majesticons-line/${name}.svg`;
-  if (set === 'majesticons:solid') return `/explore/icons/majesticons-solid/${name}.svg`;
-  if (set?.startsWith('custom:') && SET_NAME.test(set.slice(7))) return `/explore/icons/custom/${set.slice(7)}/${name}.svg`;
-  return null;
+  if (!SET_ID.test(set || '') || !NAME.test(name || '')) return null;
+  const route = iconSetRoute(set); if (!route) return null;
+  const file = /\.(?:svg|png|jpe?g|webp|gif|avif)$/i.test(name) ? name : `${name}.svg`;
+  return `/explore/icons/${route}/${file}`;
 }
-/** "majesticons:line/cpu" | "cpu" (default set) -> { set, name } */
+/** "majesticons:line/cpu" | "cpu" (default set) | "/asset/picture.png" | "data:image/..." -> { set, name } or { asset } */
 export function parseGlyph(g, defaultSet) {
   if (typeof g !== 'string' || !g) return null;
-  const i = g.lastIndexOf('/'); return i > 0 ? { set: g.slice(0, i), name: g.slice(i + 1) } : { set: defaultSet, name: g };
+  if (/^data:/i.test(g)) return isImageAsset(g) ? { asset: g } : null;
+  if (/^\/|^\.\//.test(g)) return isImageAsset(g) ? { asset: g } : null;
+  const i = g.lastIndexOf('/'); const name = i > 0 ? g.slice(i + 1) : g;
+  // allow "custom:mine/photo.png" and "set/icon.svg"; bare names use the default set
+  return i > 0 ? { set: g.slice(0, i), name } : { set: defaultSet, name };
+}
+/** Normalise an iconSets entry from a style file; returns null when it is unusable. */
+function readSetSpec(name, s, warnings) {
+  if (!SET_NAME.test(name)) { warnings.push(`symbols.iconSets: bad set name ${name}`); return null; }
+  if (!isObj(s)) { warnings.push(`symbols.iconSets.${name}: descriptor must be an object`); return null; }
+  if (typeof s.license !== 'string' || !s.license.trim()) { warnings.push(`symbols.iconSets.${name}: a "license" field is required for custom and package icons (set ignored)`); return null; }
+  const pkg = typeof s.package === 'string' ? s.package.trim() : null;
+  if (pkg && !PACKAGE.test(pkg)) { warnings.push(`symbols.iconSets.${name}: bad package name`); return null; }
+  const dir = typeof s.dir === 'string' ? s.dir.replace(/^\/+|\/+$/g, '') : '';
+  if (dir && !SUBDIR.test(dir)) { warnings.push(`symbols.iconSets.${name}: bad folder path`); return null; }
+  return { license: s.license.trim(), name: s.name || name, url: s.source || null, attribution: s.attribution || null, custom: !pkg, package: pkg, dir, suffix: typeof s.suffix === 'string' ? s.suffix : '' };
 }
 
 /** Compile the style config "symbols" block. Returns null when symbols are off (default: unchanged rendering). */
@@ -38,10 +62,10 @@ export function compileSymbols(cfg, warnings, pickColor) {
   if (!isObj(cfg) || cfg.enabled === false) return null;
   const sets = { ...ICON_SETS };
   for (const [name, s] of Object.entries(isObj(cfg.iconSets) ? cfg.iconSets : {})) {
-    if (!SET_NAME.test(name)) { warnings.push(`symbols.iconSets: bad set name ${name}`); continue; }
-    // custom folders must carry their licence in the style file; without one the set is refused (never silently bundled)
-    if (!isObj(s) || typeof s.license !== 'string' || !s.license.trim()) { warnings.push(`symbols.iconSets.${name}: a "license" field is required for custom icons (set ignored)`); continue; }
-    sets[`custom:${name}`] = { license: s.license.trim(), name: s.name || name, url: s.source || null, attribution: s.attribution || null, custom: true };
+    // A descriptor may point at an installed npm package ({package, dir, suffix}) or at a custom
+    // SVG/raster folder (no package). Both must name their licence in the style file.
+    const spec = readSetSpec(name, s, warnings); if (!spec) continue;
+    sets[spec.custom ? `custom:${name}` : name] = spec;
   }
   const defaultSet = typeof cfg.iconSet === 'string' ? cfg.iconSet : 'lucide';
   if (!sets[defaultSet]) warnings.push(`symbols.iconSet ${defaultSet} is not a known or licensed set; using lucide`);
@@ -65,7 +89,9 @@ export function checkSymbolChannel(ch, v, warn) {
     case 'frame': if (FRAMES.includes(v) || (isObj(v) && typeof v.path === 'string' && v.path.length < 4000)) return v; warn(`unknown frame ${JSON.stringify(v)}`); return undefined;
     case 'frameDash': if (['solid', 'dashed'].includes(v)) return v; warn(`frameDash must be solid or dashed`); return undefined;
     case 'status': if (typeof v === 'string' || (isObj(v) && typeof v.property === 'string')) return v; warn('status must be a key or {property}'); return undefined;
-    case 'glyph': if (v === null || typeof v === 'string' || (isObj(v) && typeof v.property === 'string')) return v; warn('glyph must be an icon name, null or {property, map}'); return undefined;
+    case 'glyph': if (v === null || typeof v === 'string' || (isObj(v) && typeof v.property === 'string')) return v; warn('glyph must be an icon name, image asset, null or {property, map}'); return undefined;
+    case 'image': if (v === null || isImageAsset(v) || (isObj(v) && typeof v.property === 'string')) return v; warn('image must be a same-origin asset path, data:image URL or {property}'); return undefined;
+    case 'imageFit': if (['cover', 'contain'].includes(v)) return v; warn('imageFit must be cover or contain'); return undefined;
     case 'sidc': if (typeof v === 'string' || (isObj(v) && typeof v.property === 'string')) return v; warn('sidc must be a code or {property}'); return undefined;
     case 'corners': {
       if (!isObj(v)) { warn('corners must be an object'); return undefined; }
@@ -91,7 +117,12 @@ export function resolveSymbol(item, out, sym, fallbackColor) {
   let glyph = out.glyph;
   if (isObj(glyph)) { const v = prop(item, glyph.property); glyph = isObj(glyph.map) ? glyph.map[String(v)] ?? glyph.default ?? null : v ?? null; }
   const g = parseGlyph(glyph ?? out.icon ?? null, sym.defaultSet);
-  const glyphRef = g && sym.sets[g.set] && iconPath(g.set, g.name) ? `${g.set}/${g.name}` : null;
+  const glyphRef = g && (g.asset ? isImageAsset(g.asset) : sym.sets[g.set] && iconPath(g.set, g.name)) ? (g.asset || `${g.set}/${g.name}`) : null;
+  // A picture can replace the centre glyph (or sit behind it). The style may name a fixed asset,
+  // a property holding one, or use the custom icon folder route. Remote URLs are refused so the
+  // texture atlas stays untainted and offline.
+  let image = out.image; if (isObj(image)) image = prop(item, image.property);
+  image = isImageAsset(image) ? image : null;
   const corners = [];
   for (const c of CORNERS) {
     const b = out.corners?.[c]; if (!b) continue;
@@ -105,12 +136,12 @@ export function resolveSymbol(item, out, sym, fallbackColor) {
   let sidc = out.sidc; if (isObj(sidc)) sidc = prop(item, sidc.property); else if (sidc == null && sym.milsymbol) sidc = prop(item, sym.milsymbol.property);
   const desc = sidc && /^[A-Za-z0-9*\-]{10,30}$/.test(String(sidc))
     ? { kind: 'milsymbol', sidc: String(sidc) }
-    : { kind: 'composed', frame: out.frame || 'circle', fill, dash: out.frameDash === 'dashed', glyph: glyphRef, glyphColor: sym.glyphColor, corners };
+    : { kind: 'composed', frame: out.frame || 'circle', fill, dash: out.frameDash === 'dashed', glyph: glyphRef, glyphColor: sym.glyphColor, image, imageFit: out.imageFit === 'contain' ? 'contain' : 'cover', corners };
   return { ...desc, key: symbolKey(desc) };
 }
 export function symbolKey(d) {
   if (d.kind === 'milsymbol') return `ms|${d.sidc}`;
-  return ['c', typeof d.frame === 'string' ? d.frame : `p:${hash(d.frame.path)}`, d.fill, d.dash ? 1 : 0, d.glyph || '-', d.glyphColor || '', ...d.corners.map(b => `${b.corner}:${b.kind}:${b.text ?? ''}:${b.color}:${b.icon || ''}`)].join('|');
+  return ['c', typeof d.frame === 'string' ? d.frame : `p:${hash(d.frame.path)}`, d.fill, d.dash ? 1 : 0, d.glyph || '-', d.glyphColor || '', d.image || '-', d.imageFit || '', ...d.corners.map(b => `${b.corner}:${b.kind}:${b.text ?? ''}:${b.color}:${b.icon || ''}`)].join('|');
 }
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); }
 

@@ -105,7 +105,9 @@
     "test:l5": "node --test --test-force-exit --test-concurrency=1 test/l5.test.js test/wrong-l5.test.js",
     "test:l5b": "node --test --test-force-exit --test-concurrency=1 test/l5b.test.js test/wrong-l5b.test.js",
     "demo:wiki-extract": "node demo/wiki-extract/run.mjs",
-    "demo:triage": "node demo/triage/run.mjs"
+    "demo:triage": "node demo/triage/run.mjs",
+    "demo:research": "node demo/research/run.mjs",
+    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",

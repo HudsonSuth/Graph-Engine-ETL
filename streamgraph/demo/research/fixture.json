@@ -1,0 +1,9 @@
+{
+  "query": {
+    "search": [
+      { "title": "Hampton Roads", "snippet": "<span class=\"searchmatch\">Hampton Roads</span> is a body of water and the name of the metropolitan region in southeastern Virginia, including Norfolk, Portsmouth, Newport News and Virginia Beach." },
+      { "title": "Port of Virginia", "snippet": "The <span class=\"searchmatch\">Port of Virginia</span> is a group of facilities on Hampton Roads operated by the Virginia Port Authority, including Norfolk International Terminals." },
+      { "title": "Knowledge graph", "snippet": "A <span class=\"searchmatch\">knowledge graph</span> is a knowledge base that uses a graph-structured data model to represent entities and the relations between them." }
+    ]
+  }
+}

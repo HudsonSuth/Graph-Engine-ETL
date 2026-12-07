@@ -88,3 +88,32 @@ test('S7 icon routes: bundled sets served from the packages, custom folder serve
   const c = Object.fromEntries(idx.sets.map(s => [s.id, s.count])); assert.ok(c.lucide > 1500 && c['majesticons:line'] >= 370 && c['majesticons:solid'] >= 370, JSON.stringify(c));
   assert.deepEqual(JSON.parse((await get('/api/explore/icons?set=custom:mine')).body).icons, ['star']);
 });
+
+test('S8 pluggable npm icon packages and picture glyphs compose without a rebuild', () => {
+  const s = compileStyle({ version: 1, symbols: { iconSet: 'tabler', iconSets: { tabler: { package: '@tabler/icons', dir: 'icons', suffix: '', license: 'MIT', name: 'Tabler' } } }, rules: [{ id: 't', when: { kind: 'node', type: 'A' }, apply: { glyph: 'home' } }] });
+  assert.ok(!s.warnings.some(w => /license/i.test(w)));
+  assert.equal(s.symbols.sets.tabler.package, '@tabler/icons');
+  assert.equal(s.nodeStyle(N('A')).symbol.glyph, 'tabler/home');
+  const pic = compileStyle({ version: 1, symbols: {}, rules: [{ id: 'p', when: { kind: 'node', type: 'A' }, apply: { frame: 'circle', glyph: '/explore/images/shop.png', image: '/explore/images/warehouse.png', imageFit: 'contain' } }] });
+  assert.deepEqual(pic.warnings, []);
+  const sym = pic.nodeStyle(N('A')).symbol;
+  assert.equal(sym.glyph, '/explore/images/shop.png'); assert.equal(sym.image, '/explore/images/warehouse.png'); assert.equal(sym.imageFit, 'contain');
+  assert.ok(sym.key.includes('/explore/images/warehouse.png'), 'picture is part of the atlas key');
+  const bad = compileStyle({ version: 1, symbols: {}, rules: [{ id: 'x', when: { kind: 'node' }, apply: { image: 'https://example.com/x.png', glyph: 'https://example.com/y.png', imageFit: 'stretch' } }] });
+  assert.ok(bad.warnings.some(w => /image must be/.test(w)) && bad.warnings.some(w => /imageFit/.test(w)));
+  const b = bad.nodeStyle(N('A')).symbol; assert.equal(b.image, null); assert.equal(b.glyph, null);
+  const data = compileStyle({ version: 1, symbols: {}, rules: [{ id: 'd', when: { kind: 'node' }, apply: { image: 'data:image/png;base64,AAAA' } }] });
+  assert.equal(data.nodeStyle(N('A')).symbol.image, 'data:image/png;base64,AAAA');
+});
+
+test('S9 custom raster pictures are served with their MIME type and listed next to SVGs', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sgx-raster-')); mkdirSync(join(dir, 'icons', 'mine'), { recursive: true });
+  writeFileSync(join(dir, 'icons', 'mine', 'star.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  writeFileSync(join(dir, 'icons', 'mine', 'photo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const ex = await createExplore({ config: { ...loadConfig(join(dir, 'none.json')), viewsDir: dir }, log: null }); t.after(async () => { await ex.close(); rmSync(dir, { recursive: true, force: true }); });
+  const get = path => new Promise(resolve => { const res = { headersSent: false, h: {}, writeHead(c, h) { this.code = c; this.h = h || {}; }, end(b) { resolve({ status: this.code, type: this.h['content-type'], body: String(b ?? '') }); } }; ex.handle({ method: 'GET', headers: {}, on() {} }, res, new URL(path, 'http://x')); });
+  const png = await get('/explore/icons/custom/mine/photo.png'); assert.equal(png.status, 200); assert.equal(png.type, 'image/png');
+  assert.deepEqual(JSON.parse((await get('/api/explore/icons?set=custom:mine')).body).icons, ['photo', 'star']);
+  assert.equal((await get('/explore/icons/custom/mine/..%2Fsecret.png')).status, 404);
+  const idx = JSON.parse((await get('/api/explore/icons')).body); assert.ok(idx.sets.some(s => s.id === 'lucide' && s.license === 'ISC'));
+});
