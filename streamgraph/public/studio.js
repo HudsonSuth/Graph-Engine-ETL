@@ -306,7 +306,9 @@ async function explore() {
     <div class="qb" style="margin-top:8px"><b>and their</b><select id="qr">${opts([['', '(nothing else)'], ...rel.map((r, i) => [i, `${r.entity}s`])], Q.related ? rel.findIndex(r => r.edge === Q.related.edge && r.dir === Q.related.dir && r.entity === Q.related.entity) : '')}</select>
       ${Q.related ? (Q.related.filters || []).map((f, i) => filterRow(f, 'b', i, ent(Q.related.entity))).join('') + '<button id="addfb">+ filter</button>' : ''}</div>
     <p><button class="primary" id="ask">Show me</button></p></div>
-  <div id="ans"></div>`;
+  <div id="ans"></div>
+  <div class="card"><h2>Ask about objects</h2><p class="muted small">Answers are read from typed objects. Each one cites the object id and the run that wrote it. A property above your clearance is left out by the server.</p>
+    <div class="qb"><input id="oq" size="52" placeholder="For example Ada"><button class="primary" id="oqgo">Answer</button></div><div id="oqans"></div></div>`;
   const F = p => p === 'a' ? Q.filters : Q.related.filters;
   $('#qe').onchange = e => { Q = { entity: e.target.value, filters: [], related: null }; explore(); };
   $('#qr').onchange = e => { Q.related = e.target.value === '' ? null : { ...rel[+e.target.value], filters: [] }; explore(); };
@@ -319,6 +321,14 @@ async function explore() {
   document.querySelectorAll('[data-idea]').forEach(b => b.onclick = () => { Q = structuredClone(M.ideas[+b.dataset.idea].question); explore().then(ask); });
   $('#ask').onclick = ask;
   $('#go').onclick = search; $('#search').onkeydown = e => e.key === 'Enter' && search();
+  const answerObjects = async () => {
+    try {
+      const r = await api('/api/studio/apps/answer', { text: $('#oq').value });
+      const cites = (r.citations || []).map(c => `${c.type} ${c.id}${c.run ? ` · run ${c.run}` : ''}`).join('; ');
+      $('#oqans').innerHTML = `<p>${esc(r.answer).replace(/\n/g, '<br>')}</p>${cites ? `<p class="small muted">Cited: ${esc(cites)}</p>` : ''}<p class="small muted">Clearance ${esc(r.clearance)}</p>`;
+    } catch (e) { $('#oqans').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  };
+  $('#oqgo').onclick = answerObjects; $('#oq').onkeydown = e => e.key === 'Enter' && answerObjects();
   if (lastAns) render(lastAns);
 }
 async function search() {
@@ -492,9 +502,121 @@ async function access() {
 }
 
 
+// ---------------- Objects, map, and review (typed objects; the server applies markings)
+let OBJ = { type: '', q: '', id: '', valid: '', version: '' };
+let MAPF = { type: '', property: '', value: '', asOf: '' };
+const isoLocal = v => { if (!v) return ''; if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v)) return `${v}:00.000Z`; if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(v)) return `${v}.000Z`; return v; };
+function propTable(properties) {
+  const rows = Object.entries(properties || {}).map(([name, value]) => ({ Property: name, Value: value == null ? '' : value }));
+  return rows.length ? table(rows) : '<p class="muted">No typed properties.</p>';
+}
+async function exploreObjects() {
+  const openId = sessionStorage.getItem('sg-object'); if (openId) { sessionStorage.removeItem('sg-object'); const cut = openId.indexOf(':'); OBJ.type = openId.slice(0, cut); OBJ.id = openId; }
+  const meta = await api('/api/studio/apps/types');
+  if (meta.error && !meta.types?.length) { V().innerHTML = `<h1>Explore</h1>${exploreTabs('objects')}<div class="card empty"><div class="big">🔎</div>${esc(meta.error === 'no TBox' ? 'This graph has no object types yet. Start the studio with the shop flow (npm start) so the retail types are selected.' : meta.error)}</div>`; return; }
+  OBJ.type = OBJ.type || meta.types[0]?.name || '';
+  const spec = meta.types.find(t => t.name === OBJ.type) || meta.types[0];
+  const q = new URLSearchParams(); if (OBJ.type) q.set('type', OBJ.type); if (OBJ.q) q.set('q', OBJ.q);
+  const found = OBJ.type ? await api('/api/studio/apps/search?' + q) : { objects: [] };
+  let detail = '';
+  if (OBJ.id && OBJ.type) {
+    const dq = new URLSearchParams({ type: OBJ.type, id: OBJ.id }); if (OBJ.valid) dq.set('valid', OBJ.valid); if (OBJ.valid) dq.set('tx', OBJ.valid); if (OBJ.version) dq.set('version', OBJ.version);
+    const one = await api('/api/studio/apps/object?' + dq);
+    if (!one.object) detail = `<div class="card"><div class="msg info">${esc(one.error || 'Not found')}</div></div>`;
+    else {
+      const o = one.object, prov = o.provenance || {};
+      const links = (o.links || []).map(l => `<button class="chip" data-open="${esc(l.object.id)}" data-otype="${esc(l.object.type)}">${esc(l.direction === 'out' ? '→' : '←')} ${esc(l.type)} ${esc(l.object.key)}</button>`).join(' ') || '<span class="muted">None</span>';
+      const hist = (o.history || []).map(h => ({ From: h.valid_from || '', To: h.valid_to || '', 'Tx from': h.tx_from || '', Run: h.run_id || '', Current: h.current ? 'yes' : '' }));
+      const versions = one.versions || [];
+      const actions = one.actions || [];
+      detail = `<div class="card"><h2>${esc(o.type)} ${esc(o.key)}</h2><p class="small muted">${esc(o.id)}${o.marking ? ` · marking ${esc(o.marking)}` : ''}</p>
+        <h2>Properties</h2>${propTable(o.properties)}
+        <h2 style="margin-top:12px">Linked objects</h2><div>${links}</div>
+        <h2 style="margin-top:12px">Provenance</h2>${table([{ Source: prov.source_ref || prov.source_step || '', Run: prov.source_run || '', 'Ingested at': prov.ingested_at || '', 'Last write': prov.last_ingested_at || '' }])}
+        <p class="small"><a href="${esc(one.lineage?.href || '#')}">Lineage for this object</a></p>
+        <h2 style="margin-top:12px">Valid time</h2>
+        <div class="qb"><label>As of <input id="oas" type="datetime-local" value="${esc(OBJ.valid ? OBJ.valid.slice(0, 16) : '')}"></label>
+          <label>Dataset version <select id="over">${opts([['', 'Current'], ...versions.map(v => [v.versionId, `${v.contains ? '' : 'not in · '}${v.versionId.slice(0, 12)} · ${v.createdAt || ''}`])], OBJ.version)}</select></label>
+          <button id="oapply">Show</button></div>
+        ${hist.length ? table(hist) : '<p class="muted">No earlier version is stored.</p>'}
+        <h2 style="margin-top:12px">Action</h2>
+        <div class="qb"><select id="oact">${opts(actions.map(a => [a.name, a.summary || a.name]), 'set')}</select>
+          <input id="opar" size="48" value="${esc(JSON.stringify({ type: o.type, id: o.id, properties: {} }))}">
+          <button id="odry">Preview</button> <button class="primary" id="oapplyact">Apply</button></div>
+        <div id="oactmsg"></div>
+        <h2 style="margin-top:12px">Audit</h2>${(one.audit || []).length ? table(one.audit.map(a => ({ When: a.at, Action: a.action, Actor: a.actor, Result: a.result, Run: a.runId || '' }))) : '<p class="muted">No audited actions for this object yet.</p>'}</div>`;
+    }
+  }
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('objects')}
+    <div class="card"><div class="qb"><select id="otype">${opts(meta.types.map(t => [t.name, `${t.name} (${t.count})`]), OBJ.type)}</select>
+      <input id="oq2" size="36" placeholder="Search name, key, or a property" value="${esc(OBJ.q)}"><button id="osearch" class="primary">Search</button></div>
+      ${found.objects?.length ? `<table><tr><th>Type</th><th>Key</th><th>Run</th></tr>${found.objects.map(o => `<tr><td>${esc(o.type)}</td><td><button class="linkish" data-open="${esc(o.id)}" data-otype="${esc(o.type)}">${esc(o.label || o.key)}</button></td><td class="small">${esc(o.provenance?.source_run || '')}</td></tr>`).join('')}</table>` : '<p class="muted">Nothing matches.</p>'}</div>${detail}`;
+  $('#otype').onchange = e => { OBJ = { ...OBJ, type: e.target.value, id: '' }; exploreObjects(); };
+  $('#osearch').onclick = () => { OBJ.q = $('#oq2').value; exploreObjects(); };
+  $('#oq2').onkeydown = e => e.key === 'Enter' && $('#osearch').click();
+  document.querySelectorAll('[data-open]').forEach(b => b.onclick = () => { OBJ.type = b.dataset.otype; OBJ.id = b.dataset.open; exploreObjects(); });
+  if ($('#oapply')) $('#oapply').onclick = () => { OBJ.valid = isoLocal($('#oas').value); OBJ.version = $('#over').value; exploreObjects(); };
+  const runAct = dry => async () => {
+    let parameters; try { parameters = JSON.parse($('#opar').value); } catch { $('#oactmsg').innerHTML = '<div class="msg err">Parameters must be JSON.</div>'; return; }
+    try {
+      const r = await api('/api/studio/apps/action', { action: $('#oact').value, parameters, dryRun: dry });
+      $('#oactmsg').innerHTML = `<div class="msg ${r.result === 'would-apply' || r.result === 'applied' ? 'ok' : 'err'}">${esc(r.result)}${r.runId ? ` · run ${esc(r.runId)}` : ''}</div><pre class="small">${esc(JSON.stringify(r.changes || r, null, 2))}</pre>`;
+      if (!dry && r.result === 'applied') exploreObjects();
+    } catch (e) { $('#oactmsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  };
+  if ($('#odry')) { $('#odry').onclick = runAct(true); $('#oapplyact').onclick = runAct(false); }
+}
+function plotMap(points) {
+  if (!points.length) return '<p class="muted">No objects with a location match. A type needs lat and lon (or latitude and longitude) on the object type.</p>';
+  const lats = points.map(p => p.lat), lons = points.map(p => p.lon);
+  let minLat = Math.min(...lats), maxLat = Math.max(...lats), minLon = Math.min(...lons), maxLon = Math.max(...lons);
+  if (minLat === maxLat) { minLat -= 1; maxLat += 1; }
+  if (minLon === maxLon) { minLon -= 1; maxLon += 1; }
+  const w = 760, h = 400, pad = 24;
+  const x = lon => pad + ((lon - minLon) / (maxLon - minLon)) * (w - pad * 2);
+  const y = lat => pad + ((maxLat - lat) / (maxLat - minLat)) * (h - pad * 2);
+  const dots = points.slice(0, 400).map(p => `<g class="map-hit" data-open="${esc(p.id)}" data-otype="${esc(p.type)}" style="cursor:pointer"><circle cx="${x(p.lon).toFixed(1)}" cy="${y(p.lat).toFixed(1)}" r="5" fill="#2563eb"></circle><text x="${(x(p.lon) + 7).toFixed(1)}" y="${(y(p.lat) + 4).toFixed(1)}">${esc(p.label || p.key)}</text></g>`).join('');
+  return `<svg class="obj-map" viewBox="0 0 ${w} ${h}" role="img" aria-label="Objects with a location">${dots}</svg><p class="small muted">${points.length} located${points.length > 400 ? ' (first 400 drawn)' : ''}. No map tiles are loaded.</p>`;
+}
+async function exploreMap() {
+  const meta = await api('/api/studio/apps/types');
+  const geoTypes = (meta.types || []).filter(t => t.geo);
+  const types = geoTypes.length ? geoTypes : (meta.types || []);
+  MAPF.type = MAPF.type || types[0]?.name || '';
+  const spec = types.find(t => t.name === MAPF.type);
+  const q = new URLSearchParams(); if (MAPF.type) q.set('type', MAPF.type); if (MAPF.property && MAPF.value !== '') { q.set('property', MAPF.property); q.set('value', MAPF.value); }
+  if (MAPF.asOf) q.set('asOf', MAPF.asOf);
+  const data = MAPF.type ? await api('/api/studio/apps/map?' + q) : { points: [] };
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('map')}
+    <div class="card"><div class="qb"><select id="mtype">${opts(types.map(t => [t.name, t.name]), MAPF.type)}</select>
+      <select id="mprop">${opts([['', 'Any property'], ...(spec?.properties || []).map(p => [p.name, p.name])], MAPF.property)}</select>
+      <input id="mval" size="16" placeholder="equals" value="${esc(MAPF.value)}">
+      <label>As of <input id="mas" type="datetime-local" value="${esc(MAPF.asOf ? MAPF.asOf.slice(0, 16) : '')}"></label>
+      <button class="primary" id="mgo">Show</button></div>
+      <p class="small muted">Locations come from the typed object read at the as-of time. The server drops a point the clearance cannot open.</p>
+      <div id="mmap">${plotMap(data.points || [])}</div></div>`;
+  $('#mgo').onclick = () => { MAPF = { type: $('#mtype').value, property: $('#mprop').value, value: $('#mval').value, asOf: isoLocal($('#mas').value) }; exploreMap(); };
+  $('#mtype').onchange = () => { MAPF.type = $('#mtype').value; MAPF.property = ''; exploreMap(); };
+  document.querySelectorAll('[data-open]').forEach(g => g.onclick = () => { OBJ.type = g.dataset.otype; OBJ.id = g.dataset.open; location.hash = '#explore-objects'; });
+}
+async function exploreReview() {
+  const r = await api('/api/studio/apps/review');
+  const rows = r.proposals || [];
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('review')}
+    <div class="card"><h2>Splink proposals</h2><p class="muted small">A proposal is not a link until you accept it. Accept, reject, and defer are audited actions. Compared values above your clearance are hidden by the server. Clearance ${esc(r.clearance)}.</p>
+    ${rows.length ? `<table><tr><th>Pair</th><th>Score</th><th>Compared</th><th>Run</th><th></th></tr>${rows.map(p => `<tr><td><b>${esc(p.leftType || '')} ${esc(p.leftId)}</b><div class="small muted">${esc(p.rightType || '')} ${esc(p.rightId)}</div></td><td>${Math.round((p.probability || 0) * 100)}%</td><td class="small">${esc((p.compared || []).map(c => `${c.property}: ${c.left} / ${c.right}`).join(' · '))}</td><td class="small">${esc(p.runId || '')}</td>
+      <td style="white-space:nowrap"><button class="good" data-rev="accept" data-pid="${esc(p.id)}">Accept</button> <button data-rev="reject" data-pid="${esc(p.id)}">Reject</button> <button data-rev="defer" data-pid="${esc(p.id)}">Defer</button></td></tr>`).join('')}</table>` : '<p class="muted">No proposals waiting. Matching results appear here after a Splink proposal is stored.</p>'}</div>`;
+  document.querySelectorAll('[data-rev]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await api('/api/studio/apps/review', { decision: b.dataset.rev, proposalId: b.dataset.pid }); }
+    catch (e) { alert(e.message); }
+    exploreReview();
+  });
+}
+
 // ---------------- Explore: graph explorer tab (the full interactive explorer, studio-styled, same access rules)
 const plural = w => /[^aeiou]y$/i.test(w) ? w.slice(0, -1) + 'ies' : /(s|x|ch|sh)$/i.test(w) ? w + 'es' : w + 's';
-const exploreTabs = on => `<div class="subtabs" role="tablist"><a href="#explore" role="tab" class="${on === 'ask' ? 'on' : ''}">Search and ask</a><a href="#explore-graph" role="tab" class="${on === 'graph' ? 'on' : ''}">Graph explorer</a></div>`;
+const exploreTabs = on => `<div class="subtabs" role="tablist"><a href="#explore" role="tab" class="${on === 'ask' ? 'on' : ''}">Search and ask</a><a href="#explore-objects" role="tab" class="${on === 'objects' ? 'on' : ''}">Objects</a><a href="#explore-map" role="tab" class="${on === 'map' ? 'on' : ''}">Map</a><a href="#explore-review" role="tab" class="${on === 'review' ? 'on' : ''}">Review</a><a href="#explore-graph" role="tab" class="${on === 'graph' ? 'on' : ''}">Graph explorer</a></div>`;
 const gxSrc = () => { const f = sessionStorage.getItem('sg-focus'); sessionStorage.removeItem('sg-focus'); if (!f) return '/explore/studio'; const m = JSON.parse(f); return `/explore/studio?focus=${encodeURIComponent(m.id)}&focusName=${encodeURIComponent(m.name || '')}${m.geo ? `&flat=${m.geo.lat}&flon=${m.geo.lon}` : ''}`; };
 async function exploreGraph() {
   V().innerHTML = `<h1>Explore</h1>${exploreTabs('graph')}<p class="muted small" style="margin:-4px 0 8px">Tools on the left, measures and questions under <b>Analyze</b>, look and saved views under <b>View</b>, pictures and files under <b>Export</b>. Table, chart, history, query and case notebook open at the bottom. <a href="/explore/studio" target="_blank">Open in its own window ↗</a></p>
@@ -772,12 +894,22 @@ async function agents() {
   };
   loadPending(); loadReviews(); loadExtracts(); loadThreads(); loadSchedules(); loadTraces();
 }
-const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
+const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-objects': exploreObjects, '#explore-map': exploreMap, '#explore-review': exploreReview, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
+async function showClearance() {
+  try {
+    const s = await api('/api/studio/apps/session');
+    const el = $('#sg-clearance');
+    if (!el) return;
+    el.textContent = `Clearance ${s.clearance}`;
+    el.title = `Marking clearance ${s.clearance}${s.tbox ? `, object types ${s.tbox}` : ''}. The server applies this on every object, map, and answer.`;
+  } catch { /* keep the last clearance the server returned */ }
+}
 async function route() {
   clearTimeout(timer); if (!WS) await loadWs();
   const h = ROUTES[location.hash] ? location.hash : '#home';
-  const navH = h === '#explore-graph' ? '#explore' : h; document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === navH));
+  const navH = h.startsWith('#explore') ? '#explore' : h; document.querySelectorAll('nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === navH));
   $('main').classList.toggle('wide', h === '#explore-graph'); clearInterval(procTimer);
+  showClearance();
   await ROUTES[h]();
 }
 window.onhashchange = route; banner(); route();

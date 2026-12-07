@@ -30,7 +30,10 @@ table{border-collapse:collapse;width:100%;font-size:13px}th,td{text-align:left;p
 label.inl{display:inline-flex;gap:4px;align-items:center;margin:0;font-weight:400}select.high{border-color:#d92d20}select.medium{border-color:#e8a317}select.unclassified{border-color:#9b51e0;border-style:dashed}details summary{cursor:pointer}
 .qb input[type=checkbox]{min-width:0}
 
-.subtabs{display:flex;gap:4px;margin:-6px 0 12px;border-bottom:1px solid #dde2e8}.subtabs a{padding:7px 14px;color:#33415a;text-decoration:none;border-radius:7px 7px 0 0;border:1px solid transparent;border-bottom:0}.subtabs a.on{background:#fff;border-color:#dde2e8;color:#1d2430;font-weight:600;margin-bottom:-1px}
+.subtabs{display:flex;gap:4px;margin:-6px 0 12px;border-bottom:1px solid #dde2e8;flex-wrap:wrap}.subtabs a{padding:7px 14px;color:#33415a;text-decoration:none;border-radius:7px 7px 0 0;border:1px solid transparent;border-bottom:0}.subtabs a.on{background:#fff;border-color:#dde2e8;color:#1d2430;font-weight:600;margin-bottom:-1px}
+#sg-clearance{font-size:12px;background:#e7eef6;color:#1d2430;border-radius:99px;padding:3px 8px;margin-left:8px}
+.obj-map{width:100%;height:420px;background:#d7e4f0;border:1px solid #dde2e8;border-radius:10px}
+.obj-map text{font-size:11px;fill:#1d2430}
 main.wide{max-width:none}
 code{background:#eef1f5;padding:1px 5px;border-radius:4px;font-size:12px}
 .ready{padding:0;margin:8px 0}.ready li{list-style:none;margin:4px 0}.ready li::before{content:'✕';color:#d92d20;margin-right:8px}.ready li.done::before{content:'✓';color:#1f9d55}
