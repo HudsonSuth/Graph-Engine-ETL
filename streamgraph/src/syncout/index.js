@@ -2,6 +2,7 @@
 // Delivery is at-least-once: the checkpoint is saved only after the sink accepted a batch, and sinks upsert by id.
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { carryMarkings } from '../markings.js';
 import { SINKS } from './sinks.js';
 
 const ek = e => `${e.type}|${e.from?.label}:${e.from?.key}|${e.to?.label}:${e.to?.key}`;
@@ -55,13 +56,13 @@ export class SyncOut {
       const d = c.data;
       if (c.kind === 'node') {
         const ref = { label: d.label, key: key(d.label, d.key) };
-        if (c.op === 'upsert' && await ok(d.label)) b.nodes.push({ ...ref, props: this.engine.maskProps(subject, d.label, d.props).props });
+        if (c.op === 'upsert' && await ok(d.label)) b.nodes.push({ ...ref, props: carryMarkings(this.engine.maskProps(subject, d.label, d.props).props, d.props) });
         else b.delNodes.push(ref);
       } else {
         if (!d.from || !d.to) continue;
         const e = { type: d.type, from: { label: d.from.label, key: key(d.from.label, d.from.key) }, to: { label: d.to.label, key: key(d.to.label, d.to.key) } };
         if (seenE.has(ek(e))) continue; seenE.add(ek(e));
-        if (c.op === 'upsert' && await ok(d.type) && await ok(d.from.label) && await ok(d.to.label)) b.edges.push({ ...e, props: this.engine.maskProps(subject, d.type, d.props).props });
+        if (c.op === 'upsert' && await ok(d.type) && await ok(d.from.label) && await ok(d.to.label)) b.edges.push({ ...e, props: carryMarkings(this.engine.maskProps(subject, d.type, d.props).props, d.props) });
         else b.delEdges.push(e);
       }
     }

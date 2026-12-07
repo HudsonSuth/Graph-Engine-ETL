@@ -20,6 +20,8 @@ import { asOf } from './temporal.js';
 import { diffVersions, listVersions, pinVersion, pruneDatasetVersions, resolveVersion, restoreVersion, showVersion } from './versions.js';
 import { listObjects, objectModel, readObject } from './objects.js';
 import { actionCatalog, applyAction, listAudit } from './actions.js';
+import { bindMarkings } from './markings.js';
+import { decide, listQueue, proposeSplink } from './review.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
@@ -46,12 +48,13 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
   const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
   const tbox = resolveTbox({ option: tboxOption, env: process.env, flowName: flow.name });
   await attachShacl(graph, { tbox, log: typeof log === 'function' ? log : () => {} });
+  bindMarkings(graph, flow, { clearance });
   const clients = new Set();
   let kuzu = null; // optional Kùzu mirror for /api/cypher + /api/ask (text2cypher); --kuzu <file> or KUZU_DB env
   if (kuzuFile) {
@@ -246,6 +249,21 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       }
       if (p === '/api/actions/audit' && req.method === 'GET') {
         return json(res, 200, { audit: listAudit(graph, { actor: url.searchParams.get('actor'), action: url.searchParams.get('action'), result: url.searchParams.get('result') }) });
+      }
+      // Reviewed links. Same loopback server. Proposals are not edges until accept.
+      if (p === '/api/review/queue' && req.method === 'GET') {
+        return json(res, 200, { proposals: listQueue(graph, { status: url.searchParams.get('status') }) });
+      }
+      if (p === '/api/review/propose' && req.method === 'POST') {
+        const posted = await body();
+        const result = await proposeSplink(graph, { ...posted, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
+        return json(res, 200, result);
+      }
+      if ((p === '/api/review/accept' || p === '/api/review/reject' || p === '/api/review/defer') && req.method === 'POST') {
+        const posted = await body();
+        const decision = p === '/api/review/accept' ? 'accept' : p === '/api/review/reject' ? 'reject' : 'defer';
+        const result = await decide(graph, { ...posted, decision, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
+        return json(res, 200, result);
       }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }

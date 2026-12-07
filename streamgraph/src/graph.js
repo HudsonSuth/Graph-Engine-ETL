@@ -1,6 +1,7 @@
 // Embedded property graph on SQLite (node:sqlite, built into Node 22+).
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import { stampMarkings } from './markings.js';
 import { TEMPORAL_WRONG, contentKey } from './temporal.js';
 
 export const nodeId = (label, key) => `${label}:${key}`;
@@ -54,7 +55,14 @@ export class GraphStore {
         seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
         parameters TEXT NOT NULL, before TEXT, after TEXT, run_id TEXT, result TEXT NOT NULL,
         allow INTEGER NOT NULL, detail TEXT);
-      CREATE INDEX IF NOT EXISTS action_audit_actor ON action_audit(actor, action);`);
+      CREATE INDEX IF NOT EXISTS action_audit_actor ON action_audit(actor, action);
+      CREATE TABLE IF NOT EXISTS link_proposals(
+        id TEXT PRIMARY KEY, status TEXT NOT NULL, link_type TEXT NOT NULL,
+        left_id TEXT NOT NULL, right_id TEXT NOT NULL, left_type TEXT, right_type TEXT,
+        probability REAL, compared TEXT NOT NULL, sources TEXT NOT NULL, run_id TEXT,
+        input_hash TEXT NOT NULL, rejected_hashes TEXT NOT NULL, reviewer TEXT, reviewed_at TEXT,
+        edge_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS link_proposals_status ON link_proposals(status);`);
     this.#ensureRunColumns();
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
@@ -135,16 +143,17 @@ export class GraphStore {
     const row = this.db.prepare('SELECT props FROM nodes WHERE id=?').get(id);
     const prev = row ? JSON.parse(row.props) : null;
     const merged = opts.replace ? { ...props } : { ...(prev ? {} : (opts.onCreate || {})), ...(prev || {}), ...props };
-    this.#check(id, label, key, merged);
+    const stamped = this.markings ? stampMarkings(label, merged, this.markings) : merged;
+    this.#check(id, label, key, stamped);
     const tx = this.#txAt(opts);
-    if (prev && JSON.stringify(prev) === JSON.stringify(merged)) return id;
-    const contentChanged = !prev || contentKey(prev) !== contentKey(merged);
+    if (prev && JSON.stringify(prev) === JSON.stringify(stamped)) return id;
+    const contentChanged = !prev || contentKey(prev) !== contentKey(stamped);
     if (contentChanged && prev) this.#archive('node', { id, label, key, props: prev }, tx);
     this.db.prepare('INSERT INTO nodes(id,label,key,props) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET label=excluded.label, key=excluded.key, props=excluded.props')
-      .run(id, label, String(key), JSON.stringify(merged));
+      .run(id, label, String(key), JSON.stringify(stamped));
     if (contentChanged) {
-      this.#setClock(id, 'node', tx, this.#runOf(opts, merged));
-      this.#log('node', 'upsert', id, { label, key: String(key), props: merged });
+      this.#setClock(id, 'node', tx, this.#runOf(opts, stamped));
+      this.#log('node', 'upsert', id, { label, key: String(key), props: stamped });
     }
     this.version++;
     return id;
@@ -206,7 +215,8 @@ export class GraphStore {
   // records and the action audit stay: a new run must not erase the history of the runs or the attempts.
   clear() {
     this.db.exec(`DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current;
-      DELETE FROM run_checkpoints; DELETE FROM source_watermarks; DELETE FROM dataset_version_members; DELETE FROM dataset_version_tags; DELETE FROM dataset_versions;`);
+      DELETE FROM run_checkpoints; DELETE FROM source_watermarks; DELETE FROM dataset_version_members; DELETE FROM dataset_version_tags; DELETE FROM dataset_versions;
+      DELETE FROM link_proposals;`);
     this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++;
   }
   currentClock(id) { return this.#clock(id); }
@@ -432,6 +442,48 @@ export class GraphStore {
       after: r.after ? JSON.parse(r.after) : null,
       runId: r.run_id || null, result: r.result, allow: r.allow === 1,
       detail: r.detail ? JSON.parse(r.detail) : null,
+    };
+  }
+
+  // Pending Splink links. They are not edges. clear() drops them with the graph; the audit does not.
+  saveProposal(row) {
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO link_proposals(
+        id, status, link_type, left_id, right_id, left_type, right_type, probability, compared, sources,
+        run_id, input_hash, rejected_hashes, reviewer, reviewed_at, edge_id, created_at, updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET
+        status=excluded.status, link_type=excluded.link_type, left_id=excluded.left_id, right_id=excluded.right_id,
+        left_type=excluded.left_type, right_type=excluded.right_type, probability=excluded.probability,
+        compared=excluded.compared, sources=excluded.sources, run_id=excluded.run_id, input_hash=excluded.input_hash,
+        rejected_hashes=excluded.rejected_hashes, reviewer=excluded.reviewer, reviewed_at=excluded.reviewed_at,
+        edge_id=excluded.edge_id, updated_at=excluded.updated_at`).run(
+      row.id, row.status, row.linkType, row.leftId, row.rightId, row.leftType ?? null, row.rightType ?? null,
+      row.probability ?? null, JSON.stringify(row.compared ?? []), JSON.stringify(row.sources ?? []),
+      row.runId ?? null, row.inputHash, JSON.stringify(row.rejectedHashes ?? []),
+      row.reviewer ?? null, row.reviewedAt ?? null, row.edgeId ?? null, row.createdAt || now, now,
+    );
+    return this.getProposal(row.id);
+  }
+  getProposal(id) {
+    const r = this.db.prepare('SELECT * FROM link_proposals WHERE id=?').get(id);
+    return r && this.#proposal(r);
+  }
+  listProposals({ status = null } = {}) {
+    const rows = status
+      ? this.db.prepare('SELECT * FROM link_proposals WHERE status=? ORDER BY created_at, id').all(status)
+      : this.db.prepare("SELECT * FROM link_proposals WHERE status IN ('pending','deferred') ORDER BY created_at, id").all();
+    return rows.map(r => this.#proposal(r));
+  }
+  #proposal(r) {
+    return {
+      id: r.id, status: r.status, linkType: r.link_type, leftId: r.left_id, rightId: r.right_id,
+      leftType: r.left_type || null, rightType: r.right_type || null,
+      probability: r.probability == null ? null : Number(r.probability),
+      compared: JSON.parse(r.compared || '[]'), sources: JSON.parse(r.sources || '[]'),
+      runId: r.run_id || null, inputHash: r.input_hash, rejectedHashes: JSON.parse(r.rejected_hashes || '[]'),
+      reviewer: r.reviewer || null, reviewedAt: r.reviewed_at || null, edgeId: r.edge_id || null,
+      createdAt: r.created_at, updatedAt: r.updated_at,
     };
   }
 
