@@ -66,7 +66,7 @@ node src/lineage-cli.js --graph graph.db asof Person:ada --valid 2020-06-01T00:0
 
 `GET /api/lineage/asof?id=&valid=&tx=` is on the existing server, which binds to `127.0.0.1`. Either query parameter may be omitted. The answer is the focus plus its neighborhood: incident edges and the nodes at their other ends, each filtered on the same two clocks. Omit `tx` to read the current version. Omit `valid` to skip the valid-time filter.
 
-This is not a dataset version. Phase E in [ARCHITECTURE.md](ARCHITECTURE.md) is still the flow hash plus input fingerprints. An as-of read does not restore a whole graph.
+This is not a dataset version. A dataset version is the flow hash, the input fingerprints, the source cursors, and the TBox version, minted by a successful run. Diff, pin, and restore are in [versions.md](versions.md). An as-of read does not restore a whole graph. Restore does, and it writes a new run instead of deleting these history rows.
 
 ## SHACL
 

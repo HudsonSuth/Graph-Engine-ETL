@@ -17,6 +17,7 @@ import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
 import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
 import { asOf } from './temporal.js';
+import { diffVersions, listVersions, pinVersion, pruneDatasetVersions, resolveVersion, restoreVersion, showVersion } from './versions.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -161,6 +162,47 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         if (found.error) return json(res, 400, { error: found.error });
         if (!found.focus) return json(res, 404, { error: 'not found at that time' });
         return json(res, 200, found);
+      }
+      // Dataset versions ride the same loopback server. Reads are GET. Pin, restore, and prune are POST.
+      if (p === '/api/lineage/versions' && req.method === 'GET') {
+        return json(res, 200, { versions: listVersions(graph, { flowId: url.searchParams.get('flowId'), dataset: url.searchParams.get('dataset') }) });
+      }
+      if (p === '/api/lineage/version' && req.method === 'GET') {
+        const id = url.searchParams.get('id') || url.searchParams.get('tag');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const version = resolveVersion(graph, id, url.searchParams.get('flowId'));
+        if (!version) return json(res, 404, { error: 'version not found' });
+        return json(res, 200, showVersion(graph, version.versionId));
+      }
+      if (p === '/api/lineage/diff' && req.method === 'GET') {
+        const left = url.searchParams.get('left'), right = url.searchParams.get('right');
+        if (!left || !right) return json(res, 400, { error: 'left and right are required' });
+        const a = resolveVersion(graph, left, url.searchParams.get('flowId'));
+        const b = resolveVersion(graph, right, url.searchParams.get('flowId'));
+        if (!a || !b) return json(res, 404, { error: 'version not found' });
+        return json(res, 200, diffVersions(graph, a.versionId, b.versionId));
+      }
+      if (p === '/api/lineage/pin' && req.method === 'POST') {
+        const posted = await body();
+        const ref = posted.id || posted.tag;
+        if (!ref) return json(res, 400, { error: 'id is required' });
+        return json(res, 200, pinVersion(graph, ref, { tag: posted.tag, flowId: posted.flowId || null }));
+      }
+      if (p === '/api/lineage/restore' && req.method === 'POST') {
+        const posted = await body();
+        if (!posted.id) return json(res, 400, { error: 'id is required' });
+        const result = await restoreVersion(graph, posted.id, { dryRun: posted.dryRun === true, sync: studio.syncout, flowId: posted.flowId || null });
+        return json(res, 200, result);
+      }
+      if (p === '/api/lineage/prune' && req.method === 'POST') {
+        const posted = await body();
+        const enabled = posted.enabled === true;
+        const policy = {
+          enabled,
+          keep: enabled && Number.isInteger(posted.keep) ? posted.keep : null,
+          maxAgeDays: enabled && typeof posted.maxAgeDays === 'number' ? posted.maxAgeDays : null,
+        };
+        return json(res, 200, pruneDatasetVersions(graph, policy));
       }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
