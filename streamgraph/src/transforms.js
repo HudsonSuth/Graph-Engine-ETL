@@ -4,6 +4,7 @@ import { evaluate } from './expr.js';
 import { LLM_TRANSFORMS } from './llm/etl.js';
 import { GEO_WRONG } from './provenance.js';
 import { loadLayer, featureAt, pickProps } from './geo-join.js';
+import { applyExpect } from './expect.js';
 const b = ev => ({ op: ev.op, topic: ev.topic });
 const castOne = (t, v) => {
   if (v === null || v === undefined || v === '') return v;
@@ -49,6 +50,9 @@ export const TRANSFORMS = {
     return { ...ev, topic: cfg.topic || ev.topic, data: ren(ev.data), before: ren(ev.before) };
   },
   async filter(cfg, ev) { return (await evaluate(cfg.expr, ev.data, b(ev))) ? ev : null; },
+  // expect: named data-quality checks. Every check runs; the strongest failure action wins (stop > drop > warn).
+  // Failure stats contain check names and actions, never record values. See docs/data-quality.md.
+  async expect(cfg, ev, rt) { return applyExpect(cfg, ev, rt); },
   async cast(cfg, ev) { const data = { ...ev.data }; for (const [k, t] of Object.entries(cfg.types || {})) if (k in data) data[k] = castOne(t, data[k]); return { ...ev, data }; },
   async normalize(cfg, ev) {
     const n = o => { if (!o) return o; const d = { ...o }; for (const f of cfg.fields || []) if (d[f] != null) d[f] = String(d[f]).trim().toLowerCase(); return d; };

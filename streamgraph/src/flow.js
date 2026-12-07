@@ -19,6 +19,8 @@ import { GraphStore } from './graph.js';
 import { checkSyntax } from './expr.js';
 import { LLM_REQUIRED, LLM_KINDS, validateLlmStep } from './llm/etl.js';
 import { isAgentFlow, validateAgentFlow } from './agents/validate.js';
+import { expectProblems, newExpectStats } from './expect.js';
+import { healthProblems, healthOf } from './health.js';
 import { randomUUID } from 'node:crypto';
 
 export const SOURCES = { file: FileSource, http: HttpSource, kafka: KafkaSource, sql: SqlTableSource, cdc: CdcSource, documents: DocumentsSource };
@@ -26,7 +28,7 @@ export const KINDS = { ...Object.fromEntries(Object.keys(SOURCES).map(k => [k, '
 /** Agent-flow node types for the editor palette. Not ETL steps: validateFlow routes kind "agent" through validateAgentFlow. */
 export const AGENT_KINDS = Object.freeze({ model: 'agent', tools: 'agent', retrieve: 'agent', branch: 'agent', approve: 'agent', sink: 'agent', transform: 'agent', send_map: 'agent', wiki_write_draft: 'agent', graph_upsert: 'agent', llm_router: 'agent' });
 export const editorKinds = flow => (flow?.kind === 'agent' ? { ...AGENT_KINDS } : { ...KINDS });
-const REQUIRED = { file: ['path', 'topic'], http: ['url', 'topic'], kafka: ['brokers', 'topics'], sql: ['table'], cdc: ['table', 'key'], documents: ['folder', 'topic'], graph: ['mapping'], filter: ['expr'], rollup: ['key'], spatial_join: ['props'], ...LLM_REQUIRED };
+const REQUIRED = { file: ['path', 'topic'], http: ['url', 'topic'], kafka: ['brokers', 'topics'], sql: ['table'], cdc: ['table', 'key'], documents: ['folder', 'topic'], graph: ['mapping'], filter: ['expr'], expect: ['checks'], rollup: ['key'], spatial_join: ['props'], ...LLM_REQUIRED };
 
 export function loadFlow(path) {
   const flow = (path.endsWith('.yaml') || path.endsWith('.yml') ? YAML.parse : JSON.parse)(readFileSync(path, 'utf8'));
@@ -37,13 +39,14 @@ export function validateFlow(flow) {
   if (isAgentFlow(flow)) return validateAgentFlow(flow);
   const errs = [], steps = flow.steps || [], links = flow.links || [];
   if (flow.provenance != null && typeof flow.provenance !== 'boolean') errs.push('Flow provenance must be true or false');
-  errs.push(...expectationProblems(flow), ...incrementalProblems(flow));
+  errs.push(...healthProblems(flow.health), ...expectationProblems(flow), ...incrementalProblems(flow));
   const ids = new Map(steps.map(s => [s.id, s]));
   if (ids.size !== steps.length) errs.push('Duplicate step ids');
   for (const s of steps) {
     if (!KINDS[s.type]) { errs.push(`Step ${s.id}: unknown type "${s.type}"`); continue; }
     for (const f of REQUIRED[s.type] || []) if (s.config?.[f] == null) errs.push(`Step ${s.id}: missing config.${f}`);
     if (s.type === 'filter' && s.config?.expr) { const e = checkSyntax(s.config.expr); if (e) errs.push(`Step ${s.id}: bad expression: ${e}`); }
+    if (s.type === 'expect') for (const p of expectProblems(s.config || {})) errs.push(`Step ${s.id}: ${p}`);
     if (s.type === 'rollup') {
       for (const [f, a] of Object.entries(s.config?.agg || {})) if (!ROLLUP_OPS.includes(a?.op)) errs.push(`Step ${s.id}: rollup ${f} needs op ${ROLLUP_OPS.join('|')}`);
       for (const p of rollupProblems(s.config || {})) errs.push(`Step ${s.id}: rollup ${p}`);
@@ -117,9 +120,10 @@ export class Pipeline extends EventEmitter {
     this.errors = validateFlow(flow);
     this.steps = new Map((flow.steps || []).map(s => [s.id, s]));
     this.next = new Map(); for (const l of flow.links || []) (this.next.get(l.from) ?? this.next.set(l.from, []).get(l.from)).push(l.to);
-    this.stats = Object.fromEntries([...this.steps.entries()].map(([id, s]) => [id, { in: 0, out: 0, dropped: 0, ...(s.type === 'spatial_join' ? { unmatched: 0 } : {}), errors: 0, inSchema: {}, outSchema: {} }]));
+    this.stats = Object.fromEntries([...this.steps.entries()].map(([id, s]) => [id, { in: 0, out: 0, dropped: 0, ...(s.type === 'spatial_join' ? { unmatched: 0 } : {}), ...(s.type === 'expect' ? { expect: newExpectStats() } : {}), errors: 0, inSchema: {}, outSchema: {} }]));
     this.mappers = new Map(); this.queue = Promise.resolve(); this.running = false; this.lastErrors = [];
-    this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps and dataset lineage share this run id
+    this.startedAt = null; this.endedAt = null; this.stopReason = null; this.stopTasks = [];
+    this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps and dataset lineage share this run id; stop cancels in-flight model calls
     this.writes = { nodes: 0, edges: 0, deletedNodes: 0, deletedEdges: 0 };
     this.state = new Map(); // per-run transform state (rollup totals); a new Pipeline starts empty, so Run resets totals
     this.qualityReport = null;
@@ -179,7 +183,7 @@ export class Pipeline extends EventEmitter {
           if (this.deferWrites) { this.staged.push({ sinkId: id, ev }); continue; }
           await this.#writeSink(id, ev, st);
         } else {
-          const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm, state: this.state });
+          const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm, state: this.state, stop: reason => this.requestStop(reason) });
           if (!out) { st.dropped++; continue; }
           for (const o of Array.isArray(out) ? out : [out]) { st.out++; note(st.outSchema, o.data); await this.#route(id, o); }
         }
@@ -279,14 +283,20 @@ export class Pipeline extends EventEmitter {
   }
   assertValid() { if (this.errors.length) throw new Error('Invalid flow:\n' + this.errors.join('\n')); }
   #outcome() {
-    const failed = this.lastErrors.length > 0 || Object.values(this.stats).some(s => s.errors > 0);
+    const failed = this.stopReason || this.lastErrors.length > 0 || Object.values(this.stats).some(s => s.errors > 0);
     return failed ? 'failed' : 'succeeded';
+  }
+  #finishContinuous() {
+    if (!this.#runHandle) return;
+    const handle = this.#runHandle; this.#runHandle = null;
+    finishRun(this, handle, this.#outcome());
   }
   async runOnce(opts = {}) { // batch mode. One Pipeline execution is one run record, including when the run throws.
     const options = opts && typeof opts === 'object' ? opts : {};
     const fullRefresh = options.fullRefresh === true || this.flow.incremental?.fullRefresh === true;
     this.stopAfterBatches = options.stopAfterBatches || 0;
     const handle = await beginRun(this);
+    this.startedAt = Date.now(); this.endedAt = null; this.running = true;
     try {
       this.assertValid();
       const flowId = flowIdOf(this.flow);
@@ -317,16 +327,22 @@ export class Pipeline extends EventEmitter {
       }
       const marks = fullRefresh || this.resumedFrom ? {} : (flowId ? this.graph.watermarks(flowId) : {});
       for (const { step, src } of this.sources()) {
+        if (this.closed) break; // an expect stop leaves already-written nodes alone and skips the remaining sources
         const cursor = this.#cursorFor(step, marks, fullRefresh);
         this.cursorByStep[step.id] = cursor;
         if (typeof src.useCursor === 'function') src.useCursor(cursor);
         if (cursor?.kind === 'timestamp' && !src.filtersCursor) this.pipelineFilters.add(step.id);
-        await src.poll(this.emitter(step.id));
+        await src.poll(this.emitter(step.id)); this.stats[step.id].lastPollAt = Date.now();
         await src.stop?.();
         if (src.observed) this.observed.set(step.id, src.observed);
         if (src.advanced && src.advanced.value != null) this.advanced.set(step.id, src.advanced);
       }
       await this.queue; this.emit('tick');
+      if (this.stopReason) {
+        this.staged = []; // an expect stop wins over batch gates: no staged write or incremental commit follows it
+        finishRun(this, handle, this.#outcome());
+        return this.graph.counts();
+      }
       if (this.deferWrites) {
         const report = await this.#evaluateGates();
         this.qualityReport = report;
@@ -354,27 +370,36 @@ export class Pipeline extends EventEmitter {
       }
       finishRun(this, handle, 'failed', e);
       throw e;
-    }
+    } finally { this.running = false; this.endedAt = Date.now(); this.emit('tick'); }
   }
-  async start() { // continuous mode. The run stays open until stop().
+  async start() { // continuous mode. The run stays open until stop() or an expect stop.
     const handle = await beginRun(this);
     this.#runHandle = handle;
+    this.startedAt = Date.now(); this.endedAt = null; this.running = true;
     try {
-      this.assertValid(); this.running = true; this.live = this.sources();
+      this.assertValid(); this.live = this.sources();
       for (const { step, src } of this.live) src.start(this.emitter(step.id)).catch(e => this.#err(step.id, e));
     } catch (e) {
       finishRun(this, handle, 'failed', e);
-      this.#runHandle = null;
+      this.#runHandle = null; this.running = false; this.endedAt = Date.now();
       throw e;
     }
   }
-  async stop() {
-    this.running = false; this.closed = true; this.abort.abort();
-    for (const { src } of this.live || []) await src.stop();
-    this.live = []; await this.queue;
-    if (this.#runHandle) { finishRun(this, this.#runHandle, this.#outcome()); this.#runHandle = null; }
+  /** Close routing immediately, stop live sources in the background, and remember why an expect step stopped the run. */
+  requestStop(reason = null) {
+    if (reason && !this.stopReason) this.stopReason = reason;
+    this.running = false; this.closed = true; this.endedAt ??= Date.now(); this.abort.abort();
+    for (const { step, src } of this.live || []) this.stopTasks.push(Promise.resolve().then(() => src.stop()).catch(e => this.#err(step.id, e)));
+    this.live = [];
+    // An expect stop happens inside the queue, so finish a continuous lineage run after that queue has drained.
+    if (reason) Promise.all(this.stopTasks).then(() => this.queue).then(() => this.#finishContinuous()).catch(e => this.#err('lineage', e));
   }
+  async stop() { this.requestStop(); await Promise.all(this.stopTasks); await this.queue; this.#finishContinuous(); }
   async drain() { await this.queue; }
+  health(now = Date.now()) {
+    const sourceIds = [...this.steps.values()].filter(s => KINDS[s.type] === 'source').map(s => s.id);
+    return healthOf({ flow: this.flow, stats: this.stats, sourceIds, running: this.running, startedAt: this.startedAt, endedAt: this.endedAt, stopReason: this.stopReason, now });
+  }
   stepSchemas() {
     const ser = s => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, [...v].join('|')]));
     const now = Date.now();
