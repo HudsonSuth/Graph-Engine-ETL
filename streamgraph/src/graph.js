@@ -49,7 +49,12 @@ export class GraphStore {
       CREATE TABLE IF NOT EXISTS dataset_version_tags(
         flow_id TEXT NOT NULL, tag TEXT NOT NULL, version_id TEXT NOT NULL, created_at TEXT NOT NULL,
         PRIMARY KEY (flow_id, tag));
-      CREATE INDEX IF NOT EXISTS dataset_version_tags_version ON dataset_version_tags(version_id);`);
+      CREATE INDEX IF NOT EXISTS dataset_version_tags_version ON dataset_version_tags(version_id);
+      CREATE TABLE IF NOT EXISTS action_audit(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL,
+        parameters TEXT NOT NULL, before TEXT, after TEXT, run_id TEXT, result TEXT NOT NULL,
+        allow INTEGER NOT NULL, detail TEXT);
+      CREATE INDEX IF NOT EXISTS action_audit_actor ON action_audit(actor, action);`);
     this.#ensureRunColumns();
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
@@ -198,7 +203,7 @@ export class GraphStore {
   counts() { return { nodes: this.db.prepare('SELECT count(*) c FROM nodes').get().c, edges: this.db.prepare('SELECT count(*) c FROM edges').get().c }; }
   // Wipes the working graph, its change log, its bitemporal versions, the dataset-version index (those rows
   // point at temporal clocks this wipe removes), and the incremental checkpoint and watermarks. Pipeline run
-  // records stay: a new run must not erase the history of the runs that wrote the previous graph.
+  // records and the action audit stay: a new run must not erase the history of the runs or the attempts.
   clear() {
     this.db.exec(`DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current;
       DELETE FROM run_checkpoints; DELETE FROM source_watermarks; DELETE FROM dataset_version_members; DELETE FROM dataset_version_tags; DELETE FROM dataset_versions;`);
@@ -214,6 +219,9 @@ export class GraphStore {
   }
   temporalSeqs() {
     return this.db.prepare('SELECT seq FROM temporal_versions ORDER BY seq').all().map(r => r.seq);
+  }
+  edgesTouching(id) {
+    return this.db.prepare('SELECT * FROM edges WHERE src=? OR dst=?').all(id, id).map(r => this.#e(r));
   }
   edgeIdsTouching(nodeId) {
     const cur = this.db.prepare('SELECT id FROM edges WHERE src=? OR dst=?').all(nodeId, nodeId).map(r => r.id);
@@ -388,6 +396,42 @@ export class GraphStore {
       outputs: JSON.parse(r.outputs || '[]'), scope: r.scope === 'graph' ? 'graph' : 'flow',
       createdAt: r.created_at, pinned: !!r.pinned,
       tags: this.datasetTagsFor(r.version_id),
+    };
+  }
+
+  // Append-only. There is no update and no delete: a later attempt is a new row.
+  appendActionAudit(row) {
+    const info = this.db.prepare(`INSERT INTO action_audit(at,action,actor,parameters,before,after,run_id,result,allow,detail)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`).run(
+      row.at, row.action, row.actor, JSON.stringify(row.parameters ?? {}),
+      row.before == null ? null : JSON.stringify(row.before),
+      row.after == null ? null : JSON.stringify(row.after),
+      row.runId ?? null, row.result, row.allow ? 1 : 0,
+      row.detail == null ? null : JSON.stringify(row.detail),
+    );
+    return this.getActionAudit(Number(info.lastInsertRowid));
+  }
+  getActionAudit(seq) {
+    const r = this.db.prepare('SELECT * FROM action_audit WHERE seq=?').get(seq);
+    return r && this.#audit(r);
+  }
+  listActionAudit({ actor = null, action = null, result = null, limit = 200 } = {}) {
+    const where = [], args = [];
+    if (actor) { where.push('actor=?'); args.push(actor); }
+    if (action) { where.push('action=?'); args.push(action); }
+    if (result) { where.push('result=?'); args.push(result); }
+    const sql = `SELECT * FROM action_audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY seq LIMIT ?`;
+    args.push(limit);
+    return this.db.prepare(sql).all(...args).map(r => this.#audit(r));
+  }
+  #audit(r) {
+    return {
+      seq: r.seq, at: r.at, action: r.action, actor: r.actor,
+      parameters: JSON.parse(r.parameters || '{}'),
+      before: r.before ? JSON.parse(r.before) : null,
+      after: r.after ? JSON.parse(r.after) : null,
+      runId: r.run_id || null, result: r.result, allow: r.allow === 1,
+      detail: r.detail ? JSON.parse(r.detail) : null,
     };
   }
 
