@@ -16,7 +16,8 @@ import { suggestMatches, suggestRelationships, suggestMapping } from './match.js
 import { PolicyStore } from '../abac/policy.js';
 import { AbacEngine, ACTIONS, MASK } from '../abac/engine.js';
 import { viewGraph, viewRows } from '../abac/guard.js';
-import { guardExport, guardExportRows, policyFor } from '../markings.js';
+import { canSeeMark, guardExport, guardExportRows, policyFor } from '../markings.js';
+import { answerQuestion, applyAppAction, groundRows, listTypes, mapPoints, objectView, reviewDecision, reviewQueue, searchObjects, sessionView } from '../apps.js';
 import { SyncOut } from '../syncout/index.js';
 import { createSearch } from '../search/service.js';
 import { cypherFor } from '../graph.js';
@@ -326,13 +327,19 @@ export async function createStudio({ app, dataDir }) {
   async function ask(question, subject, action, limit = 500, exportOpts = {}) {
     const { pattern, where } = compileQuestion(question);
     const used = [{ e: question?.entity, f: question?.filters || [] }, { e: question?.related?.entity, f: question?.related?.filters || [] }];
-    for (const u of used) for (const f of u.f) if (u.e && f.field && !engine.visible(subject, u.e, f.field)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
+    const marks = policyFor(app.graph);
+    for (const u of used) for (const f of u.f) {
+      if (u.e && f.field && !engine.visible(subject, u.e, f.field)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
+      const mark = u.e && f.field ? marks.properties?.[u.e]?.[f.field] : null;
+      if (mark && !canSeeMark(mark, marks)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
+    }
     const queried = app.graph.query(pattern, limit, where);
     const raw = action === 'export' ? guardExportRows(queried, { demo: exportOpts.demo === true, policy: policyFor(app.graph) }) : queried;
     const v = await viewRows(engine, subject, action, raw, { via: action === 'export' ? 'export' : 'ui' });
+    const grounded = groundRows(app.graph, v.rows);
     const cols = new Set(), masked = new Set();
-    const table = v.rows.map(r => { const o = {}; for (const n of Object.values(r)) if (n?.label) { const pre = n.label; o[pre] = n.props.name && n.props.name !== MASK ? n.props.name : n.key; (n.masked || []).forEach(m => masked.add(`${pre} ${m}`)); for (const [k, val] of Object.entries(n.props)) if (k !== 'name' && !/(^|_)id$|^sku$/i.test(k)) o[`${pre} ${k}`] = val; } Object.keys(o).forEach(k => cols.add(k)); return o; });
-    return { count: v.rows.length, hidden: v.hidden, deniedTypes: v.deniedTypes, masked: [...masked], columns: [...cols], table, graph: v.rows, compiled: { pattern, where } };
+    const table = grounded.rows.map(r => { const o = {}; for (const n of Object.values(r)) if (n?.label) { const pre = n.label; o[pre] = n.props.name && n.props.name !== MASK ? n.props.name : n.key; (n.masked || []).forEach(m => masked.add(`${pre} ${m}`)); for (const [k, val] of Object.entries(n.props)) if (k !== 'name' && !/(^|_)id$|^sku$/i.test(k)) o[`${pre} ${k}`] = val; } Object.keys(o).forEach(k => cols.add(k)); return o; });
+    return { count: grounded.rows.length, hidden: v.hidden + grounded.hidden, deniedTypes: v.deniedTypes, masked: [...masked], columns: [...cols], table, graph: grounded.rows, citations: grounded.citations, compiled: { pattern, where } };
   }
   const csv = (cols, rows) => { const q = x => `"${String(x ?? '').replace(/"/g, '""')}"`; return [cols.map(q).join(','), ...rows.map(r => cols.map(c => q(r[c])).join(','))].join('\r\n') + '\r\n'; };
   function accessView() {
@@ -356,7 +363,7 @@ export async function createStudio({ app, dataDir }) {
     return { user: subject, entities: out };
   }
   const sinkPublic = () => ({ sinks: ws.sinks.map(s => ({ ...s, secret: s.hasSecret ? '••••••••' : '' })), status: syncout.status(), users: Object.values(policy.read().users).map(u => ({ id: u.id, name: u.name })) });
-  const OPEN = new Set(['GET /api/studio/workspace', 'GET /api/studio/home', 'GET /api/studio/explore', 'POST /api/studio/ask', 'POST /api/studio/export.csv', 'GET /api/studio/search', 'POST /api/studio/search', 'GET /api/studio/search/status']);
+  const OPEN = new Set(['GET /api/studio/workspace', 'GET /api/studio/home', 'GET /api/studio/explore', 'POST /api/studio/ask', 'POST /api/studio/export.csv', 'GET /api/studio/search', 'POST /api/studio/search', 'GET /api/studio/search/status', 'GET /api/studio/apps/session', 'GET /api/studio/apps/types', 'GET /api/studio/apps/search', 'GET /api/studio/apps/object', 'GET /api/studio/apps/map', 'POST /api/studio/apps/answer', 'GET /api/studio/apps/review', 'POST /api/studio/apps/review', 'POST /api/studio/apps/action']);
   const handlers = {
     'POST /api/studio/reset': async (_, __, b) => { if (b?.confirm !== 'RESET') throw fail('To start a new project, confirm with RESET.'); return resetProject(); },
     'GET /api/studio/backup': async (req, url, _b, res) => { res.setHeader('content-disposition', `attachment; filename="streamgraph-backup-${new Date().toISOString().slice(0, 10)}.json"`); return backup(); },
@@ -466,6 +473,26 @@ export async function createStudio({ app, dataDir }) {
     'GET /api/studio/search': async (_, url, b, res, who) => ({ ...(await searchSvc.search(who.subject, url.searchParams)), testAs: who.testAs || null }),
     'POST /api/studio/search': async (_, url, b, res, who) => ({ ...(await searchSvc.search(who.subject, b || {})), testAs: who.testAs || null }),
     'GET /api/studio/search/status': () => searchSvc.status(),
+    // Typed-object screens. The same loopback server. Clearance is the server policy, not a value the browser picks.
+    'GET /api/studio/apps/session': () => sessionView(app.graph),
+    'GET /api/studio/apps/types': () => listTypes(app.graph),
+    'GET /api/studio/apps/search': (_, url) => searchObjects(app.graph, { type: url.searchParams.get('type') || undefined, q: url.searchParams.get('q') || '', property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined }),
+    'GET /api/studio/apps/object': (_, url) => {
+      const type = url.searchParams.get('type'), id = url.searchParams.get('id');
+      if (!type || !id) throw fail('type and id are required');
+      const found = objectView(app.graph, { type, id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx'), version: url.searchParams.get('version') });
+      if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
+      return found;
+    },
+    'GET /api/studio/apps/map': (_, url) => {
+      const found = mapPoints(app.graph, { type: url.searchParams.get('type') || undefined, property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined, asOf: url.searchParams.get('asOf'), tx: url.searchParams.get('tx') });
+      if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
+      return found;
+    },
+    'POST /api/studio/apps/answer': (_, __, b) => answerQuestion(app.graph, { text: typeof b.text === 'string' ? b.text : b.question, type: b.type }),
+    'GET /api/studio/apps/review': () => reviewQueue(app.graph),
+    'POST /api/studio/apps/review': (_, __, b, _res, who) => reviewDecision(app.graph, { decision: b.decision, proposalId: b.proposalId, actor: who.subject?.id || 'owner', engine, sync: syncout }),
+    'POST /api/studio/apps/action': (_, __, b, _res, who) => applyAppAction(app.graph, { action: b.action, parameters: b.parameters, dryRun: b.dryRun === true, actor: who.subject?.id || 'owner' }, { engine, sync: syncout }),
     // ---- access rules
     'GET /api/studio/access': () => accessView(),
     'POST /api/studio/access/user': async (_, __, b) => { policy.putUser({ ...b, clearance: Number(b.clearance) }); return accessView(); },

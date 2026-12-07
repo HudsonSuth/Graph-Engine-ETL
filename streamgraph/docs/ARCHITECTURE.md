@@ -47,7 +47,7 @@ Three versioned TBoxes live in `ontology/`: maritime, shop, and sanctions (`vers
 
 Modes are `off`, `warn` (the default), and `strict`. `enforce` is `strict`. In `warn` the write proceeds and the violation is kept. In `strict` the node or edge is not written. `GET /api/shacl` on the existing server returns the report. `node src/shacl/report.js --demo shop` prints a strict audit and does not listen.
 
-That check is also the type system for objects. `src/objects.js` reads the same TBox: each `$defs` entry is an object type, each property keeps its type, required flag, and cardinality, and each `x-edges` entry is a link type between object types. An object read is a view of the SQLite row. It returns the typed properties, the links the TBox allows, the provenance stamp, and the valid-time history. An unknown type and a link the TBox does not allow are left out. `GET /api/objects/*` is on the existing server, which binds to `127.0.0.1`. `node src/objects-cli.js` reads a graph file and does not listen. The map and the explorer do not call this yet. Details are in [objects.md](objects.md).
+That check is also the type system for objects. `src/objects.js` reads the same TBox: each `$defs` entry is an object type, each property keeps its type, required flag, and cardinality, and each `x-edges` entry is a link type between object types. An object read is a view of the SQLite row. It returns the typed properties, the links the TBox allows, the provenance stamp, and the valid-time history. An unknown type and a link the TBox does not allow are left out. `GET /api/objects/*` is on the existing server, which binds to `127.0.0.1`. `node src/objects-cli.js` reads a graph file and does not listen. The studio explorer, map, and Q&A read through that view. Details are in [objects.md](objects.md). How to open the screens is under [Studio screens](#studio-screens).
 
 An action is a declared write against those types. The built-in actions are `create`, `set`, `addLink`, and `removeLink`. A schema may add more under `x-actions`, each with a parameter schema, preconditions, and effects. Applying one checks the actor with the existing ABAC engine (`write` on the type; the actor is a local name, and there is no login on this path), checks preconditions, and checks the result with the current SHACL mode. `strict` writes nothing when the result violates a shape. `warn` writes and keeps the violation. `off` does not check. A declared expectation uses the same block/warn gate as a flow: a block writes nothing and mints no dataset version.
 
@@ -137,12 +137,12 @@ A Splink result can also be stored as a pending proposal in the working graph, w
 
 | App | Where | What it does today |
 | --- | --- | --- |
-| Studio | `public/`, `src/studio/` | Guided pipeline, access rules, sync-out. Loopback |
-| Graph explorer | `explore/` | Sigma, layouts, saved views, expand, path, algorithms. Reads the explore session, not the TBox |
-| Map | `explore/client/map.js` | MapLibre, H3 and MGRS, shared selection with the graph. Bbox and grid counts still walk the session |
-| Q&A | `demo/qa`, `/api/ask` when Kùzu is on, agent retrieval in `src/agents/` | Cited answers over docs, Cypher from a model against the mirror, or a graph walk. Agents stay off until `agents.enabled` |
+| Studio | `public/`, `src/studio/`, `src/apps.js` | Guided pipeline, access rules, sync-out, and the object screens below. Loopback. The header shows the server clearance |
+| Graph explorer | `explore/` | Sigma, layouts, saved views, expand, path, algorithms. The studio Objects tab reads typed objects. The canvas still reads the explore session |
+| Map | Studio **Explore → Map**, and `explore/client/map.js` | The studio map plots `lat`/`lon` from the typed object read, with type, property, and as-of filters. It does not load tiles. MapLibre in the graph explorer still walks the session for bbox and grid counts |
+| Q&A | Studio **Search and ask**, `/api/studio/apps/answer`, graph tools in `src/agents/` | Answers cite the object id and the run. A property above the clearance is `[redacted]`. Document Q&A and `/api/ask` (Kùzu, when it is on) are unchanged. Agents stay off until `agents.enabled` |
 
-None of these take an object set id, and none of them show the run that wrote the selected node. The lineage routes are there for a later screen to call. They are not wired into the explorer in this slice.
+The studio object view shows the runs that wrote the selected object, and links to `/api/lineage/node`. A dataset version that contains the object can be selected. The graph-explorer canvas does not take an object set id.
 
 ## Target
 
@@ -186,7 +186,7 @@ flowchart TB
   lin --> qa
 ```
 
-The solid boxes that already exist are the sources, the flow, the TBox check, typed objects and actions on that TBox, SQLite, Neo4j as an external sync-out, Splink as a sidecar, the three apps in their current form, dataset versions on the run log, object and property markings, and reviewed Splink links. The AllegroGraph replica is the outline. The dotted edge is the sidecar: it never becomes the store the apps read as truth. The explorer, the map, and Q&A do not take an object set yet.
+The solid boxes that already exist are the sources, the flow, the TBox check, typed objects and actions on that TBox, SQLite, Neo4j as an external sync-out, Splink as a sidecar, the studio explorer, map, and Q&A on those objects, dataset versions on the run log, object and property markings, and reviewed Splink links. The AllegroGraph replica is the outline. The dotted edge is the sidecar: it never becomes the store the apps read as truth.
 
 A new subject arrives as a pack, the way [data-agnostic-platform.md](data-agnostic-platform.md) describes: a schema, a flow that projects into it, and a layout of the existing explorer and map. This layering does not add a second UI toolkit to get there.
 
@@ -204,11 +204,41 @@ Effort here is which code moves and how it is tested. Not a calendar.
 | Bitemporal | Valid time on a node or edge mapping. Transaction time on each kept version. As-of on the lineage CLI and `/api/lineage/asof` | `test/temporal.test.js`: source time rather than ingest time, history on change, no history and no change-log row on an unchanged reload, as-of on both axes, strict SHACL rejects `valid_from` after `valid_to`, `provenance: false` leaves the stamp off. `test/wrong-temporal.test.js` must fail when valid time is copied from ingest time or history is overwritten | This change. [temporal.md](temporal.md) |
 | F. Markings | A marking on a type, an object, or a property, from the flow or the TBox, and settable by `setMarking` / `setPropertyMarking`. Clearance is a local string, default `PUBLIC`. Unknown ids are hidden. The same filter covers objects, as-of, explore and its MCP tools, graph tools, search, and the Neo4j, AllegroGraph, and merged reads. Marks are stamped onto the node so history, dataset versions, and sinks keep them. `DEMO_ONLY` is omitted from a non-demo export | `test/markings.test.js`: a property above the clearance is `[redacted]` on the object read and on as-of, search, tools, and explore; neo4j, allegrograph, and both redact the same way; an unknown id is hidden; a non-demo export omits `DEMO_ONLY`; an action audits the change and the previous mark stays in history; a flow stamp survives the mapping. `test/wrong-markings.test.js` must fail when a marked property leaks on the object read or `DEMO_ONLY` is exported | Delivered. [markings.md](markings.md) |
 | G. Resolution on the ontology | Splink stays the default. A candidate is a pending proposal (probability, compared fields, source records, run id), not an edge. Accept, reject, and defer are actions from phase C. Accept writes a typed link that names the proposal and the reviewer. Reject is remembered until the compared values change. Auto-accept is off unless a threshold is set. The queue is filtered by the phase F clearance. Keys are not merged | `test/review.test.js`: a planted Splink pair is proposed and is not an edge; accept links it and the audit names the reviewer; reject does not link and a rerun skips the same inputs; defer stays queued; auto-accept stays off; a low clearance does not see a marked compared value. `test/wrong-review.test.js` must fail when candidates are written as edges or the decision skips the audit. The Duke E1 threshold is unchanged | Delivered. [review.md](review.md) |
-| H. Apps on the same objects | Explorer, map, and Q&A take an object set, and a selected node can show the phase A runs that wrote it | Existing explore, map, and Q&A tests stay green. A fixture with provenance on includes the run id. The same fixture with `provenance: false` does not | Not started |
+| H. Apps on the same objects | The studio explorer, map, and Q&A read typed objects. A selected object shows the runs that wrote it, valid-time history, a dataset version, and the actions. The review queue accepts, rejects, or defers a Splink proposal. Clearance is shown and applied on the server | `test/apps.test.js`: a marked property is `[redacted]` on the object route and on ask; the map as-of returns the coordinates that were valid then; provenance on cites the run id and provenance off does not; the review queue shows probability and compared fields; a dry run writes nothing. `test/wrong-apps.test.js` must fail when `STREAMGRAPH_APPS=wrong` (the object route returns the raw property, or the map ignores as-of) | Delivered. [Studio screens](#studio-screens) |
 | I. Quality gates | Expectations per dataset or entity: count, change versus the previous run, null rate, uniqueness, allowed values, ranges, edge endpoints, freshness. `warn` or `block`. Block writes nothing | `test/quality-incremental.test.js`: each gate in warn and block, a block that leaves the graph and the change log untouched, maritime and sanctions expectations taken from their loaders. `test/wrong-etl-gaps.test.js` fails when a block writes | Delivered. Declaration: [quality-incremental.md](quality-incremental.md) |
 | J. Resumable incremental | Per-source cursor and batch checkpoints. Resume continues after the last committed batch and links `resumedFrom`. Full refresh. Rollup state is restored | Same file: only new rows, unchanged source is a no-op, full refresh, kill-and-resume matches one clean run. The wrong build re-applies the committed batch and the rollup totals move | Delivered |
 
-Phase H overlaps the platform plan's slices (roles, object sets, layouts). That plan is still the geospatial sequence. This table is the governance sequence. Neither one replaces the other. A change should say which row it is closing.
+Phase H is the studio screens on these objects. The platform plan's layouts stay the geospatial sequence. This table is the governance sequence. Neither one replaces the other. A change should say which row it is closing.
+
+## Studio screens
+
+The explorer, the map, Q&A, and the Splink review queue are tabs on the studio that is already there. They call `src/apps.js` on the same server. That server binds to `127.0.0.1`. Nothing in these screens loads a map tile or a script from another host.
+
+From a fresh clone:
+
+```
+git clone https://github.com/HudsonSuth/Graph-Engine-ETL.git
+cd Graph-Engine-ETL/streamgraph
+npm ci
+npm start
+```
+
+`npm start` is `node explore/combined.js demo/flow.json`. Open http://127.0.0.1:8080 . Do not set `HOST`. The flow name `retail-knowledge-graph` selects the shop object types. The graph is empty until a run. To start that same studio with the sample shop data flowing:
+
+```
+npm run demo:combined
+```
+
+That is `node explore/combined.js demo/flow.json --demo --run`.
+
+The header shows **Clearance** and the value the server is using. That is `PUBLIC` unless the flow, `STREAMGRAPH_CLEARANCE`, or the server `clearance` option sets another string. The browser does not decide what is hidden. A property above the clearance comes back as `[redacted]`. An object above the clearance is left out of the list, the map, the answer, and the review queue.
+
+- **Explore → Search and ask.** The question builder is unchanged. When a TBox is selected, the cells and the citations come from the typed object read. **Ask about objects** answers a phrase the same way. Each citation is an object id and, when provenance is on, the run id.
+- **Explore → Objects.** Pick a type, search, and open an object. The page shows typed properties, linked objects, provenance (source, run, ingested at), and valid-time history. **As of** re-reads the object at that time. **Dataset version** re-reads it at the transaction time of a version that contains it. **Lineage for this object** opens `/api/lineage/node`. **Preview** is a dry run of an action. **Apply** runs it. The audit list is the rows for that object.
+- **Explore → Map.** Objects whose type has `lat` and `lon`, or `latitude` and `longitude`, are drawn from the typed object read. Filter by type and by one property, and set an as-of time. A point that did not exist then is omitted. No tile server is contacted.
+- **Explore → Review.** Pending Splink proposals show the match probability, the compared fields, and the match run. Accept, reject, and defer are the reviewed-link actions.
+
+`STREAMGRAPH_APPS=wrong` returns raw properties on the object route and ignores as-of on the map. `test/wrong-apps.test.js` requires `test/apps.test.js` to fail in that mode.
 
 ## Gaps, including ones this slice does not close
 
@@ -224,7 +254,7 @@ These are in the code today. Naming them here is so a later phase does not prete
 - **No login, loopback only.** Markings and lineage are not a network boundary. Do not set `HOST` to expose them.
 - **Entity as-of is not a dataset version.** `asof` reads one node or edge and its neighborhood at a valid time and a transaction time. The dataset version id is the flow hash, the fingerprints, the cursors, and the TBox version. Restore sets the current graph to that version by writing a new run. It does not delete temporal rows. The operations are in [versions.md](versions.md).
 - **AllegroGraph the server stays outside this tree.** The optional sidecar is [allegrograph.md](allegrograph.md). Do not vendor the server, add a native client, or open a listen socket for it.
-- **Session-sized geo reads.** `nodesInBbox` and grid counts still walk the explore session. The platform plan's indexes are the fix. Lineage does not touch that path.
+- **Session-sized geo reads.** `nodesInBbox` and grid counts still walk the explore session. The platform plan's indexes are the fix. The studio Map tab does not use that walk: it reads typed objects. Lineage does not touch that path.
 - **One key per type.** A reviewed link does not merge keys. Silent merges by a second key are not a feature.
 
 ## What this line of work will not do

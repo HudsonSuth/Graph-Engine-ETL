@@ -45,4 +45,4 @@ node src/objects-cli.js --graph graph.db --tbox shop object Customer ada
 | GET | `/api/objects?type=&tbox=` | Ids of the current objects of that type |
 | GET | `/api/objects/object?type=&id=&tbox=` | One object |
 
-The explorer, the map, and Q&A do not call these routes yet.
+The studio explorer, map, and Q&A read objects through `src/apps.js` (`/api/studio/apps/*` on the same loopback server). The screen guide is in [ARCHITECTURE.md](ARCHITECTURE.md#studio-screens).

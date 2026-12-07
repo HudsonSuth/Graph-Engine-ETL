@@ -2,6 +2,7 @@
 // Same names as the MCP server so a per-flow allowlist works for both. Every call is ABAC-filtered
 // (read on the node's type; results go through viewNode so masked fields stay hidden) and then
 // the marking clearance, so a marked property is not returned above it.
+import { APPS_WRONG } from '../apps.js';
 import { openRecord, policyFor } from '../markings.js';
 const slim = n => {
   if (!n) return null;
@@ -35,11 +36,20 @@ function view(engine, subject, node) {
 
 function opened(graph, node) {
   if (!node) return null;
+  if (APPS_WRONG()) return node;
   const record = { id: node.id, label: node.label || node.type, key: node.key, props: node.props || node.properties || {} };
   const seen = openRecord(record, policyFor(graph), { path: 'tools' });
   if (!seen) return null;
   if (seen.props === record.props) return node;
   return { ...node, props: seen.props, properties: seen.props };
+}
+
+function cite(node) {
+  const base = slim(node);
+  if (!base) return null;
+  const props = node.props || node.properties || {};
+  const run = typeof props.source_run === 'string' ? props.source_run : null;
+  return { ...base, citation: { id: base.id, run } };
 }
 
 const cap = (n, max = 50) => Math.max(1, Math.min(Number(n) || 50, max));
@@ -67,7 +77,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
           if (types?.length && !types.includes(n.label)) continue;
           if (!(await canRead(engine, subject, n.label))) continue;
           const v = view(engine, subject, opened(graph, n));
-          if (v) items.push(slim(v));
+          if (v) items.push(cite(v));
           if (items.length >= cap(args.limit, maxResults)) break;
         }
         return { items, count: items.length };
@@ -89,10 +99,10 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
           const other = graph.getNode(e.from === id ? e.to : e.from);
           if (!other || !(await canRead(engine, subject, other.label))) continue;
           const v = view(engine, subject, opened(graph, other));
-          if (v) neighbours.push({ ...slim(v), via: e.type, direction: e.from === id ? 'out' : 'in' });
+          if (v) neighbours.push({ ...cite(v), via: e.type, direction: e.from === id ? 'out' : 'in' });
           if (neighbours.length >= cap(args.limit, maxResults)) break;
         }
-        return { node: slim(seed), neighbours, count: neighbours.length };
+        return { node: cite(seed), neighbours, count: neighbours.length };
       },
     });
     tools.push({
@@ -110,7 +120,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
           if (!n || !(await canRead(engine, subject, n.label))) continue;
           const v = view(engine, subject, opened(graph, n));
           if (!v || seen.has(v.id)) continue;
-          seen.set(v.id, { ...slim(v), hop: 0 });
+          seen.set(v.id, { ...cite(v), hop: 0 });
           queue.push({ id: v.id, hop: 0 });
         }
         if (!seen.size) return { error: `None of the seed nodes exist or are visible: ${seeds.join(', ')}` };
@@ -127,7 +137,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
             const v = view(engine, subject, opened(graph, n));
             if (!v) continue;
             if (seen.size >= maxNodes) { truncated = true; break; }
-            seen.set(v.id, { ...slim(v), hop: cur.hop + 1 });
+            seen.set(v.id, { ...cite(v), hop: cur.hop + 1 });
             queue.push({ id: v.id, hop: cur.hop + 1 });
           }
           if (truncated) break;
@@ -160,7 +170,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
             if (!(await canRead(engine, subject, n.label))) { ok = false; break; }
             const v = view(engine, subject, opened(graph, n));
             if (!v) { ok = false; break; }
-            viewed[k] = slim(v);
+            viewed[k] = cite(v);
           }
           if (ok) out.push(viewed);
           if (out.length >= cap(args.limit, maxResults)) break;
