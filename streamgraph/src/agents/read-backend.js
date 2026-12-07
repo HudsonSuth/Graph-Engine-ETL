@@ -1,6 +1,7 @@
 // Which external graph answers a retrieve step: Neo4j (the default), AllegroGraph, or both.
 // `source: "graph"` never comes here, so an unset AllegroGraph leaves the in-process graph alone.
 // `source: "neo4j"` stays on Neo4j until readBackend or STREAMGRAPH_READ_BACKEND says otherwise.
+import { policyFor, wrapMarkedRead } from '../markings.js';
 import { openNeo4jAdapter } from './neo4j-read.js';
 import { openSparqlAdapter } from './sparql-read.js';
 
@@ -132,19 +133,21 @@ class MergedReadAdapter {
   }
 }
 
-/** Opens the external read adapter. Default is Neo4j, and that path does not contact AllegroGraph. */
-export async function openGraphReadAdapter({ config = {}, env = process.env, neo4jDriver = null, fetchImpl = null } = {}) {
+/** Opens the external read adapter. Default is Neo4j, and that path does not contact AllegroGraph.
+ *  Markings are applied after the backend returns, so neo4j, allegrograph, and both redact the same way. */
+export async function openGraphReadAdapter({ config = {}, env = process.env, neo4jDriver = null, fetchImpl = null, policy = null } = {}) {
   const backend = resolveReadBackend(config, env);
+  const mark = adapter => wrapMarkedRead(adapter, policyFor(null, policy || (config.markings ? { flow: { markings: config.markings }, clearance: config.clearance } : { clearance: env.STREAMGRAPH_CLEARANCE || 'PUBLIC' })));
   switch (backend) {
     case 'neo4j':
-      return openNeo4jAdapter({ config, env, driver: neo4jDriver });
+      return mark(await openNeo4jAdapter({ config, env, driver: neo4jDriver }));
     case 'allegrograph':
-      return openSparqlAdapter({ config, env, fetchImpl });
+      return mark(await openSparqlAdapter({ config, env, fetchImpl }));
     case 'both':
-      return new MergedReadAdapter(
+      return mark(new MergedReadAdapter(
         await openNeo4jAdapter({ config, env, driver: neo4jDriver }),
         await openSparqlAdapter({ config, env, fetchImpl }),
-      );
+      ));
     default: {
       const unexpected = backend;
       throw new Error(`Unknown read backend "${unexpected}"`);

@@ -16,6 +16,7 @@ import { suggestMatches, suggestRelationships, suggestMapping } from './match.js
 import { PolicyStore } from '../abac/policy.js';
 import { AbacEngine, ACTIONS, MASK } from '../abac/engine.js';
 import { viewGraph, viewRows } from '../abac/guard.js';
+import { guardExport, guardExportRows, policyFor } from '../markings.js';
 import { SyncOut } from '../syncout/index.js';
 import { createSearch } from '../search/service.js';
 import { cypherFor } from '../graph.js';
@@ -318,14 +319,16 @@ export async function createStudio({ app, dataDir }) {
   }
   function backup() {
     const { baseDir, ...flow } = app.flow;
+    const exported = guardExport(app.graph.nodes(), app.graph.edges(), { demo: ws.demo === true, policy: policyFor(app.graph) });
     return { kind: 'streamgraph-backup', version: 1, exportedAt: new Date().toISOString(), note: 'Passwords and access keys are not included.',
-      workspace: publicWs(), access: (({ settings: { salt, opa, ...s }, ...p }) => ({ ...p, settings: { ...s, opa: { ...opa, token: undefined } } }))(policy.read()), flow, graph: { nodes: app.graph.nodes(), edges: app.graph.edges() } };
+      workspace: publicWs(), access: (({ settings: { salt, opa, ...s }, ...p }) => ({ ...p, settings: { ...s, opa: { ...opa, token: undefined } } }))(policy.read()), flow, graph: { nodes: exported.nodes, edges: exported.edges } };
   }
-  async function ask(question, subject, action, limit = 500) {
+  async function ask(question, subject, action, limit = 500, exportOpts = {}) {
     const { pattern, where } = compileQuestion(question);
     const used = [{ e: question?.entity, f: question?.filters || [] }, { e: question?.related?.entity, f: question?.related?.filters || [] }];
     for (const u of used) for (const f of u.f) if (u.e && f.field && !engine.visible(subject, u.e, f.field)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
-    const raw = app.graph.query(pattern, limit, where);
+    const queried = app.graph.query(pattern, limit, where);
+    const raw = action === 'export' ? guardExportRows(queried, { demo: exportOpts.demo === true, policy: policyFor(app.graph) }) : queried;
     const v = await viewRows(engine, subject, action, raw, { via: action === 'export' ? 'export' : 'ui' });
     const cols = new Set(), masked = new Set();
     const table = v.rows.map(r => { const o = {}; for (const n of Object.values(r)) if (n?.label) { const pre = n.label; o[pre] = n.props.name && n.props.name !== MASK ? n.props.name : n.key; (n.masked || []).forEach(m => masked.add(`${pre} ${m}`)); for (const [k, val] of Object.entries(n.props)) if (k !== 'name' && !/(^|_)id$|^sku$/i.test(k)) o[`${pre} ${k}`] = val; } Object.keys(o).forEach(k => cols.add(k)); return o; });
@@ -456,7 +459,7 @@ export async function createStudio({ app, dataDir }) {
       return { ...r, testAs: who.testAs || null };
     },
     'POST /api/studio/export.csv': async (_, __, b, res, who) => {
-      const r = await ask(b.question, who.subject, 'export', 5000);
+      const r = await ask(b.question, who.subject, 'export', 5000, { demo: b?.demo === true });
       res.setHeader('content-disposition', 'attachment; filename="streamgraph-results.csv"');
       return { __raw: csv(r.columns, r.table), type: 'text/csv; charset=utf-8' };
     },
@@ -567,7 +570,12 @@ export async function createStudio({ app, dataDir }) {
         const who = await whoIs(req), env = { via: 'api' };
         if (p === '/api/graph') { const v = await viewGraph(engine, who.subject, 'read', app.graph.nodes(), app.graph.edges(), env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden }); return true; }
         if (p === '/api/query' && req.method === 'POST') { const { readBody } = await import('../app.js'); const x = await readBody(req); const { pattern, limit, where } = x.length ? JSON.parse(x) : {}; const v = await viewRows(engine, who.subject, 'query', app.graph.query(pattern, limit, where), env); send(200, { rows: v.rows, hidden: v.hidden }); return true; }
-        if (p === '/api/export.cypher') { const v = await viewGraph(engine, who.subject, 'export', app.graph.nodes(), app.graph.edges(), { via: 'export' }); res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(cypherFor(v.nodes, v.edges)); return true; }
+        if (p === '/api/export.cypher') {
+          const demo = url.searchParams.get('demo') === '1';
+          const exported = guardExport(app.graph.nodes(), app.graph.edges(), { demo, policy: policyFor(app.graph) });
+          const v = await viewGraph(engine, who.subject, 'export', exported.nodes, exported.edges, { via: 'export' });
+          res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(cypherFor(v.nodes, v.edges)); return true;
+        }
         if (p === '/api/state' || p === '/api/events') return false;
         if (!(await admin(who))) { send(403, { error: 'Your access rules do not allow managing this project.' }); return true; }
         return false;

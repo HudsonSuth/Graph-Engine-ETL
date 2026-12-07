@@ -1,6 +1,7 @@
 // Typed objects are a view of the SQLite working graph. The types come from the TBox
 // the ingest check already uses (ontology/<id>.schema.json). There is no second store.
 import { nodeId } from './graph.js';
+import { MARKING_PROP, openRecord, policyFor } from './markings.js';
 import { loadTboxSchema, tboxVersion } from './shacl/tbox.js';
 
 function asList(value) {
@@ -140,13 +141,34 @@ function historyRow(properties, props, clock) {
  * One object. An unknown type and a node whose label is not that type fail closed.
  * Links that the TBox does not allow between the two types are left out.
  */
-export function readObject(graph, model, type, id) {
+function seenProps(record, policy) {
+  const opened = openRecord(record, policy, { path: 'objects' });
+  if (!opened) return null;
+  return opened;
+}
+
+function markedHistory(spec, props, clock, policy, label) {
+  const opened = seenProps({ label, props: props || {} }, policy);
+  const values = opened ? opened.props : {};
+  const row = historyRow(spec.properties, values, clock);
+  if (!opened) {
+    for (const prop of spec.properties) row.properties[prop.name] = null;
+    row.redacted = spec.properties.map(prop => prop.name);
+  } else if (opened.redacted?.length) row.redacted = opened.redacted;
+  return row;
+}
+
+export function readObject(graph, model, type, id, opts = {}) {
   const spec = typeSpec(model, type);
   if (!spec) return { object: null, code: 'unknown-type', error: `unknown type ${type}` };
   const ref = objectRef(type, id);
   if (!ref) return { object: null, code: 'not-found', error: 'type and id are required' };
   const node = graph.getNode(ref.id);
   if (!node || node.label !== type) return { object: null, code: 'not-found', error: `object not found: ${type} ${id}` };
+  const policy = policyFor(graph, opts.policy);
+  const opened = seenProps(node, policy);
+  if (!opened) return { object: null, code: 'marked', error: 'object is not visible at this clearance' };
+  const props = opened.props;
   const links = [];
   for (const edge of graph.edgesTouching(node.id)) {
     const outgoing = edge.from === node.id;
@@ -159,30 +181,35 @@ export function readObject(graph, model, type, id) {
     if (!specLink.from.includes(fromLabel) || !specLink.to.includes(toLabel)) continue;
     const otherType = typeSpec(model, other.label);
     if (!otherType) continue;
+    const otherOpened = seenProps(other, policy);
+    if (!otherOpened) continue;
+    const edgeOpened = seenProps({ label: edge.type, props: edge.props }, policy);
     links.push({
       type: edge.type,
       direction: outgoing ? 'out' : 'in',
       id: edge.id,
-      properties: typedValues(specLink.properties, edge.props),
-      object: { type: other.label, id: other.id, key: other.key, properties: typedValues(otherType.properties, other.props) },
+      properties: typedValues(specLink.properties, edgeOpened ? edgeOpened.props : {}),
+      object: { type: other.label, id: other.id, key: other.key, properties: typedValues(otherType.properties, otherOpened.props) },
     });
   }
-  const past = graph.versions(node.id).map(v => historyRow(spec.properties, v.props, {
+  const past = graph.versions(node.id).map(v => markedHistory(spec, v.props, {
     tx_from: v.tx_from, tx_to: v.tx_to, run_id: v.run_id, current: false,
-  }));
+  }, policy, node.label));
   const clock = graph.currentClock(node.id);
-  const history = [...past, historyRow(spec.properties, node.props, {
-    tx_from: clock?.tx_from || node.props.ingested_at || node.props.last_ingested_at || null,
+  const history = [...past, markedHistory(spec, props, {
+    tx_from: clock?.tx_from || props.ingested_at || props.last_ingested_at || null,
     tx_to: null,
-    run_id: clock?.run_id || node.props.source_run || null,
+    run_id: clock?.run_id || props.source_run || null,
     current: true,
-  })];
+  }, policy, node.label)];
   return {
     object: {
       type: node.label,
       id: node.id,
       key: node.key,
-      properties: typedValues(spec.properties, node.props),
+      properties: typedValues(spec.properties, props),
+      marking: props[MARKING_PROP] ?? policy.types?.[node.label] ?? null,
+      redacted: opened.redacted || [],
       links,
       provenance: provenanceOf(node.props),
       history,
@@ -190,9 +217,15 @@ export function readObject(graph, model, type, id) {
   };
 }
 
-export function listObjects(graph, model, type) {
+export function listObjects(graph, model, type, opts = {}) {
   const spec = typeSpec(model, type);
   if (!spec) return { objects: [], code: 'unknown-type', error: `unknown type ${type}` };
-  return { objects: graph.nodes(type).map(n => ({ type: n.label, id: n.id, key: n.key })) };
+  const policy = policyFor(graph, opts.policy);
+  const objects = [];
+  for (const node of graph.nodes(type)) {
+    if (!seenProps(node, policy)) continue;
+    objects.push({ type: node.label, id: node.id, key: node.key });
+  }
+  return { objects };
 }
 

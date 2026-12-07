@@ -9,6 +9,7 @@ import { StreamProducer } from './producer.js';
 import { ChangeFeed } from './changefeed.js';
 import { rng } from '../shared/layouts.js';
 import { SavedViewStore } from './views-impl.js';
+import { filterExploreItems, policyFor } from '../../src/markings.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -89,18 +90,20 @@ export async function createExplore({ graph = null, studio = null, config = load
     catch (e) { log?.(`[explore] connector ${c.sourceId} not started: ${e.message}`); }
   }
 
-  /** StreamGraph access rules (ABAC) applied on top of source permissions for items that came from StreamGraph. */
+  /** StreamGraph access rules (ABAC) applied on top of source permissions for items that came from StreamGraph.
+   *  Markings run first, and the same guard is what the MCP tools call. */
   ex.guard = async (items, subjectId) => {
+    const marked = filterExploreItems(items, policyFor(ex.app?.graph, ex.config?.markings ? { flow: { markings: ex.config.markings }, clearance: ex.config.markings.clearance } : null), { path: 'explore' });
     const engine = studio?.engine;
-    if (!engine || !subjectId) return items;
+    if (!engine || !subjectId) return marked;
     const subject = engine.subject(subjectId);
     if (!subject) return []; // unknown StreamGraph user: fail closed
     const ok = new Map();
     const allowed = async type => { if (!ok.has(type)) ok.set(type, (await engine.decide({ subject, action: 'read', entity: type, env: { via: 'api' } })).allow); return ok.get(type); };
     const out = [], keep = new Set();
     const fromSG = it => it.sources?.some(s => s.sourceId === SG_SOURCE);
-    for (const it of items) if (it.kind === 'node') { if (!fromSG(it)) { out.push(it); keep.add(it.id); continue; } if (await allowed(it.type)) { out.push({ ...it, properties: engine.maskProps(subject, it.type, it.properties).props }); keep.add(it.id); } }
-    for (const it of items) if (it.kind === 'link') {
+    for (const it of marked) if (it.kind === 'node') { if (!fromSG(it)) { out.push(it); keep.add(it.id); continue; } if (await allowed(it.type)) { out.push({ ...it, properties: engine.maskProps(subject, it.type, it.properties).props }); keep.add(it.id); } }
+    for (const it of marked) if (it.kind === 'link') {
       const endOk = id => keep.has(id) || (() => { const n = service.live(id); return n && (!fromSG(n) || ok.get(n.type) !== false); })();
       if (fromSG(it) && !(await allowed(it.type))) continue;
       if (endOk(it.fromId) && endOk(it.toId)) out.push(fromSG(it) ? { ...it, properties: engine.maskProps(subject, it.type, it.properties).props } : it);

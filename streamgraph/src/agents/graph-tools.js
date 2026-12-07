@@ -1,6 +1,8 @@
 // StreamGraph tools for agents, in-process (plan §11 "our own graph as tools", D1 direct).
 // Same names as the MCP server so a per-flow allowlist works for both. Every call is ABAC-filtered
-// (read on the node's type; results go through viewNode so masked fields stay hidden).
+// (read on the node's type; results go through viewNode so masked fields stay hidden) and then
+// the marking clearance, so a marked property is not returned above it.
+import { openRecord, policyFor } from '../markings.js';
 const slim = n => {
   if (!n) return null;
   const props = {};
@@ -31,6 +33,15 @@ function view(engine, subject, node) {
   return node;
 }
 
+function opened(graph, node) {
+  if (!node) return null;
+  const record = { id: node.id, label: node.label || node.type, key: node.key, props: node.props || node.properties || {} };
+  const seen = openRecord(record, policyFor(graph), { path: 'tools' });
+  if (!seen) return null;
+  if (seen.props === record.props) return node;
+  return { ...node, props: seen.props, properties: seen.props };
+}
+
 const cap = (n, max = 50) => Math.max(1, Math.min(Number(n) || 50, max));
 
 /**
@@ -55,7 +66,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
         for (const n of hits) {
           if (types?.length && !types.includes(n.label)) continue;
           if (!(await canRead(engine, subject, n.label))) continue;
-          const v = view(engine, subject, n);
+          const v = view(engine, subject, opened(graph, n));
           if (v) items.push(slim(v));
           if (items.length >= cap(args.limit, maxResults)) break;
         }
@@ -70,13 +81,14 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
         const id = String(args.id || '');
         const n = graph.getNode(id);
         if (!n || !(await canRead(engine, subject, n.label))) return 'error: not found or not visible';
-        const seed = view(engine, subject, n);
+        const seed = view(engine, subject, opened(graph, n));
+        if (!seed) return 'error: not found or not visible';
         const neighbours = [];
         for (const e of graph.edges()) {
           if (e.from !== id && e.to !== id) continue;
           const other = graph.getNode(e.from === id ? e.to : e.from);
           if (!other || !(await canRead(engine, subject, other.label))) continue;
-          const v = view(engine, subject, other);
+          const v = view(engine, subject, opened(graph, other));
           if (v) neighbours.push({ ...slim(v), via: e.type, direction: e.from === id ? 'out' : 'in' });
           if (neighbours.length >= cap(args.limit, maxResults)) break;
         }
@@ -96,7 +108,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
         for (const id of seeds) {
           const n = graph.getNode(id);
           if (!n || !(await canRead(engine, subject, n.label))) continue;
-          const v = view(engine, subject, n);
+          const v = view(engine, subject, opened(graph, n));
           if (!v || seen.has(v.id)) continue;
           seen.set(v.id, { ...slim(v), hop: 0 });
           queue.push({ id: v.id, hop: 0 });
@@ -112,7 +124,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
             if (seen.has(oid)) continue;
             const n = graph.getNode(oid);
             if (!n || !(await canRead(engine, subject, n.label))) continue;
-            const v = view(engine, subject, n);
+            const v = view(engine, subject, opened(graph, n));
             if (!v) continue;
             if (seen.size >= maxNodes) { truncated = true; break; }
             seen.set(v.id, { ...slim(v), hop: cur.hop + 1 });
@@ -146,7 +158,7 @@ export function makeGraphTools({ graph, engine, subject, wiki, maxResults = 50 }
           for (const [k, n] of Object.entries(row)) {
             if (!n || !n.id || !n.label) { viewed[k] = n; continue; }
             if (!(await canRead(engine, subject, n.label))) { ok = false; break; }
-            const v = view(engine, subject, n);
+            const v = view(engine, subject, opened(graph, n));
             if (!v) { ok = false; break; }
             viewed[k] = slim(v);
           }

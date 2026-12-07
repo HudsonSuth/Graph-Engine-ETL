@@ -16,6 +16,7 @@ import { expectationProblems, evaluateExpectations, previousQualityCounts, GATES
 import { cursorAfter, cursorKind, cursorMax, exportRollup, importRollup, incrementalProblems, INCREMENTAL_WRONG, RunInterrupted } from './incremental.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
+import { bindMarkings } from './markings.js';
 import { checkSyntax } from './expr.js';
 import { LLM_REQUIRED, LLM_KINDS, validateLlmStep } from './llm/etl.js';
 import { isAgentFlow, validateAgentFlow } from './agents/validate.js';
@@ -136,6 +137,7 @@ export class Pipeline extends EventEmitter {
     this.pipelineFilters = new Set();
     this.advanced = new Map();
     this.observed = new Map();
+    bindMarkings(this.graph, this.flow);
   }
   #err(where, e) { this.lastErrors = [...this.lastErrors.slice(-19), `${where}: ${e.message}`]; this.emit('error-event', { where, message: e.message }); }
   #tick() { if (this.tickT) return; this.tickT = setTimeout(() => { this.tickT = null; this.emit('tick'); }, 150); }

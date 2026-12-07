@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { edgeId } from './graph.js';
 import { beginRun, finishRun } from './lineage.js';
+import { parsePropertyMarkings, policyFor, propertyMarkingsJson } from './markings.js';
 import { objectModel, objectRef, linkSpec, typeSpec, typedValues } from './objects.js';
 import { ingestStamp } from './provenance.js';
 import { evaluateExpectations, previousQualityCounts, QualityBlocked } from './quality.js';
@@ -14,7 +15,8 @@ import { loadTboxSchema } from './shacl/tbox.js';
 export const ACTIONS_WRONG = () => process.env.STREAMGRAPH_ACTIONS === 'wrong';
 
 const ACTOR = /^[\w.@+-]{1,80}$/;
-const KINDS = ['create', 'set', 'addLink', 'removeLink'];
+const KINDS = ['create', 'set', 'addLink', 'removeLink', 'setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink'];
+const GOVERNED = new Set(['setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink']);
 
 function plainObject(value) {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -99,6 +101,63 @@ function genericActions() {
       preconditions: [
         { op: 'link-exists' },
       ],
+    },
+    {
+      name: 'setMarking', kind: 'setMarking', object: null,
+      summary: 'Set the marking on one object',
+      parameters: [
+        { name: 'type', type: 'string', required: true, description: 'Object type' },
+        { name: 'id', type: 'string', required: true, description: 'Object id or business key' },
+        { name: 'marking', type: 'string', required: true, description: 'Marking id from the catalog' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'setPropertyMarking', kind: 'setPropertyMarking', object: null,
+      summary: 'Set the marking on one property of one object',
+      parameters: [
+        { name: 'type', type: 'string', required: true, description: 'Object type' },
+        { name: 'id', type: 'string', required: true, description: 'Object id or business key' },
+        { name: 'property', type: 'string', required: true, description: 'Declared property name' },
+        { name: 'marking', type: 'string', required: true, description: 'Marking id from the catalog' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'acceptLink', kind: 'acceptLink', object: null,
+      summary: 'Accept a pending link proposal',
+      parameters: [
+        { name: 'proposalId', type: 'string', required: true, description: 'Proposal id' },
+        { name: 'type', type: 'string', required: false, description: 'Link type' },
+        { name: 'from', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'to', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'rejectLink', kind: 'rejectLink', object: null,
+      summary: 'Reject a pending link proposal',
+      parameters: [
+        { name: 'proposalId', type: 'string', required: true, description: 'Proposal id' },
+        { name: 'type', type: 'string', required: false, description: 'Link type' },
+        { name: 'from', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'to', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'deferLink', kind: 'deferLink', object: null,
+      summary: 'Defer a pending link proposal',
+      parameters: [
+        { name: 'proposalId', type: 'string', required: true, description: 'Proposal id' },
+        { name: 'type', type: 'string', required: false, description: 'Link type' },
+        { name: 'from', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'to', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
     },
   ];
 }
@@ -201,6 +260,12 @@ function effectsOf(action, parameters) {
       return [{ op: 'addLink', type: parameters.type, from: parameters.from, to: parameters.to, properties: parameters.properties || {} }];
     case 'removeLink':
       return [{ op: 'removeLink', type: parameters.type, from: parameters.from, to: parameters.to }];
+    case 'setMarking':
+    case 'setPropertyMarking':
+    case 'acceptLink':
+    case 'rejectLink':
+    case 'deferLink':
+      return [];
     case 'declared':
       return (action.effects || []).map(effect => {
         const body = subst(effect, parameters);
@@ -379,7 +444,130 @@ function changedKeys(before, after) {
  * The writes an action would make. Preconditions that fail are returned and no writes are planned.
  * Domain and datatype checks are SHACL, not this function.
  */
+function emptyPlan(failures) {
+  return { failures, changes: [], nodes: [], edges: [] };
+}
+
+function markingKnown(graph, marking) {
+  const policy = policyFor(graph);
+  return typeof marking === 'string' && !!policy.catalog[marking];
+}
+
+function planSetMarking(model, parameters, graph, ingest) {
+  const ref = objectRef(parameters.type, parameters.id);
+  if (!ref || !typeSpec(model, ref.type)) return emptyPlan([`unknown type ${parameters.type || ''}`.trim()]);
+  if (!graph.hasNode(ref.id)) return emptyPlan([`${ref.type} ${ref.key} does not exist`]);
+  if (!markingKnown(graph, parameters.marking)) return emptyPlan([`unknown marking ${parameters.marking}`]);
+  const current = graph.getNode(ref.id);
+  const stamped = stampFor(graph, ref.id, ingest, { marking: parameters.marking });
+  const before = current?.props?.marking ?? null;
+  const changes = before === parameters.marking ? [] : [{
+    kind: 'node', op: 'upsert', id: ref.id, before: { marking: before }, after: { marking: parameters.marking },
+  }];
+  return {
+    failures: [],
+    changes,
+    nodes: [{ op: 'upsert', id: ref.id, label: ref.type, key: ref.key, props: stamped.props, onCreate: stamped.onCreate, runId: stamped.runId }],
+    edges: [],
+  };
+}
+
+function planSetPropertyMarking(model, parameters, graph, ingest) {
+  const ref = objectRef(parameters.type, parameters.id);
+  const spec = ref && typeSpec(model, ref.type);
+  if (!spec) return emptyPlan([`unknown type ${parameters.type || ''}`.trim()]);
+  if (!graph.hasNode(ref.id)) return emptyPlan([`${ref.type} ${ref.key} does not exist`]);
+  if (!spec.properties.some(prop => prop.name === parameters.property)) return emptyPlan([`properties not declared on ${spec.name}: ${parameters.property}`]);
+  if (!markingKnown(graph, parameters.marking)) return emptyPlan([`unknown marking ${parameters.marking}`]);
+  const current = graph.getNode(ref.id);
+  const prev = parsePropertyMarkings(current?.props?.property_markings);
+  const next = { ...prev, [parameters.property]: parameters.marking };
+  const encoded = propertyMarkingsJson(next);
+  const stamped = stampFor(graph, ref.id, ingest, { property_markings: encoded });
+  const before = prev[parameters.property] ?? null;
+  const changes = before === parameters.marking ? [] : [{
+    kind: 'node', op: 'upsert', id: ref.id,
+    before: { [parameters.property]: before },
+    after: { [parameters.property]: parameters.marking },
+  }];
+  return {
+    failures: [],
+    changes,
+    nodes: [{ op: 'upsert', id: ref.id, label: ref.type, key: ref.key, props: stamped.props, onCreate: stamped.onCreate, runId: stamped.runId }],
+    edges: [],
+  };
+}
+
+function planReview(model, action, parameters, graph, ingest) {
+  const proposal = graph.getProposal?.(parameters.proposalId);
+  if (!proposal) return emptyPlan(['proposal not found']);
+  if (proposal.status !== 'pending' && proposal.status !== 'deferred') return emptyPlan([`proposal is ${proposal.status}`]);
+  const reviewer = parameters.reviewer || null;
+  if (action.kind === 'rejectLink' || action.kind === 'deferLink') {
+    const status = action.kind === 'rejectLink' ? 'rejected' : 'deferred';
+    const rejectedHashes = status === 'rejected'
+      ? [...new Set([...(proposal.rejectedHashes || []), proposal.inputHash])]
+      : proposal.rejectedHashes || [];
+    return {
+      failures: [],
+      changes: [{ kind: 'proposal', op: status, id: proposal.id, before: { status: proposal.status }, after: { status } }],
+      nodes: [],
+      edges: [],
+      proposal: { ...proposal, status, reviewer, reviewedAt: ingest.at, rejectedHashes },
+    };
+  }
+  const fromNode = graph.getNode(proposal.leftId);
+  const toNode = graph.getNode(proposal.rightId);
+  if (!fromNode || !toNode) return emptyPlan(['both endpoints must exist']);
+  const linkParams = {
+    type: proposal.linkType,
+    from: { type: fromNode.label, id: fromNode.id },
+    to: { type: toNode.label, id: toNode.id },
+    properties: {
+      proposal_id: proposal.id,
+      reviewer,
+      match_probability: proposal.probability,
+      match_run: proposal.runId,
+    },
+  };
+  const plan = planAction(model, { ...action, kind: 'addLink', preconditions: [{ op: 'endpoints-exist' }] }, linkParams, graph, ingest);
+  if (plan.failures.length) return plan;
+  const edge = plan.edges.find(item => item.op === 'upsert');
+  plan.proposal = {
+    ...proposal,
+    status: 'accepted',
+    reviewer,
+    reviewedAt: ingest.at,
+    edgeId: edge?.id || null,
+    leftType: fromNode.label,
+    rightType: toNode.label,
+  };
+  plan.changes.push({
+    kind: 'proposal', op: 'accept', id: proposal.id,
+    before: { status: proposal.status }, after: { status: 'accepted', edgeId: edge?.id || null },
+  });
+  return plan;
+}
+
+function planGoverned(model, action, parameters, graph, ingest) {
+  switch (action.kind) {
+    case 'setMarking':
+      return planSetMarking(model, parameters, graph, ingest);
+    case 'setPropertyMarking':
+      return planSetPropertyMarking(model, parameters, graph, ingest);
+    case 'acceptLink':
+    case 'rejectLink':
+    case 'deferLink':
+      return planReview(model, action, parameters, graph, ingest);
+    default: {
+      const unexpected = action.kind;
+      throw new Error(`Unknown action kind ${unexpected}`);
+    }
+  }
+}
+
 export function planAction(model, action, parameters, graph, ingest) {
+  if (GOVERNED.has(action.kind)) return planGoverned(model, action, parameters, graph, ingest);
   const failures = preconditionFailures(model, action, parameters, graph);
   if (failures.length) return { failures, changes: [], nodes: [], edges: [] };
   const effects = effectsOf(action, parameters);
@@ -570,6 +758,7 @@ function commitPlan(graph, plan, txAt) {
     graph.upsertEdge(edge.type, edge.from, edge.to, edge.props, { onCreate: edge.onCreate, runId: edge.runId, txAt });
     edgesWritten++;
   }
+  if (plan.proposal) graph.saveProposal(plan.proposal);
   return { nodes: nodesWritten, edges: edgesWritten, deletedNodes: 0, deletedEdges: edgesDeleted };
 }
 
@@ -638,6 +827,9 @@ export async function applyAction(graph, request, opts = {}) {
   const auth = await authorize(opts.engine, actor, action ? entitiesOf(action, parameters) : entitiesOf({ object: null }, parameters));
   if (!auth.allow) return finish({ result: 'denied', allow: false, detail: { failures: [auth.why || 'denied'] } });
   if (!action) return finish({ result: 'rejected-precondition', allow: true, detail: { failures: [`unknown action ${actionName}`] } });
+  if (GOVERNED.has(action.kind) && !parameters.reviewer && (action.kind === 'acceptLink' || action.kind === 'rejectLink' || action.kind === 'deferLink')) {
+    parameters.reviewer = actor;
+  }
 
   const problems = parameterProblems(action, parameters);
   if (problems.length) return finish({ result: 'rejected-precondition', allow: true, detail: { failures: problems } });

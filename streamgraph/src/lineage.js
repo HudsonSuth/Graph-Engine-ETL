@@ -45,6 +45,7 @@ export function canonicalFlow(flow) {
   };
   if (flow?.expectations != null) out.expectations = stable(flow.expectations, new WeakSet());
   if (flow?.incremental != null) out.incremental = stable(flow.incremental, new WeakSet());
+  if (flow?.markings != null) out.markings = stable(flow.markings, new WeakSet());
   return out;
 }
 
