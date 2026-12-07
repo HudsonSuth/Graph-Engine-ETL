@@ -36,7 +36,7 @@ function accessFor(cfg, sourceIds) {
   return { sources };
 }
 
-export async function createExplore({ graph = null, studio = null, config = loadConfig(), log = console.log } = {}) {
+export async function createExplore({ graph = null, studio = null, config = loadConfig(), log = console.log, app = null, control = null, history = null, wiki = null } = {}) {
   const sourceIds = [SG_SOURCE, 'synthetic', config.mcp?.writeSourceId || 'mcp', ...config.streams, ...config.connectors.map(c => c.sourceId), ...(config.er?.enabled || process.env.EXPLORE_ER === '1' ? [config.er?.sourceId || 'er'] : [])];
   const service = new GraphService({ access: accessFor(config, sourceIds), resolution: config.resolution || [], conflictPolicy: config.conflictPolicy || 'field-merge-lww', fieldAttribution: !!config.fieldAttribution });
   const ingest = new StreamIngest(service, { ...(config.ingest || {}), derivedWriters: config.er?.enabled || process.env.EXPLORE_ER === '1' ? [config.er?.sourceId || 'er'] : [] });
@@ -45,6 +45,7 @@ export async function createExplore({ graph = null, studio = null, config = load
   ingest.onApplied = (st, e) => { if (e.op !== 'heartbeat') feed.push({ at: new Date().toISOString(), sourceId: st.sourceId, partition: st.partition, seq: e.seq, op: e.op, id: e.payload?.id ?? null, type: e.payload?.type ?? null, eventTime: e.eventTime ?? null }); };
   const receive = batch => ingest.receive(batch);
   const ex = { service, ingest, config, receive, feed, adapter: null, producers: new Map(), studio, mcpClients: [], kafka: null };
+  ex.history = history; ex.app = app; ex.control = control; ex.wiki = wiki; // combined.js owns these; agent MCP tools read ex.app
   Object.defineProperty(ex, 'deltaLog', { get: () => feed.entries, enumerable: true });
   // mode: inprocess (default) -> producers call ingest directly; kafka -> producers publish to graph.changes and the read
   // model is built by this instance's consumer group (explore/kafka/). See SPEC §17.

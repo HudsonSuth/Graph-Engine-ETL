@@ -209,7 +209,7 @@ Speed at 10,992 records: Splink 3,783 records/s bulk, single-record p95 142 ms; 
 
 ```
 npm run er:setup                 # once: Python venv (splink, duckdb) + Duke/Lucene/Jackson jars (SHA-1 checked); needs Python 3.10+, Java 17+ for Duke
-npm run er:build                 # (re)compile the Duke sidecar jar (already in the zip)
+npm run er:build                 # compile the Duke sidecar jar; it is not committed
 npm run demo:er                  # synthetic demo (3,252 records, crm/billing/support), open the printed /explore URL
 node explore/demos/er/run.js --stream   # same, records arrive over ~20 s so you can watch entities merge
 ER_ENGINE=duke npm run demo:er   # Duke instead of Splink

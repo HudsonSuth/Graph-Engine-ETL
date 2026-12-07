@@ -30,9 +30,11 @@ function stable(v, seen) {
   return out;
 }
 
-/** The flow definition that a rerun of the same steps hashes to. baseDir and live driver handles are not part of it. */
+/** The flow definition that a rerun of the same steps hashes to. baseDir and live driver handles are not part of it.
+ *  Expectations and incremental settings are part of the definition when a flow declares them.
+ *  Leaving them off the object when they are absent keeps the hash of an older flow the same. */
 export function canonicalFlow(flow) {
-  return {
+  const out = {
     id: flow?.id ?? null,
     name: flow?.name ?? null,
     kind: flow?.kind ?? null,
@@ -40,6 +42,9 @@ export function canonicalFlow(flow) {
     steps: stable(flow?.steps ?? [], new WeakSet()),
     links: stable(flow?.links ?? [], new WeakSet()),
   };
+  if (flow?.expectations != null) out.expectations = stable(flow.expectations, new WeakSet());
+  if (flow?.incremental != null) out.incremental = stable(flow.incremental, new WeakSet());
+  return out;
 }
 
 export function flowHash(flow) {
@@ -154,6 +159,9 @@ export function finishRun(pipeline, handle, status, err) {
       rejected: Math.max(0, shacl.rejected - handle.shacl.rejected),
     },
     error: err ? String(err.message || err).slice(0, 500) : null,
+    quality: pipeline.qualityReport || null,
+    watermarks: pipeline.finalWatermarks || null,
+    resumedFrom: pipeline.resumedFrom || null,
   };
   pipeline.graph.saveRun(run);
   return run;

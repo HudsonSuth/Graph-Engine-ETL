@@ -11,7 +11,9 @@ import { TRANSFORMS, applyTransform, ROLLUP_OPS, rollupProblems } from './transf
 import { layerPathProblem, layerUrlStaticProblem } from './geo-join.js';
 import { ingestOf } from './provenance.js';
 import { validTimeProblem } from './temporal.js';
-import { beginRun, finishRun } from './lineage.js';
+import { beginRun, finishRun, flowHash, flowIdOf } from './lineage.js';
+import { expectationProblems, evaluateExpectations, previousQualityCounts, GATES_WRONG, QualityBlocked } from './quality.js';
+import { cursorAfter, cursorKind, cursorMax, exportRollup, importRollup, incrementalProblems, INCREMENTAL_WRONG, RunInterrupted } from './incremental.js';
 import { makeMapper } from './mapper.js';
 import { GraphStore } from './graph.js';
 import { checkSyntax } from './expr.js';
@@ -35,6 +37,7 @@ export function validateFlow(flow) {
   if (isAgentFlow(flow)) return validateAgentFlow(flow);
   const errs = [], steps = flow.steps || [], links = flow.links || [];
   if (flow.provenance != null && typeof flow.provenance !== 'boolean') errs.push('Flow provenance must be true or false');
+  errs.push(...expectationProblems(flow), ...incrementalProblems(flow));
   const ids = new Map(steps.map(s => [s.id, s]));
   if (ids.size !== steps.length) errs.push('Duplicate step ids');
   for (const s of steps) {
@@ -119,6 +122,20 @@ export class Pipeline extends EventEmitter {
     this.runId = randomUUID(); this.abort = new AbortController(); // LLM steps and dataset lineage share this run id
     this.writes = { nodes: 0, edges: 0, deletedNodes: 0, deletedEdges: 0 };
     this.state = new Map(); // per-run transform state (rollup totals); a new Pipeline starts empty, so Run resets totals
+    this.qualityReport = null;
+    this.finalWatermarks = null;
+    this.resumedFrom = null;
+    // start() streams with no gates and no checkpoints. runOnce fills the ones a batch needs.
+    this.deferWrites = false;
+    this.batching = false;
+    this.skip = {};
+    this.committed = {};
+    this.captured = {};
+    this.staged = [];
+    this.cursorByStep = {};
+    this.pipelineFilters = new Set();
+    this.advanced = new Map();
+    this.observed = new Map();
   }
   #err(where, e) { this.lastErrors = [...this.lastErrors.slice(-19), `${where}: ${e.message}`]; this.emit('error-event', { where, message: e.message }); }
   #tick() { if (this.tickT) return; this.tickT = setTimeout(() => { this.tickT = null; this.emit('tick'); }, 150); }
@@ -131,12 +148,25 @@ export class Pipeline extends EventEmitter {
     const step = this.steps.get(stepId), cfg = step?.config || {};
     return ev => (this.closed ? Promise.resolve() : this.queue = this.queue.then(async () => {
       if (this.closed) return; // in-flight record arrived after stop/reset: drop it
+      const skipLeft = this.skip?.[stepId] || 0;
+      if (skipLeft > 0) { this.skip[stepId] = skipLeft - 1; return; } // already committed on the run we are resuming
+      const cursor = this.cursorByStep?.[stepId];
+      if (this.pipelineFilters?.has(stepId) && cursor?.kind === 'timestamp' && !cursor.fullRefresh && !cursorAfter(ev.data?.[cursor.field], cursor.value)) return;
+      if (cursor?.kind === 'timestamp' && cursor.field) {
+        const max = cursorMax(this.advanced.get(stepId)?.value, ev.data?.[cursor.field]);
+        if (max != null) this.advanced.set(stepId, { kind: 'timestamp', value: String(max), field: cursor.field });
+      }
+      if (this.deferWrites && KINDS[step?.type] === 'source') (this.captured[stepId] ??= []).push({ step: stepId, topic: ev.topic, data: ev.data });
       // Source provenance: every record remembers which step, source and dataset vintage it came from (the sink
       // stamps it on the nodes it writes). Set once here so all sources and transforms carry it. `provenance: false`
       // on the flow turns the stamp off; anything else (including omitted) leaves it on.
       if (this.flow.provenance !== false && !ev.ingest) ev = { ...ev, ingest: ingestOf(stepId, step, cfg, new Date(), this.runId) };
       const st = this.stats[stepId]; st.out++; note(st.outSchema, ev.data); st.lastAt = Date.now(); (st.times ??= []).push(st.lastAt); if (st.times.length > 5000) st.times.splice(0, 1000);
       await this.#route(stepId, ev);
+      if (!this.deferWrites && this.batching) {
+        this.committed[stepId] = (this.committed[stepId] || 0) + 1;
+        this.#noteBatch();
+      }
     }));
   }
   async #route(fromId, ev) {
@@ -146,15 +176,8 @@ export class Pipeline extends EventEmitter {
       try {
         if (this.closed) return;
         if (KINDS[step.type] === 'sink') {
-          const m = this.mappers.get(id) ?? this.mappers.set(id, makeMapper(step.config.mapping)).get(id);
-          const ops = await m.apply(ev, this.graph); st.out += ops.length;
-          for (const op of ops) {
-            if (op.op === 'node') this.writes.nodes++;
-            else if (op.op === 'edge') this.writes.edges++;
-            else if (op.op === 'del-node') this.writes.deletedNodes++;
-            else if (op.op === 'del-edge') this.writes.deletedEdges++;
-          }
-          this.emit('applied', { ev, ops });
+          if (this.deferWrites) { this.staged.push({ sinkId: id, ev }); continue; }
+          await this.#writeSink(id, ev, st);
         } else {
           const out = await applyTransform(step, ev, { flow: this.flow, stepId: id, stats: st, runId: this.runId, signal: this.abort.signal, llm: this.ctx.llm, state: this.state });
           if (!out) { st.dropped++; continue; }
@@ -164,20 +187,171 @@ export class Pipeline extends EventEmitter {
     }
     this.#tick();
   }
+  async #writeSink(id, ev, st) {
+    const step = this.steps.get(id);
+    const m = this.mappers.get(id) ?? this.mappers.set(id, makeMapper(step.config.mapping)).get(id);
+    const ops = await m.apply(ev, this.graph); st.out += ops.length;
+    for (const op of ops) {
+      if (op.op === 'node') this.writes.nodes++;
+      else if (op.op === 'edge') this.writes.edges++;
+      else if (op.op === 'del-node') this.writes.deletedNodes++;
+      else if (op.op === 'del-edge') this.writes.deletedEdges++;
+    }
+    this.emit('applied', { ev, ops });
+  }
+  #noteBatch() {
+    const size = this.flow.incremental?.batchSize;
+    if (!size) return;
+    this.sinceCheckpoint = (this.sinceCheckpoint || 0) + 1;
+    if (this.sinceCheckpoint < size) return;
+    this.#checkpoint();
+    this.sinceCheckpoint = 0;
+    this.batchesCommitted = (this.batchesCommitted || 0) + 1;
+    if (this.stopAfterBatches && this.batchesCommitted >= this.stopAfterBatches) throw new RunInterrupted();
+  }
+  #checkpoint() {
+    const flowId = flowIdOf(this.flow);
+    if (!flowId) return;
+    this.graph.saveCheckpoint({
+      flowId, runId: this.runId, originRunId: this.resumedFrom || this.runId, flowHash: flowHash(this.flow),
+      batches: this.batchesCommitted + 1, cursors: { ...this.committed }, rollup: exportRollup(this.state),
+      updatedAt: new Date().toISOString(),
+    });
+  }
+  #cursorFor(step, marks, fullRefresh) {
+    const kind = cursorKind(step, this.flow);
+    if (!kind) return null;
+    const configured = step.config?.cursor || {};
+    const saved = marks[step.id];
+    const same = saved && saved.kind === kind;
+    return {
+      kind,
+      field: configured.field || (same ? saved.field : undefined),
+      value: fullRefresh || !same ? null : saved.value,
+      lastModified: same ? saved.lastModified : undefined,
+      etag: same ? saved.etag : undefined,
+      fullRefresh: !!fullRefresh,
+    };
+  }
+  async #planBatch() {
+    const have = new Set(this.graph.nodes().map(n => n.id));
+    const nodes = [], edges = [];
+    for (const { sinkId, ev } of this.staged) {
+      const step = this.steps.get(sinkId);
+      const mapper = this.mappers.get(sinkId) ?? this.mappers.set(sinkId, makeMapper(step.config.mapping)).get(sinkId);
+      const part = await mapper.plan(ev, have);
+      nodes.push(...part.nodes);
+      edges.push(...part.edges);
+    }
+    return { nodes, edges };
+  }
+  async #evaluateGates() {
+    const records = Object.entries(this.captured).flatMap(([, rows]) => rows);
+    const observed = Object.fromEntries(this.observed);
+    const plan = await this.#planBatch();
+    return evaluateExpectations(this.flow.expectations, {
+      records, plan, observed,
+      previous: previousQualityCounts(this.graph, flowIdOf(this.flow), this.runId),
+      now: Date.now(),
+    });
+  }
+  async #flushStaged(partial) {
+    const items = partial ? this.staged.splice(0, 1) : this.staged.splice(0);
+    this.deferWrites = false;
+    for (const { sinkId, ev } of items) {
+      const st = this.stats[sinkId];
+      try { await this.#writeSink(sinkId, ev, st); }
+      catch (e) { st.errors++; st.lastErrorAt = Date.now(); st.lastError = e.message; this.#err(sinkId, e); }
+    }
+  }
+  #storeWatermarks(fullRefresh) {
+    const flowId = flowIdOf(this.flow);
+    const marks = {};
+    for (const [id, cursor] of this.advanced) {
+      if (cursor && cursor.value != null && cursor.value !== '') marks[id] = cursor;
+    }
+    const merged = fullRefresh ? marks : { ...(flowId ? this.graph.watermarks(flowId) : {}), ...marks };
+    this.finalWatermarks = merged;
+    if (flowId) {
+      if (fullRefresh) this.graph.deleteWatermarks(flowId);
+      this.graph.saveWatermarks(flowId, merged, this.runId);
+    }
+  }
   assertValid() { if (this.errors.length) throw new Error('Invalid flow:\n' + this.errors.join('\n')); }
   #outcome() {
     const failed = this.lastErrors.length > 0 || Object.values(this.stats).some(s => s.errors > 0);
     return failed ? 'failed' : 'succeeded';
   }
-  async runOnce() { // batch mode. One Pipeline execution is one run record, including when the run throws.
+  async runOnce(opts = {}) { // batch mode. One Pipeline execution is one run record, including when the run throws.
+    const options = opts && typeof opts === 'object' ? opts : {};
+    const fullRefresh = options.fullRefresh === true || this.flow.incremental?.fullRefresh === true;
+    this.stopAfterBatches = options.stopAfterBatches || 0;
     const handle = await beginRun(this);
     try {
       this.assertValid();
-      for (const { step, src } of this.sources()) { await src.poll(this.emitter(step.id)); await src.stop?.(); }
+      const flowId = flowIdOf(this.flow);
+      this.deferWrites = Array.isArray(this.flow.expectations) && this.flow.expectations.length > 0;
+      this.batching = Number.isInteger(this.flow.incremental?.batchSize) && this.flow.incremental.batchSize > 0;
+      this.staged = [];
+      this.captured = {};
+      this.observed = new Map();
+      this.advanced = new Map();
+      this.cursorByStep = {};
+      this.pipelineFilters = new Set();
+      this.committed = {};
+      this.skip = {};
+      this.sinceCheckpoint = 0;
+      this.batchesCommitted = 0;
+      this.resumedFrom = null;
+      this.qualityReport = null;
+      this.finalWatermarks = null;
+      if (fullRefresh && flowId) this.graph.deleteCheckpoint(flowId);
+      if (!fullRefresh && this.flow.incremental && flowId) {
+        const cp = this.graph.getCheckpoint(flowId);
+        if (cp && cp.flowHash === flowHash(this.flow)) {
+          this.resumedFrom = cp.originRunId || cp.runId;
+          this.committed = { ...cp.cursors };
+          if (!INCREMENTAL_WRONG()) this.skip = { ...cp.cursors };
+          importRollup(this.state, cp.rollup);
+        } else if (cp) this.graph.deleteCheckpoint(flowId);
+      }
+      const marks = fullRefresh || this.resumedFrom ? {} : (flowId ? this.graph.watermarks(flowId) : {});
+      for (const { step, src } of this.sources()) {
+        const cursor = this.#cursorFor(step, marks, fullRefresh);
+        this.cursorByStep[step.id] = cursor;
+        if (typeof src.useCursor === 'function') src.useCursor(cursor);
+        if (cursor?.kind === 'timestamp' && !src.filtersCursor) this.pipelineFilters.add(step.id);
+        await src.poll(this.emitter(step.id));
+        await src.stop?.();
+        if (src.observed) this.observed.set(step.id, src.observed);
+        if (src.advanced && src.advanced.value != null) this.advanced.set(step.id, src.advanced);
+      }
       await this.queue; this.emit('tick');
-      finishRun(this, handle, this.#outcome());
+      if (this.deferWrites) {
+        const report = await this.#evaluateGates();
+        this.qualityReport = report;
+        if (report.blocked) {
+          if (GATES_WRONG()) await this.#flushStaged(true);
+          else this.staged = [];
+          finishRun(this, handle, 'blocked', new QualityBlocked(report));
+          throw new QualityBlocked(report);
+        }
+        await this.#flushStaged(false);
+      }
+      const status = this.#outcome();
+      if (status === 'succeeded' && (this.flow.incremental || this.advanced.size)) {
+        this.#storeWatermarks(fullRefresh);
+        if (flowId) this.graph.deleteCheckpoint(flowId);
+      }
+      finishRun(this, handle, status);
       return this.graph.counts();
     } catch (e) {
+      if (e instanceof QualityBlocked) throw e;
+      if (e instanceof RunInterrupted) {
+        this.finalWatermarks = { progress: { ...this.committed }, batches: this.batchesCommitted };
+        finishRun(this, handle, 'interrupted');
+        throw e;
+      }
       finishRun(this, handle, 'failed', e);
       throw e;
     }
