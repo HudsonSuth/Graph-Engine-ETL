@@ -1,7 +1,6 @@
 // Explore layer wiring: service + ingest + StreamGraph adapter + connectors + HTTP API + delta log + ABAC guard.
 import { readFile } from 'node:fs/promises';
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { validateBenchResult, benchFileName } from '../shared/bench-schema.js';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GraphService, StreamIngest } from './impl.js';
@@ -10,7 +9,7 @@ import { StreamProducer } from './producer.js';
 import { ChangeFeed } from './changefeed.js';
 import { rng } from '../shared/layouts.js';
 import { SavedViewStore } from './views-impl.js';
-import { createAccess, als, DROP, SG } from './access.js';
+import { filterExploreItems, policyFor } from '../../src/markings.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -47,6 +46,7 @@ export async function createExplore({ graph = null, studio = null, config = load
   ingest.onApplied = (st, e) => { if (e.op !== 'heartbeat') feed.push({ at: new Date().toISOString(), sourceId: st.sourceId, partition: st.partition, seq: e.seq, op: e.op, id: e.payload?.id ?? null, type: e.payload?.type ?? null, eventTime: e.eventTime ?? null }); };
   const receive = batch => ingest.receive(batch);
   const ex = { service, ingest, config, receive, feed, adapter: null, producers: new Map(), studio, mcpClients: [], kafka: null };
+  ex.history = history; ex.app = app; ex.control = control; ex.wiki = wiki; // combined.js owns these; agent MCP tools read ex.app
   Object.defineProperty(ex, 'deltaLog', { get: () => feed.entries, enumerable: true });
   // mode: inprocess (default) -> producers call ingest directly; kafka -> producers publish to graph.changes and the read
   // model is built by this instance's consumer group (explore/kafka/). See SPEC §17.
@@ -82,9 +82,7 @@ export async function createExplore({ graph = null, studio = null, config = load
     ex.er = await startEr(ex, config, { log: log || (() => {}), dataDir: config.dataDir });
   }
   const publish = b => (ex.publish ? ex.publish(b) : Promise.resolve({ batchId: b?.batchId, status: 'error', error: { code: 'not_publisher', message: 'this instance does not publish (kafka.publish=false)' } }));
-  if (graph && !history && !process.env.EXPLORE_NO_HISTORY) { const { GraphHistory } = await import('./history.js'); history = new GraphHistory({ dataDir: config.dataDir || null, graph }); ex.ownHistory = true; }
-  ex.history = history; ex.app = app; ex.control = control; ex.studio = studio; ex.wiki = wiki; // Markdown wiki vaults (src/wiki/service.js), owned by combined.js
-  if (graph && ex.publish) { ex.adapter = new StreamGraphAdapter(graph, { send: publish }); if (history) { ex.adapter.onRow = r => history.onRow(r); ex.adapter.onSnapshot = () => history.reconcile(); } ex.adapter.start(); }
+  if (graph && ex.publish) ex.adapter = new StreamGraphAdapter(graph, { send: publish }).start();
 
   // connectors (credentials only from environment variables, never from the browser)
   for (const c of config.connectors) {
@@ -93,26 +91,26 @@ export async function createExplore({ graph = null, studio = null, config = load
   }
 
   /** StreamGraph access rules (ABAC) applied on top of source permissions for items that came from StreamGraph.
-   *  Integration change: fail closed (no engine or no user = no StreamGraph items), labels and keys are masked too, and the
-   *  UI user is the one making the request (owner, or the "Test as" user), see explore/server/access.js. */
-  ex.access = createAccess({ engine: studio?.engine || null, service, derivedTypes: () => (ex.er && studio?.engine ? Object.keys(ex.er.config.types) : null) });
+   *  Markings run first, and the same guard is what the MCP tools call. */
   ex.guard = async (items, subjectId) => {
-    if (!studio?.engine) return items.filter(it => !ex.access.fromSG(it) || (process.env.EXPLORE_ABAC === 'broken'));
-    if (process.env.EXPLORE_ABAC === 'broken') return items;
-    return ex.access.guard(items, subjectId);
-  };
-  { const base = config.uiActAs; Object.defineProperty(config, 'uiActAs', { configurable: true, enumerable: true, get: () => als.getStore()?.subjectId ?? base ?? (studio?.ownerId ? studio.ownerId() : null), set: v => { /* fixed per request */ } }); }
-  // search must not match on fields the user cannot see (otherwise it is an oracle for hidden values)
-  service.searchVisible = (it, q) => {
-    if (!ex.access.fromSG(it) || !studio?.engine || !q || process.env.EXPLORE_ABAC === 'broken') return true;
-    const subject = studio.engine.subject(config.uiActAs); if (!subject) return false;
-    const e = studio.engine, key = String(it.id).replace(/^sg:node:[^:]+:/, ''), vk = e.viewKey ? e.viewKey(subject, it.type, key) : key;
-    const hay = [vk, ...Object.entries(it.properties || {}).filter(([k, v]) => k !== 'key' && typeof v !== 'object' && ex.access.canSee(subject, it.type, k)).map(([, v]) => String(v))].join('\u0001').toLowerCase();
-    return hay.includes(q);
+    const marked = filterExploreItems(items, policyFor(ex.app?.graph, ex.config?.markings ? { flow: { markings: ex.config.markings }, clearance: ex.config.markings.clearance } : null), { path: 'explore' });
+    const engine = studio?.engine;
+    if (!engine || !subjectId) return marked;
+    const subject = engine.subject(subjectId);
+    if (!subject) return []; // unknown StreamGraph user: fail closed
+    const ok = new Map();
+    const allowed = async type => { if (!ok.has(type)) ok.set(type, (await engine.decide({ subject, action: 'read', entity: type, env: { via: 'api' } })).allow); return ok.get(type); };
+    const out = [], keep = new Set();
+    const fromSG = it => it.sources?.some(s => s.sourceId === SG_SOURCE);
+    for (const it of marked) if (it.kind === 'node') { if (!fromSG(it)) { out.push(it); keep.add(it.id); continue; } if (await allowed(it.type)) { out.push({ ...it, properties: engine.maskProps(subject, it.type, it.properties).props }); keep.add(it.id); } }
+    for (const it of marked) if (it.kind === 'link') {
+      const endOk = id => keep.has(id) || (() => { const n = service.live(id); return n && (!fromSG(n) || ok.get(n.type) !== false); })();
+      if (fromSG(it) && !(await allowed(it.type))) continue;
+      if (endOk(it.fromId) && endOk(it.toId)) out.push(fromSG(it) ? { ...it, properties: engine.maskProps(subject, it.type, it.properties).props } : it);
+    }
+    return out;
   };
 
-  const { studioRoutes } = await import('./studio-routes.js');
-  ex.extra = studioRoutes(ex);
   // saved views (SPEC §19): server-side store next to the app data; node references are access-filtered on read
   ex.views = new SavedViewStore({ dir: config.viewsDir ?? config.dataDir ?? null });
   if (config.savedViews?.seedFile) { try { ex.views.importBundle(JSON.parse(readFileSync(config.savedViews.seedFile, 'utf8')), { seed: true, origin: 'seed' }); } catch (e) { log?.(`[explore] saved-view seed not loaded: ${e.message}`); } }
@@ -140,25 +138,15 @@ export async function createExplore({ graph = null, studio = null, config = load
   ex.claims = p => p === '/explore' || p.startsWith('/explore/') || p.startsWith('/api/explore/') || p === '/mcp';
   ex.handle = async (req, res, url) => {
     const p = url.pathname;
-    const body = async () => { if (req.sgBody !== undefined) return req.sgBody; const b = await readBody(req); return b.length ? JSON.parse(b) : {}; };
+    const body = async () => { const b = await readBody(req); return b.length ? JSON.parse(b) : {}; };
     try {
       if (p === '/mcp') { if (!ex.mcpHttp) return json(res, 404, { error: 'MCP HTTP endpoint is disabled' }); return await ex.mcpHttp(req, res); }
-      if (p === '/explore/studio') return sendFile(res, join(PUBLIC, 'studio.html'));
       if (p === '/explore' || p === '/explore/') return sendFile(res, join(PUBLIC, 'index.html'));
-      if (p === '/explore/bench' || p === '/explore/bench/') return sendFile(res, join(PUBLIC, 'bench.html')); // WebGPU vs WebGL benchmark (synthetic graphs made in the browser)
-      if (p === '/api/explore/bench/webgpu' && req.method === 'POST') { // store a benchmark result as perf/webgpu-bench-<timestamp>.json (no graph data involved)
-        const b = await body(), problems = validateBenchResult(b);
-        if (problems.length) return json(res, 400, { error: 'not a valid benchmark result', problems: problems.slice(0, 20) });
-        const dir = process.env.EXPLORE_BENCH_DIR || join(EXPLORE_ROOT, '..', 'perf'), name = benchFileName();
-        mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, name), JSON.stringify(b, null, 2));
-        return json(res, 200, { ok: true, file: `perf/${name}`, runs: b.runs.length });
-      }
       if (p.startsWith('/explore/icons/') || p === '/api/explore/icons') return serveIcon(res, p, url, config);
       if (p.startsWith('/explore/')) { const f = normalize(join(PUBLIC, p.slice('/explore/'.length))); if (!f.startsWith(PUBLIC) || !existsSync(f)) return json(res, 404, { error: 'not found' }); return sendFile(res, f); }
       if (p === '/api/explore/session' && req.method === 'POST') {
         const b = await body();
         const r = service.openSession({ principal: config.principal, follow: b.follow !== false, types: b.types || null, initialSearch: b.search || null, grow: !!b.grow, growLinkTypes: Array.isArray(b.growLinkTypes) && b.growLinkTypes.length ? b.growLinkTypes : null, growMax: Math.min(Number(b.growMax) || 5000, 50000) });
-        { const ss = service.session(r.sessionId); if (ss?.on) { const pend = [], keep = d => { if (pend.length < 5000) pend.push(d); }; ss.on('delta', keep); ss._early = { pend, keep }; setTimeout(() => { if (ss._early) { ss.off('delta', keep); ss._early = null; } }, 30000).unref?.(); } } // integration: hold deltas until the viewer subscribes, so a slow first reply causes no gap
         r.snapshot.items = await ex.guard(r.snapshot.items, config.uiActAs || null);
         return json(res, 200, r);
       }
@@ -169,7 +157,6 @@ export async function createExplore({ graph = null, studio = null, config = load
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
           res.write(': connected\n\n');
           const onDelta = d => res.write(`event: delta\ndata: ${JSON.stringify(d)}\n\n`);
-          if (s._early) { s.off('delta', s._early.keep); for (const d of s._early.pend) onDelta(d); s._early = null; }
           s.on('delta', onDelta);
           const ka = setInterval(() => res.write(': ka\n\n'), 15000);
           req.on('close', () => { clearInterval(ka); s.off('delta', onDelta); setTimeout(() => { if (!s.listenerCount('delta')) service.closeSession(sid); }, 60000).unref(); });
@@ -188,7 +175,7 @@ export async function createExplore({ graph = null, studio = null, config = load
         if (cmd === 'close') { service.closeSession(sid); return json(res, 200, { closed: true }); }
         return json(res, 404, { error: 'unknown command' });
       }
-      if (p === '/api/explore/core/config') { const c = service.counts(); return json(res, 200, { counts: c, fullSnapshotMax: Number(process.env.EXPLORE_FULL_SNAPSHOT_MAX || config.ui?.fullSnapshotMax || 50000), scope: config.ui?.scope || 'auto', coreImpl: ex.coreImpl, algoImpl: ex.algo.implementation, uiWrong: process.env.CORE_UI_IMPL === 'wrong', scaleImpl: ex.scale.implementation, scaleUiWrong: process.env.SCALE_UI_IMPL === 'wrong', scaleLimits: ex.scale.limits, algorithms: ex.algo.defs, datasetCredit: config.datasetCredit || config.ui?.datasetCredit || null, limits: (await import('./core-loop.js')).NB_LIMITS }); }
+      if (p === '/api/explore/core/config') { const c = service.counts(); return json(res, 200, { counts: c, fullSnapshotMax: Number(process.env.EXPLORE_FULL_SNAPSHOT_MAX || config.ui?.fullSnapshotMax || 50000), scope: config.ui?.scope || 'auto', coreImpl: ex.coreImpl, algoImpl: ex.algo.implementation, uiWrong: process.env.CORE_UI_IMPL === 'wrong', scaleImpl: ex.scale.implementation, scaleUiWrong: process.env.SCALE_UI_IMPL === 'wrong', scaleLimits: ex.scale.limits, algorithms: ex.algo.defs, limits: (await import('./core-loop.js')).NB_LIMITS }); }
       if (p === '/api/explore/algo/run' && req.method === 'POST') { const b = await body(); const r = await ex.algo.run(b, { principal: config.principal, actAs: config.uiActAs || null }); return json(res, 200, b.values === false ? ex.algo.summary(r) : r); }
       if (p === '/api/explore/clusters' || p === '/api/explore/clusters/members' || p === '/api/explore/cost') { // SPEC §24
         const b = req.method === 'POST' ? await body() : Object.fromEntries([...url.searchParams].map(([k, v]) => [k, k === 'scope' ? JSON.parse(v) : k === 'membership' ? v === '1' || v === 'true' : v]));
@@ -205,11 +192,6 @@ export async function createExplore({ graph = null, studio = null, config = load
         return json(res, 200, await publish(b));
       }
       if (p === '/api/explore/cursor') return json(res, 200, ingest.cursor(url.searchParams.get('sourceId'), Number(url.searchParams.get('partition') || 0)));
-      if (p === '/api/explore/search' && studio?.search) { // OpenSearch-backed search; the reply also passes the egress filter (filterResponse) like every explore reply
-        const st = als.getStore(); const subject = st?.who?.subject || (studio.engine && config.uiActAs ? studio.engine.subject(config.uiActAs) : null);
-        try { return json(res, 200, await studio.search.search(subject, req.method === 'POST' ? await body() : url.searchParams, { realIds: true })); } catch (e) { return json(res, 400, { error: e.message }); }
-      }
-      if (p === '/api/explore/search/status' && studio?.search) return json(res, 200, await studio.search.status());
       if (p === '/api/explore/stats') return json(res, 200, { counts: service.counts(), metrics: service.metrics, ingest: { ...ingest.metrics, streams: ingest.status() }, lag: service.lag, adapter: ex.adapter && { changes: ex.adapter.changes, snapshots: ex.adapter.snapshots }, connectors: [...service.connectors.keys()], mode: config.mode, kafka: ex.kafka?.stats(), processor: ex.processor ? ex.processor.stats() : { enabled: false }, er: ex.er ? { enabled: true, engine: ex.er.matcher.name, records: ex.er.engine.records.size, entities: ex.er.engine.entities.size } : { enabled: false } });
       if (p === '/api/explore/processor') return json(res, 200, ex.processor ? ex.processor.stats() : { enabled: false });
       if (p === '/api/explore/processor/metrics' && req.method === 'POST') { // derived metrics for nodes the UI may see
@@ -253,59 +235,10 @@ export async function createExplore({ graph = null, studio = null, config = load
       if (p === '/api/explore/deltas') { const since = Number(url.searchParams.get('since') || 0); return json(res, 200, { events: feed.entries.filter(d => d.n > since).slice(-500), cursor: feed.cursor() }); }
       if (p === '/api/explore/synthetic' && req.method === 'POST') { const b = await body(); return json(res, 200, await ex.synthetic(Math.min(b.nodes ?? 10000, 200000), Math.min(b.links ?? 20000, 400000))); }
       if (p.startsWith('/api/explore/connectors/') && req.method === 'POST') { const [, , , , sid, op] = p.split('/'); const b = await body(); const env = await service.fetchFromConnector(sid, op, b); return json(res, 200, { ...env, items: undefined, count: env.items.length }); }
-      if (p.startsWith('/api/explore/x/')) return await ex.extra.handle(req, res, url, body);
       return json(res, 404, { error: 'not found' });
-    } catch (e) { if (!res.headersSent) json(res, e.status || (e.code === 'not_found' ? 404 : e.code === 'conflict' ? 409 : 400), { error: e.message }); }
+    } catch (e) { if (!res.headersSent) json(res, e.code === 'not_found' ? 404 : e.code === 'conflict' ? 409 : 400, { error: e.message }); }
   };
   const uiGuard = items => ex.guard(items, config.uiActAs || null);
-  // ---------------------------------------------------------------- ABAC boundary for /api/explore/* (integration)
-  const inner = ex.handle, sessionOwner = new Map();
-  const ADMIN_ONLY = (p, m) => (p === '/api/explore/ingest' || p === '/api/explore/bench/webgpu' || p === '/api/explore/synthetic' || p.startsWith('/api/explore/connectors/') || p === '/api/explore/views-import') && m !== 'GET';
-  ex.handle = async (req, res, url) => {
-    const p = url.pathname;
-    if (!p.startsWith('/api/explore/') || p === '/api/explore/icons' || !studio?.whoIs) return inner(req, res, url);
-    if (/\/events$/.test(p) && !req.headers['x-sg-as'] && url.searchParams.get('sg-as')) req.headers['x-sg-as'] = url.searchParams.get('sg-as'); // EventSource cannot send headers; same admin-only check in whoIs
-    let who; try { who = await studio.whoIs(req); } catch (e) { return json(res, e.status || 403, { error: e.message }); }
-    const subjectId = who.subject?.id; if (!subjectId) return json(res, 403, { error: 'No StreamGraph user: access denied' });
-    if (ADMIN_ONLY(p, req.method) && !(await studio.isAdmin(who))) return json(res, 403, { error: 'Your access rules do not allow changing data here.' });
-    const sm = p.match(/^\/api\/explore\/session\/([\w-]+)\//);
-    if (sm && sessionOwner.has(sm[1]) && sessionOwner.get(sm[1]) !== subjectId) return json(res, 403, { error: 'This explore session belongs to another user.' });
-    if (req.method !== 'GET' && req.method !== 'HEAD') { try { const b = await readBody(req); req.sgBody = ex.access.ingress(b.length ? JSON.parse(b) : {}); } catch (e) { return json(res, 400, { error: e.message }); } }
-    for (const [k, v] of [...url.searchParams]) url.searchParams.set(k, v.split(',').map(x => ex.access.ingress(x)).join(','));
-    filterResponse(res, subjectId, v => { if (p === '/api/explore/session' && v?.sessionId) sessionOwner.set(v.sessionId, subjectId); });
-    return als.run({ subjectId, who }, () => inner(req, res, url));
-  };
-  function filterResponse(res, subjectId, onJson) {
-    const W = res.write.bind(res), E = res.end.bind(res), H = res.writeHead.bind(res), eg = v => ex.access.egress(v, subjectId);
-    let type = '', code = 200, head = {}, chain = Promise.resolve(), buf = '', sse = ''; const jb = [];
-    const line = async l => { if (!l.trim()) return l; let v; try { v = await eg(JSON.parse(l)); } catch { return null; } return v === DROP ? null : JSON.stringify(v); };
-    res.writeHead = (c, h = {}) => { code = c; head = h; type = String(h['content-type'] || ''); if (type.startsWith('application/json')) return res; return H(c, h); };
-    res.write = chunk => {
-      const s = String(chunk);
-      if (type.startsWith('application/json')) { jb.push(s); return true; }
-      if (type.startsWith('application/x-ndjson')) { chain = chain.then(async () => { buf += s; let i; while ((i = buf.indexOf('\n')) >= 0) { const o = await line(buf.slice(0, i)); buf = buf.slice(i + 1); if (o != null) W(o + '\n'); } }); return true; }
-      if (type.startsWith('text/event-stream')) { chain = chain.then(async () => { // filter whole events: a data line can arrive split over several writes
-        sse += s; let i;
-        while ((i = sse.indexOf('\n\n')) >= 0) {
-          const block = sse.slice(0, i), lines = block.split('\n'), data = lines.filter(l => l.startsWith('data:')).map(l => l.slice(l.startsWith('data: ') ? 6 : 5)); sse = sse.slice(i + 2);
-          if (!data.length) { W(block + '\n\n'); continue; }
-          const o = await line(data.join('\n')); if (o == null) { if (process.env.SG_DEBUG_EGRESS) console.log('[egress] dropped event', data.join('').slice(0, 400)); continue; } // hidden or unreadable: the event is left out
-          W([...lines.filter(l => !l.startsWith('data:')), 'data: ' + o].join('\n') + '\n\n');
-        } }); return true; }
-      return W(chunk);
-    };
-    res.end = chunk => {
-      if (chunk != null && chunk !== '') res.write(chunk);
-      chain = chain.then(async () => {
-        if (!type.startsWith('application/json')) return E();
-        let v; try { v = await eg(JSON.parse(jb.join('') || 'null')); } catch { v = DROP; }
-        if (v !== DROP) onJson?.(v);
-        const out = v === DROP ? JSON.stringify({ error: 'not found or not visible' }) : JSON.stringify(v);
-        H(v === DROP ? 404 : code, { ...head, 'content-type': 'application/json' }); E(out);
-      });
-      return res;
-    };
-  }
   /** NDJSON stream of a k-hop neighbourhood (SPEC §23.2): one JSON object per line; items join the session working set. */
   async function streamNeighborhood(req, res, s, b, url) {
     const stream = b.stream !== false && url.searchParams.get('stream') !== '0';
@@ -323,7 +256,7 @@ export async function createExplore({ graph = null, studio = null, config = load
     } catch (e) { res.write(JSON.stringify({ type: 'error', error: e.message }) + '\n'); }
     res.end();
   }
-  ex.close = async (o = {}) => { ex.extra?.close(); if (ex.ownHistory) ex.history?.close(); ex.adapter?.stop(); await ex.adapter?.flush().catch(() => {}); await ex.er?.close(o); await ex.processor?.close(o); await ex.kafka?.close(o); for (const c of ex.mcpClients) await c.close?.(); for (const s of [...service.sessions.keys()]) service.closeSession(s); };
+  ex.close = async (o = {}) => { ex.adapter?.stop(); await ex.adapter?.flush().catch(() => {}); await ex.er?.close(o); await ex.processor?.close(o); await ex.kafka?.close(o); for (const c of ex.mcpClients) await c.close?.(); for (const s of [...service.sessions.keys()]) service.closeSession(s); };
   return ex;
 }
 // ---------------------------------------------------------------- map viewer config (SPEC §22.2)
@@ -346,30 +279,80 @@ function geoClientConfig(config, ex) {
     fallbackMs: g.fallbackMs, defaultGrid: g.defaultGrid, streamGeo: !!ex.processor?.store?.geoEnabled, streamGeoResolution: ex.processor?.config?.geo?.resolution ?? null };
 }
 // ---------------------------------------------------------------- icon sets (SPEC §20.3)
-// Bundled: Lucide (ISC) and Majesticons line/solid (MIT), served from node_modules. Custom: SVG folders under
-// explore/icons-custom/<set>/ or <data dir>/icons/<set>/ (the style file must name each custom set with its licence).
+// The registry (explore/icon-sets.json, optionally extended by explore.config.json "iconSets") maps a set id
+// to either an installed npm package ({package, dir, suffix/suffixes}) or a custom folder. Bundled sets are
+// Lucide (ISC) and Majesticons line/solid (MIT); custom SVG or raster pictures live under
+// explore/icons-custom/<set>/ or <data dir>/icons/<set>/ and must be declared with their licence in the style file.
 const NM = join(EXPLORE_ROOT, '..', 'node_modules');
-const iconDirs = config => ({
-  lucide: [[join(NM, 'lucide-static', 'icons'), '']],
-  'majesticons-line': [[join(NM, 'majesticons', 'line'), '-line'], [join(NM, 'majesticons', 'line'), '']],
-  'majesticons-solid': [[join(NM, 'majesticons', 'solid'), '']],
-  custom: set => [join(EXPLORE_ROOT, 'icons-custom', set), ...(config.viewsDir || config.dataDir ? [join(config.viewsDir || config.dataDir, 'icons', set)] : [])].map(d => [d, '']),
-});
-async function serveIcon(res, p, url, config) {
-  const D = iconDirs(config);
-  if (p === '/api/explore/icons') {
-    const { readdirSync } = await import('node:fs');
-    const list = dirs => { const out = new Set(); for (const [d, suf] of dirs) { try { for (const f of readdirSync(d)) if (f.endsWith(`${suf}.svg`)) out.add(f.slice(0, -(`${suf}.svg`).length)); } catch {} } return [...out].sort(); };
-    const set = url.searchParams.get('set');
-    if (!set) return json(res, 200, { sets: [{ id: 'lucide', license: 'ISC', count: list(D.lucide).length }, { id: 'majesticons:line', license: 'MIT', count: list(D['majesticons-line']).length }, { id: 'majesticons:solid', license: 'MIT', count: list(D['majesticons-solid']).length }] });
-    const dirs = set.startsWith('custom:') ? (/^[a-z0-9][a-z0-9_-]{0,40}$/.test(set.slice(7)) ? D.custom(set.slice(7)) : []) : D[set.replace(':', '-')] || [];
-    return json(res, 200, { set, icons: list(dirs).filter(n => !url.searchParams.get('q') || n.includes(url.searchParams.get('q'))) });
+const ICON_REGISTRY = join(EXPLORE_ROOT, 'icon-sets.json');
+const ICON_NAME = /^[a-z0-9][a-z0-9-]{0,80}(?:\.(?:svg|png|jpe?g|webp|gif|avif))?$/i;
+const ICON_SET = /^[a-z0-9][a-z0-9:_-]{0,80}$/i;
+const ICON_PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]{0,40}\/)?[a-z0-9][a-z0-9._-]{0,80}$/i;
+const ICON_SUBDIR = /^(?!.*(?:^|\/)\.\.?)(?:[a-z0-9][a-z0-9._-]*\/?)*$/i;
+const ICON_EXT = ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'];
+const ICON_MIME = { '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif' };
+function iconRegistry(config) {
+  let base = {};
+  try { base = JSON.parse(readFileSync(ICON_REGISTRY, 'utf8')); } catch { /* registry is optional */ }
+  const all = { ...base, ...(config.iconSets || {}) }, out = {};
+  for (const [id, spec] of Object.entries(all)) if (!id.startsWith('_') && ICON_SET.test(id) && spec && typeof spec === 'object') out[id] = spec;
+  return out;
+}
+const iconSuffixes = spec => (Array.isArray(spec.suffixes) ? spec.suffixes : [typeof spec.suffix === 'string' ? spec.suffix : '']).map(String).sort((a, b) => b.length - a.length);
+function customIconDirs(set, config) {
+  if (!ICON_SET.test(`custom:${set}`) || !/^[a-z0-9][a-z0-9_-]{0,40}$/i.test(set)) return [];
+  return [join(EXPLORE_ROOT, 'icons-custom', set), ...(config.viewsDir || config.dataDir ? [join(config.viewsDir || config.dataDir, 'icons', set)] : [])].map(d => [d, '']);
+}
+function iconDirsFor(id, spec, config) {
+  if (typeof spec.package === 'string' && ICON_PACKAGE.test(spec.package)) {
+    const dir = typeof spec.dir === 'string' && ICON_SUBDIR.test(spec.dir) ? spec.dir.replace(/^\/+|\/+$/g, '') : '';
+    const base = join(NM, ...spec.package.split('/'), dir);
+    return iconSuffixes(spec).map(suffix => [base, suffix]);
   }
-  const m = p.match(/^\/explore\/icons\/(lucide|majesticons-line|majesticons-solid|custom\/([a-z0-9][a-z0-9_-]{0,40}))\/([a-z0-9][a-z0-9-]{0,80})\.svg$/);
-  if (!m) return json(res, 404, { error: 'not found' });
-  const dirs = m[2] ? D.custom(m[2]) : D[m[1]];
-  for (const [d, suf] of dirs) { const f = join(d, `${m[3]}${suf}.svg`); if (existsSync(f)) { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' }); return res.end(await readFile(f)); } }
-  return json(res, 404, { error: `no icon ${m[3]} in ${m[1]}` });
+  return customIconDirs(String(id).replace(/^custom:/, ''), config);
+}
+function iconSetDirs(set, reg, config) {
+  if (!set) return [];
+  if (set.startsWith('custom:')) return customIconDirs(set.slice(7), config);
+  if (set.startsWith('custom/')) return customIconDirs(set.slice(7), config);
+  const hit = Object.entries(reg).find(([id]) => id === set || id.replace(/:/g, '-') === set);
+  return hit ? iconDirsFor(hit[0], hit[1], config) : [];
+}
+function listIcons(dirs) {
+  const out = new Set();
+  for (const [d, suffix] of dirs) {
+    try {
+      for (const f of readdirSync(d)) {
+        const ext = extname(f).toLowerCase();
+        if (!ICON_EXT.includes(ext)) continue;
+        let name = f.slice(0, -ext.length);
+        if (suffix && name.endsWith(suffix)) name = name.slice(0, -suffix.length);
+        if (name) out.add(name);
+      }
+    } catch { /* folder missing */ }
+  }
+  return [...out].sort();
+}
+async function serveIcon(res, p, url, config) {
+  const reg = iconRegistry(config);
+  if (p === '/api/explore/icons') {
+    const set = url.searchParams.get('set');
+    if (!set) return json(res, 200, { sets: Object.entries(reg).map(([id, s]) => ({ id, license: s.license || null, name: s.name || id, package: s.package || null, custom: !s.package, count: listIcons(iconDirsFor(id, s, config)).length })) });
+    const dirs = iconSetDirs(set, reg, config);
+    return json(res, 200, { set, icons: listIcons(dirs).filter(n => !url.searchParams.get('q') || n.includes(url.searchParams.get('q'))) });
+  }
+  const m = p.match(/^\/explore\/icons\/(custom\/[a-z0-9][a-z0-9_-]{0,40}|[a-z0-9][a-z0-9:_-]{0,80})\/([a-z0-9][a-z0-9-]{0,80}(?:\.(?:svg|png|jpe?g|webp|gif|avif))?)$/i);
+  if (!m || !ICON_NAME.test(m[2])) return json(res, 404, { error: 'not found' });
+  const dirs = iconSetDirs(m[1], reg, config), ext = extname(m[2]).toLowerCase(), name = ext ? m[2].slice(0, -ext.length) : m[2];
+  for (const [d, suffix] of dirs) {
+    const files = ext ? [`${name}${suffix}${ext}`, m[2]] : ICON_EXT.map(e => `${name}${suffix}${e}`);
+    for (const fn of new Set(files)) {
+      if (!ICON_NAME.test(fn)) continue;
+      const f = join(d, fn);
+      if (existsSync(f)) { res.writeHead(200, { 'content-type': ICON_MIME[extname(fn).toLowerCase()] || 'application/octet-stream', 'cache-control': 'max-age=86400' }); return res.end(await readFile(f)); }
+    }
+  }
+  return json(res, 404, { error: `no icon ${m[2]} in ${m[1]}` });
 }
 async function sendFile(res, f) { res.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache' }); res.end(await readFile(f)); }
 

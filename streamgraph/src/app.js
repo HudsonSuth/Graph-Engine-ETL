@@ -15,6 +15,14 @@ import { createStudio } from './studio/api.js';
 import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
+import { lineageOfNode, listRuns, producedByRun } from './lineage.js';
+import { asOf } from './temporal.js';
+import { diffVersions, listVersions, pinVersion, pruneDatasetVersions, resolveVersion, restoreVersion, showVersion } from './versions.js';
+import { listObjects, objectModel, readObject } from './objects.js';
+import { actionCatalog, applyAction, listAudit } from './actions.js';
+import { bindMarkings } from './markings.js';
+import { decide, listQueue, proposeSplink } from './review.js';
+import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
 
@@ -41,12 +49,13 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
   const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
   const tbox = resolveTbox({ option: tboxOption, env: process.env, flowName: flow.name });
   await attachShacl(graph, { tbox, log: typeof log === 'function' ? log : () => {} });
+  bindMarkings(graph, flow, { clearance });
   const clients = new Set();
   let kuzu = null; // optional Kùzu mirror for /api/cypher + /api/ask (text2cypher); --kuzu <file> or KUZU_DB env
   if (kuzuFile) {
@@ -137,6 +146,126 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (p === '/api/stop') { await app.stop(); return json(res, 200, app.state()); }
       if (p === '/api/state') return json(res, 200, app.state());
       if (p === '/api/shacl' && req.method === 'GET') return json(res, 200, { ingest: graph.validation.snapshot(), syncout: latestBatchReport() });
+      // Dataset lineage. The listener is the same server (127.0.0.1 by default). These routes do not open another socket.
+      if (p === '/api/lineage/runs' && req.method === 'GET') return json(res, 200, { runs: listRuns(graph, { flowId: url.searchParams.get('flowId'), flowHash: url.searchParams.get('flowHash') }) });
+      if (p === '/api/lineage/run' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = producedByRun(graph, id);
+        if (!found.run) return json(res, 404, { error: 'run not found' });
+        return json(res, 200, found);
+      }
+      if (p === '/api/lineage/node' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = lineageOfNode(graph, id);
+        if (!found.node) return json(res, 404, { error: 'node not found' });
+        return json(res, 200, found);
+      }
+      if (p === '/api/lineage/asof' && req.method === 'GET') {
+        const id = url.searchParams.get('id');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const found = asOf(graph, { id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx') });
+        if (found.error) return json(res, 400, { error: found.error });
+        if (!found.focus) return json(res, 404, { error: 'not found at that time' });
+        return json(res, 200, found);
+      }
+      // Dataset versions ride the same loopback server. Reads are GET. Pin, restore, and prune are POST.
+      if (p === '/api/lineage/versions' && req.method === 'GET') {
+        return json(res, 200, { versions: listVersions(graph, { flowId: url.searchParams.get('flowId'), dataset: url.searchParams.get('dataset') }) });
+      }
+      if (p === '/api/lineage/version' && req.method === 'GET') {
+        const id = url.searchParams.get('id') || url.searchParams.get('tag');
+        if (!id) return json(res, 400, { error: 'id is required' });
+        const version = resolveVersion(graph, id, url.searchParams.get('flowId'));
+        if (!version) return json(res, 404, { error: 'version not found' });
+        return json(res, 200, showVersion(graph, version.versionId));
+      }
+      if (p === '/api/lineage/diff' && req.method === 'GET') {
+        const left = url.searchParams.get('left'), right = url.searchParams.get('right');
+        if (!left || !right) return json(res, 400, { error: 'left and right are required' });
+        const a = resolveVersion(graph, left, url.searchParams.get('flowId'));
+        const b = resolveVersion(graph, right, url.searchParams.get('flowId'));
+        if (!a || !b) return json(res, 404, { error: 'version not found' });
+        return json(res, 200, diffVersions(graph, a.versionId, b.versionId));
+      }
+      if (p === '/api/lineage/pin' && req.method === 'POST') {
+        const posted = await body();
+        const ref = posted.id || posted.tag;
+        if (!ref) return json(res, 400, { error: 'id is required' });
+        return json(res, 200, pinVersion(graph, ref, { tag: posted.tag, flowId: posted.flowId || null }));
+      }
+      if (p === '/api/lineage/restore' && req.method === 'POST') {
+        const posted = await body();
+        if (!posted.id) return json(res, 400, { error: 'id is required' });
+        const result = await restoreVersion(graph, posted.id, { dryRun: posted.dryRun === true, sync: studio.syncout, flowId: posted.flowId || null });
+        return json(res, 200, result);
+      }
+      if (p === '/api/lineage/prune' && req.method === 'POST') {
+        const posted = await body();
+        const enabled = posted.enabled === true;
+        const policy = {
+          enabled,
+          keep: enabled && Number.isInteger(posted.keep) ? posted.keep : null,
+          maxAgeDays: enabled && typeof posted.maxAgeDays === 'number' ? posted.maxAgeDays : null,
+        };
+        return json(res, 200, pruneDatasetVersions(graph, policy));
+      }
+      // Typed objects and actions. Same loopback server. Objects are a view of this graph, not a second store.
+      if ((p === '/api/objects/types' || p === '/api/actions/types') && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        if (!id) return json(res, 400, { error: 'no TBox' });
+        const schema = loadTboxSchema(id);
+        const model = objectModel(id, schema);
+        if (p === '/api/actions/types') return json(res, 200, { actions: actionCatalog(model, { schema }) });
+        return json(res, 200, model);
+      }
+      if (p === '/api/objects' && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        const type = url.searchParams.get('type');
+        if (!id || !type) return json(res, 400, { error: 'tbox and type are required' });
+        const found = listObjects(graph, objectModel(id), type);
+        if (found.error) return json(res, 404, found);
+        return json(res, 200, found);
+      }
+      if (p === '/api/objects/object' && req.method === 'GET') {
+        const id = url.searchParams.get('tbox') || graph.validation?.tbox;
+        const type = url.searchParams.get('type');
+        const objectId = url.searchParams.get('id');
+        if (!id || !type || !objectId) return json(res, 400, { error: 'tbox, type, and id are required' });
+        const found = readObject(graph, objectModel(id), type, objectId);
+        if (found.error) return json(res, 404, found);
+        return json(res, 200, found);
+      }
+      if (p === '/api/actions/apply' && req.method === 'POST') {
+        const posted = await body();
+        const result = await applyAction(graph, posted, {
+          tboxId: posted.tbox || graph.validation?.tbox,
+          sync: studio.syncout,
+          engine: studio.engine,
+          declarations: posted.declarations,
+          expectations: posted.expectations,
+        });
+        return json(res, 200, result);
+      }
+      if (p === '/api/actions/audit' && req.method === 'GET') {
+        return json(res, 200, { audit: listAudit(graph, { actor: url.searchParams.get('actor'), action: url.searchParams.get('action'), result: url.searchParams.get('result') }) });
+      }
+      // Reviewed links. Same loopback server. Proposals are not edges until accept.
+      if (p === '/api/review/queue' && req.method === 'GET') {
+        return json(res, 200, { proposals: listQueue(graph, { status: url.searchParams.get('status') }) });
+      }
+      if (p === '/api/review/propose' && req.method === 'POST') {
+        const posted = await body();
+        const result = await proposeSplink(graph, { ...posted, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
+        return json(res, 200, result);
+      }
+      if ((p === '/api/review/accept' || p === '/api/review/reject' || p === '/api/review/defer') && req.method === 'POST') {
+        const posted = await body();
+        const decision = p === '/api/review/accept' ? 'accept' : p === '/api/review/reject' ? 'reject' : 'defer';
+        const result = await decide(graph, { ...posted, decision, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
+        return json(res, 200, result);
+      }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }

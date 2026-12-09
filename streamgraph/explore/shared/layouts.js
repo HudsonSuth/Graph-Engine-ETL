@@ -5,7 +5,10 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community'];
-export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, wrong: false };
+// Edge routing follows Tom Sawyer's split between node placement and connector routing: 'auto' draws
+// hierarchy layouts with orthogonal (right-angle) connectors, everything else straight.
+export const ROUTING_KINDS = ['auto', 'straight', 'orthogonal', 'rounded'];
+export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false };
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.SCALE_IMPL === 'wrong'; // SPEC §24.7 deliberately wrong build (Node); the browser passes it explicitly
 export function rng(seed = 42) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -16,6 +19,7 @@ export function layoutOptions(o = {}) {
   const out = { ...DEFAULT_LAYOUT };
   for (const k of Object.keys(DEFAULT_LAYOUT)) if (o[k] !== undefined) out[k] = o[k];
   if (!LAYOUT_KINDS.includes(out.kind)) out.kind = 'force';
+  if (!ROUTING_KINDS.includes(out.routing)) out.routing = 'auto';
   out.wrong = !!(o.wrong ?? ENV_WRONG) || ENV_WRONG;
   return out;
 }
@@ -165,9 +169,65 @@ export function localRelax(pos, free, adj, u, iterations = 60) {
   return pos;
 }
 
+/**
+ * Horizontal positions for a layered drawing using a tidy-tree (Reingold-Tilford style) pass:
+ * every node is centred over its children, subtrees are packed without overlap, and the drawing
+ * is centred on zero. Returns null when the level map has gaps (levelProperty) so the caller can
+ * keep the plain per-level arrangement.
+ *
+ * This is the bend-minimisation half of an orthogonal drawing: nodes that share a parent end up
+ * in one vertical channel, so the routed connectors need as few jogs as possible.
+ */
+function tidyHierarchyX(nodes, levels, keys, level, adj, primary, idx) {
+  const rank = id => idx.get(id) ?? 0, minL = keys[0];
+  const children = new Map(nodes.map(n => [n.id, []]));
+  for (let ki = 1; ki < keys.length; ki++) {
+    const prev = new Set(levels.get(keys[ki - 1]) || []);
+    for (const id of levels.get(keys[ki]) || []) {
+      // One primary parent per node: the edge that gave it its level. Extra parents still draw edges,
+      // they just do not steer placement; steering by every parent needs a full Brandes-Köpf pass.
+      let best = primary.get(id);
+      if (best == null || !prev.has(best)) {
+        best = null; let bestD = Infinity;
+        for (const v of adj.get(id) || []) {
+          if (v === id || !prev.has(v)) continue;
+          const d = Math.abs(rank(v) - rank(id));
+          if (d < bestD) { bestD = d; best = v; }
+        }
+      }
+      if (best == null) return null; // level gaps (levelProperty) or a seeded cycle root: keep the plain arrangement
+      children.get(best).push(id);
+    }
+  }
+  for (const a of children.values()) a.sort((x, y) => rank(x) - rank(y));
+  const roots = nodes.map(n => n.id).filter(id => level.get(id) === minL).sort((a, b) => rank(a) - rank(b));
+  // subtree width in slots (leaves = 1); iterative post-order so deep trees do not blow the stack
+  const width = new Map(), order = [], stack = [...roots].reverse();
+  while (stack.length) { const id = stack.pop(); order.push(id); for (const c of children.get(id)) stack.push(c); }
+  for (let i = order.length - 1; i >= 0; i--) {
+    const kids = children.get(order[i]);
+    width.set(order[i], kids.length ? kids.reduce((s, c) => s + (width.get(c) || 1), 0) : 1);
+  }
+  const x = new Map();
+  const place = (id, left) => {
+    const kids = children.get(id), w = width.get(id) || 1;
+    if (!kids.length) { x.set(id, left + w / 2); return; }
+    let cursor = left;
+    for (const c of kids) { place(c, cursor); cursor += width.get(c) || 1; }
+    x.set(id, (x.get(kids[0]) + x.get(kids[kids.length - 1])) / 2);
+  };
+  let cursor = 0;
+  for (const r of roots) { place(r, cursor); cursor += (width.get(r) || 1) + 1; }
+  if (x.size !== nodes.length) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of x.values()) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const mid = (lo + hi) / 2;
+  return new Map([...x].map(([id, v]) => [id, v - mid]));
+}
+
 function hierarchy(nodes, links, o, pinned, prev) {
   const byId = new Map(nodes.map(n => [n.id, n])), { adj, out, inn } = adjacency(nodes, links), u = unit(o);
-  const level = new Map();
+  const level = new Map(), primary = new Map(); // primary = the BFS parent that assigned each level (the tidy-tree edge)
   if (o.levelProperty) for (const n of nodes) { const v = Number(n.properties?.[o.levelProperty] ?? n[o.levelProperty]); if (Number.isFinite(v)) level.set(n.id, v); }
   if (level.size < nodes.length) {
     // BFS along link direction from declared roots, else from nodes with no incoming links; cycles are broken by first visit
@@ -176,7 +236,7 @@ function hierarchy(nodes, links, o, pinned, prev) {
     const seedFrom = list => { for (const id of list) if (!level.has(id)) { level.set(id, 0); queue.push(id); } };
     seedFrom(roots.length ? roots : nodes.filter(n => !level.has(n.id) && ![...inn.get(n.id)].length).map(n => n.id));
     for (;;) {
-      while (queue.length) { const x = queue.shift(); for (const y of out.get(x)) if (!level.has(y)) { level.set(y, level.get(x) + 1); queue.push(y); } }
+      while (queue.length) { const x = queue.shift(); for (const y of out.get(x)) if (!level.has(y)) { level.set(y, level.get(x) + 1); primary.set(y, x); queue.push(y); } }
       const rest = nodes.filter(n => !level.has(n.id)); if (!rest.length) break;
       // unreached (cycle or pointed-to-only): seed the one with fewest incoming links, or undirected neighbours
       const pick = rest.reduce((a, b) => (inn.get(a.id).size <= inn.get(b.id).size ? a : b));
@@ -198,8 +258,9 @@ function hierarchy(nodes, links, o, pinned, prev) {
     }
   }
   const pos = new Map(), gapL = u * 3, gapN = u * 1.5;
+  const tidy = tidyHierarchyX(nodes, levels, keys, level, adj, primary, idx);
   for (const k of keys) { const arr = levels.get(k); arr.forEach((id, i) => {
-    const a = (i - (arr.length - 1) / 2) * gapN, b = (k - keys[0]) * gapL;
+    const a = tidy ? tidy.get(id) * gapN : (i - (arr.length - 1) / 2) * gapN, b = (k - keys[0]) * gapL;
     const p = o.orientation === 'up' ? { x: a, y: b } : o.orientation === 'left' ? { x: -b, y: a } : o.orientation === 'right' ? { x: b, y: a } : { x: a, y: -b };
     pos.set(id, p);
   }); }

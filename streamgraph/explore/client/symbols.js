@@ -5,10 +5,22 @@ import { iconPath, parseGlyph } from '../shared/symbols.js';
 
 const luminance = hex => { const m = /^#?([0-9a-f]{6})/i.exec(hex || ''); if (!m) return 0.5; const n = parseInt(m[1], 16); const c = [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; };
 const svgCache = new Map(); // "set/name|color" -> Promise<HTMLImageElement|null>
+const imageCache = new Map(); // asset URL -> Promise<HTMLImageElement|null>
+function loadImage(src) {
+  if (imageCache.has(src)) return imageCache.get(src);
+  const p = new Promise(res => { const img = new Image(); img.onload = () => res(img); img.onerror = () => res(null); img.src = src; });
+  imageCache.set(src, p); return p;
+}
 function loadGlyph(ref, color, defaultSet) {
   const k = `${ref}|${color}`; if (svgCache.has(k)) return svgCache.get(k);
-  const g = parseGlyph(ref, defaultSet), path = g && iconPath(g.set, g.name);
-  const p = !path ? Promise.resolve(null) : fetch(path).then(r => (r.ok ? r.text() : null)).then(txt => {
+  const g = parseGlyph(ref, defaultSet);
+  // Pictures (custom PNG/JPG/WebP/SVG assets and data: URLs) are loaded as-is. Icon-set members are
+  // fetched as SVG text so `currentColor` can be replaced with the contrast colour.
+  if (g?.asset) { const p = loadImage(g.asset); svgCache.set(k, p); return p; }
+  const path = g && iconPath(g.set, g.name);
+  if (!path) { svgCache.set(k, Promise.resolve(null)); return Promise.resolve(null); }
+  if (!/\.svg(?:$|\?)/i.test(path)) { const p = loadImage(path); svgCache.set(k, p); return p; }
+  const p = fetch(path).then(r => (r.ok ? r.text() : null)).then(txt => {
     if (!txt) return null;
     txt = txt.replace(/<!--[\s\S]*?-->/g, '').replace(/currentColor/g, color).replace(/\swidth="[^"]*"/, ' width="96"').replace(/\sheight="[^"]*"/, ' height="96"');
     if (!/\swidth=/.test(txt.slice(0, txt.indexOf('>')))) txt = txt.replace('<svg', '<svg width="96" height="96"');
@@ -67,6 +79,18 @@ export class SymbolAtlas {
     ctx.save(); ctx.translate(S / 2, S / 2);
     const fp = framePath(d.frame, r);
     ctx.globalAlpha = d.dash ? 0.7 : 1; ctx.fillStyle = d.fill; ctx.fill(fp); ctx.globalAlpha = 1;
+    // Pictures sit inside the frame (clipped to its outline) and can be cropped or fitted.
+    if (d.image) {
+      const img = await loadImage(d.image);
+      if (img) {
+        ctx.save(); ctx.clip(fp);
+        const box = 2 * r, iw = img.width || box, ih = img.height || box;
+        const k = d.imageFit === 'contain' ? Math.min(box / iw, box / ih) : Math.max(box / iw, box / ih);
+        const w = iw * k, h = ih * k;
+        ctx.drawImage(img, -w / 2, -h / 2, w, h);
+        ctx.restore();
+      }
+    }
     ctx.lineWidth = lw; ctx.strokeStyle = d.dash ? '#FFFFFF' : luminance(d.fill) > 0.45 ? '#111827' : '#F4F6FA'; ctx.lineJoin = 'round';
     if (d.dash) ctx.setLineDash([S * 0.075, S * 0.05]);
     ctx.stroke(fp); ctx.setLineDash([]);

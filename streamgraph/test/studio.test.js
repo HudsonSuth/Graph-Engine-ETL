@@ -83,7 +83,7 @@ test('workspace compiles to a valid flow whose mapping links two sources into on
   assert.equal(flow.steps.find(s => s.id === 'saved_to_graph').config.mapping.api.nodes[0].key, keyExpr('cust_id', 'ignoreCase'));
   const g = new GraphStore(); await new Pipeline(flow, { graph: g }).runOnce();
   assert.equal(g.nodes('Customer').length, 5, 'C1-C4 combined with c1-c3, plus c9');
-  const { source_step, source_type, source_ref, ingested_at, last_ingested_at, ...mapped } = g.getNode('Customer:c1').props;
+  const { source_step, source_type, source_ref, source_run, source_runs, ingested_at, last_ingested_at, ...mapped } = g.getNode('Customer:c1').props;
   assert.deepEqual(mapped, { name: 'Ada', _src_csv: true, tier: 'gold', _src_api: true });
   assert.deepEqual(g.nodes('Order').map(n => n.key), ['O2'], 'clean-up filter dropped the small order');
   assert.deepEqual(g.query('(c:Customer)-[:HAS_ORDER]->(o:Order)').map(r => r.c.props.name), ['Ada']);
@@ -101,7 +101,14 @@ test('question builder compiles dropdown choices to pattern queries', () => {
 
 // ---------- wizard and studio HTTP API
 const TOKEN = 'tok-s3cret-123';
-const crm = http.createServer((q, r) => { if (q.headers.authorization !== `Bearer ${TOKEN}`) { r.statusCode = 401; return r.end('{}'); } r.end(JSON.stringify({ data: API_ROWS })); }).listen(0);
+// Bind the mock to 127.0.0.1 and close each response. On Windows, listen() with no host
+// is IPv6-only, and a keep-alive reuse of that socket can sit until the 6s studio abort.
+const crm = http.createServer((q, r) => {
+  r.setHeader('connection', 'close');
+  if (q.headers.authorization !== `Bearer ${TOKEN}`) { r.statusCode = 401; r.end('{}'); return; }
+  r.end(JSON.stringify({ data: API_ROWS }));
+});
+await new Promise(resolve => crm.listen(0, '127.0.0.1', resolve));
 const S = await startServer({ port: 0, dataDir: join(dir, 'data'), log: null });
 after(async () => { await S.close(); crm.close(); });
 const base = `http://127.0.0.1:${S.app.port}`;

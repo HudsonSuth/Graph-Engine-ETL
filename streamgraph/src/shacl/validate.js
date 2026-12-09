@@ -212,7 +212,31 @@ export function validateWith(engine, tbox, node, { honorSwitch = true } = {}) {
     message: messageOf(result),
     focus: result.focusNode?.value || '',
   }));
+  const order = orderViolation(node);
+  if (order) violations.push(order);
   return { ok: report.conforms && violations.length === 0, violations };
+}
+
+// sh:lessThanOrEquals would fail an open valid_to, because that constraint requires the other
+// value to exist. The comparison runs only when both bounds are present. Datatypes stay on the
+// generated shapes (xsd:dateTime).
+function orderViolation(node) {
+  const from = node.props?.valid_from;
+  const to = node.props?.valid_to;
+  if (from == null || from === '' || to == null || to === '') return null;
+  const a = Date.parse(from);
+  const b = Date.parse(to);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || a <= b) return null;
+  return {
+    id: node.id,
+    label: node.label,
+    key: node.key,
+    shape: node.label,
+    path: 'valid_from',
+    component: 'LessThanOrEqualsConstraint',
+    message: 'valid_from must be <= valid_to',
+    focus: '',
+  };
 }
 
 /** Domain, range and declared edge-property datatypes. An unknown relationship type is a violation unless the open switch is on. */
@@ -249,6 +273,8 @@ export function checkEdge(tbox, edge, { honorSwitch = true } = {}) {
       violations.push({ ...base, path: key, component: 'DatatypeConstraint', message: `${key} datatype (value ${JSON.stringify(value)})` });
     }
   }
+  const order = orderViolation({ id, label: edge.type, key: id, props: edge.props });
+  if (order) violations.push({ ...base, path: 'valid_from', component: 'LessThanOrEqualsConstraint', message: order.message });
   return violations;
 }
 

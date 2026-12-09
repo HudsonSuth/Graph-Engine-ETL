@@ -47,7 +47,9 @@
         "lat": { "type": "number", "x-jsonld": { "@id": "mar:lat" } },
         "lon": { "type": "number", "x-jsonld": { "@id": "mar:lon" } },
         "ts": { "type": "string", "format": "date-time", "description": "Ping time, ISO-8601.", "x-jsonld": { "@id": "mar:ts" } },
-        "mmsi": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:mmsi" } }
+        "mmsi": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "mar:mmsi" } },
+        "valid_from": { "type": "string", "format": "date-time", "description": "Valid-time start. For a ping this is the source ts. Absent means open. Not the ingest time.", "x-jsonld": { "@id": "https://schema.org/validFrom" } },
+        "valid_to": { "type": "string", "format": "date-time", "description": "Valid-time end, inclusive. For a ping this is the same instant as valid_from. Absent means open.", "x-jsonld": { "@id": "https://schema.org/validThrough" } }
       }
     },
     "VesselType": {
@@ -118,7 +120,7 @@
   },
   "x-edges": [
     { "type": "IS_TYPE", "from": "Vessel", "to": "VesselType", "description": "vessels.csv vessel_type, written by the maritime loader." },
-    { "type": "REPORTED_BY", "from": "Position", "to": "Vessel", "description": "A position whose MMSI is in vessels.csv." },
-    { "type": "NEAR_PORT", "from": "Position", "to": "Port", "description": "A position whose port_id is in ports.csv." }
+    { "type": "REPORTED_BY", "from": "Position", "to": "Vessel", "description": "A position whose MMSI is in vessels.csv. Valid time is the ping instant.", "props": { "valid_from": { "type": "string", "format": "date-time" }, "valid_to": { "type": "string", "format": "date-time" } } },
+    { "type": "NEAR_PORT", "from": "Position", "to": "Port", "description": "A position whose port_id is in ports.csv. Valid time is the ping instant, the port-call observation, not a guessed stay.", "props": { "valid_from": { "type": "string", "format": "date-time" }, "valid_to": { "type": "string", "format": "date-time" } } }
   ]
 }
