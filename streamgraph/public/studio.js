@@ -437,7 +437,7 @@ async function syncout() {
 }
 
 // ---------------- Access rules (who can see what)
-const ACT = { read: 'view', query: 'ask questions about', export: 'export', 'sync-out': 'send out', write: 'edit', admin: 'manage', 'agent.run': 'run agents', 'agent.approve': 'approve agents', '*': 'do anything with' };
+const ACT = { read: 'view', query: 'ask questions about', export: 'export', 'sync-out': 'send out', write: 'edit', admin: 'manage', 'agent.run': 'run agents', 'agent.approve': 'approve agents', 'agent.exec': 'run sandboxed code', '*': 'do anything with' };
 const LEVEL = [[0, 'Public'], [1, 'Internal'], [2, 'Confidential'], [3, 'Restricted']];
 const SENS = [['low', 'Anyone can see'], ['medium', 'Clearance 2 or more'], ['high', 'Clearance 3 only'], ['unclassified', 'Not reviewed yet (hidden below 3)']];
 const list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a.at(-1);
@@ -466,7 +466,7 @@ async function access() {
     <h2 style="margin-top:14px">Add a rule</h2>
     <div class="qb"><select id="re">${opts([['allow', 'Allow'], ['deny', 'Don\'t allow']], b.effect)}</select><select id="rr">${opts([['*', 'anyone'], ...roles.map(r => [r, `people with the ${r} role`])], b.role)}</select>
       <select id="rm">${opts([['', 'at any clearance'], ['1', 'with clearance 1+'], ['2', 'with clearance 2+'], ['3', 'with clearance 3']], b.min)}</select> to
-      ${['read', 'query', 'export', 'sync-out', 'write', 'agent.run', 'agent.approve'].map(k => `<label class="inl"><input type="checkbox" data-ra="${k}" ${b.actions.includes(k) ? 'checked' : ''}> ${ACT[k].replace(/ about$/, '')}</label>`).join('')}
+      ${['read', 'query', 'export', 'sync-out', 'write', 'agent.run', 'agent.approve', 'agent.exec'].map(k => `<label class="inl"><input type="checkbox" data-ra="${k}" ${b.actions.includes(k) ? 'checked' : ''}> ${ACT[k].replace(/ about$/, '')}</label>`).join('')}
       <select id="rt">${opts([['*', 'all data'], ...a.entities.map(e => [e.label, e.label + 's'])], b.entity)}</select>
       <input id="rg" placeholder="only data tagged… (optional)" value="${esc(b.tag)}" size="18"></div>
     <p class="muted" id="rprev"></p><div id="rmsg"></div><button id="radd" class="primary">Add rule</button></div>

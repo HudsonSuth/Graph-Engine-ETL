@@ -1,0 +1,13 @@
+{
+  "kind": "agent",
+  "name": "data-analysis",
+  "nodes": [
+    { "id": "model", "type": "model", "config": { "instructions": "Write a short Python script that reads sales.csv (columns day, amount) and prints the mean and total. Call code_exec to run it in the sandbox. Network stays off." } },
+    { "id": "tools", "type": "tools", "config": { "tools": ["code_exec"] } }
+  ],
+  "edges": [
+    { "from": "model", "to": "tools", "when": "tool_calls" },
+    { "from": "tools", "to": "model" }
+  ],
+  "limits": { "maxSteps": 10, "maxToolCalls": 4, "maxWallSeconds": 60 }
+}

@@ -80,7 +80,7 @@ test('A0.4 ETL flows keep the DAG rule: a cycle is still rejected', () => {
 
 test('L0 ABAC knows the agent actions; admins have them, analysts do not by default', async () => {
   const store = new PolicyStore(), engine = new AbacEngine(store);
-  assert.deepEqual(AGENT_ACTIONS, ['agent.run', 'agent.approve', 'llm.invoke', 'models.admin']);
+  assert.deepEqual(AGENT_ACTIONS, ['agent.run', 'agent.approve', 'agent.exec', 'llm.invoke', 'models.admin']);
   for (const a of AGENT_ACTIONS) {
     assert.equal((await engine.decide({ subjectId: 'owner', action: a, entity: 'Project' })).allow, true, a);
     assert.equal((await engine.decide({ subjectId: 'analyst', action: a, entity: 'Project' })).allow, false, a);

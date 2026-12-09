@@ -1,0 +1,22 @@
+{
+  "kind": "agent",
+  "name": "content-pipeline",
+  "nodes": [
+    {
+      "id": "crew",
+      "type": "supervisor",
+      "config": {
+        "maxHandoffs": 8,
+        "instructions": "Run a content pipeline: brainstorm, then draft, then critique. If the critique asks for changes, route to revise, then critique again. Route to done when the critique approves the draft.",
+        "specialists": [
+          { "id": "brainstorm", "instructions": "You brainstorm outlines and talking points for the requested piece. Be concise." },
+          { "id": "draft", "instructions": "You write a short draft from the brainstorm and the user's request." },
+          { "id": "critique", "instructions": "You critique the latest draft. If it is ready, start with APPROVE. Otherwise give specific revision notes." },
+          { "id": "revise", "instructions": "You revise the draft to address the latest critique." }
+        ]
+      }
+    }
+  ],
+  "edges": [],
+  "limits": { "maxSteps": 30, "maxToolCalls": 10, "maxWallSeconds": 180 }
+}

@@ -1,0 +1,36 @@
+{
+  "kind": "agent",
+  "name": "dev-system",
+  "nodes": [
+    {
+      "id": "crew",
+      "type": "supervisor",
+      "config": {
+        "maxHandoffs": 8,
+        "instructions": "You are running a small software crew against a toy Python repo (stats.py, test_stats.py, sales.csv). Route to planner, then coder, then tester, then reviewer. Tester should call code_exec to run the tests in the sandbox. Route to done when the reviewer is satisfied or the work should stop.",
+        "specialists": [
+          { "id": "planner", "instructions": "Outline a short plan for the toy repo: what to change or check, and what the tester should run." },
+          { "id": "coder", "instructions": "Propose a small, concrete code change for stats.py or an analysis of sales.csv. Do not claim you wrote to the host repo." },
+          {
+            "id": "tester",
+            "flow": {
+              "kind": "agent",
+              "name": "tester",
+              "nodes": [
+                { "id": "model", "type": "model", "config": { "instructions": "If you should run the tests, call code_exec with Python that imports stats and runs the assertions. If you have a test result already, summarise it." } },
+                { "id": "tools", "type": "tools", "config": { "tools": ["code_exec"] } }
+              ],
+              "edges": [
+                { "from": "model", "to": "tools", "when": "tool_calls" },
+                { "from": "tools", "to": "model" }
+              ]
+            }
+          },
+          { "id": "reviewer", "instructions": "Review the plan, the proposed change, and any sandbox test output. Call out whether it is safe to accept. Sandbox diffs are unverified artifacts, not writes to a host repo." }
+        ]
+      }
+    }
+  ],
+  "edges": [],
+  "limits": { "maxSteps": 30, "maxToolCalls": 8, "maxWallSeconds": 180 }
+}

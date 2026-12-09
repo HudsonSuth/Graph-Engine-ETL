@@ -107,7 +107,17 @@
     "demo:wiki-extract": "node demo/wiki-extract/run.mjs",
     "demo:triage": "node demo/triage/run.mjs",
     "demo:research": "node demo/research/run.mjs",
-    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js"
+    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js",
+    "demo:content-pipeline": "node demo/content-pipeline/run.mjs",
+    "demo:assistant": "node demo/assistant/run.mjs",
+    "test:l7": "node --test --test-force-exit --test-concurrency=1 test/l7.test.js test/wrong-l7.test.js",
+    "demo:dev-system": "node demo/dev-system/run.mjs",
+    "demo:data-analysis": "node demo/data-analysis/run.mjs",
+    "test:l8": "node --test --test-force-exit --test-concurrency=1 test/l8.test.js test/wrong-l8.test.js",
+    "test:l8-live": "node --test --test-force-exit --test-concurrency=1 test/l8-live.test.js",
+    "demo:code-review": "node demo/code-review/run.mjs",
+    "test:l9": "node --test --test-force-exit --test-concurrency=1 test/l9.test.js test/wrong-l9.test.js",
+    "eval:agents": "node tools/eval-agents.mjs"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",

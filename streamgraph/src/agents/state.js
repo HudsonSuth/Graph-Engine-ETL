@@ -41,6 +41,13 @@ export function writtenKeys(nodes) {
     if ((n.type === 'model' || n.type === 'wiki_write_draft') && typeof c.output === 'string' && c.output) if (!out.has(c.output)) out.set(c.output, 'replace');
     if (n.type === 'send_map') out.set(c.into || 'results', 'append');
     if (n.type === 'llm_router') if (!out.has(c.output || 'route')) out.set(c.output || 'route', 'replace');
+    if (n.type === 'memory_read') out.set(c.into || 'memories', 'replace');
+    if (n.type === 'memory_write' && typeof c.into === 'string' && c.into) out.set(c.into, 'replace');
+    if (n.type === 'supervisor' && typeof c.output === 'string' && c.output) out.set(c.output, 'replace');
+    if (n.type === 'subgraph') {
+      for (const k of [...(c.keys || []), ...(c.mapOut || [])]) if (k && k !== 'messages' && !out.has(k)) out.set(k, 'replace');
+      if (typeof c.into === 'string' && c.into) out.set(c.into, 'replace');
+    }
   }
   return out;
 }
