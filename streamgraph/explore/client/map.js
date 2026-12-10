@@ -4,6 +4,7 @@
 // sits next to it). All graph state (visibility, time cut, selection, styles) stays in main.js; this module only draws.
 import { aggregate, gridGeoJSON, arc, GRID_RES, clampRes } from '../shared/geo.js';
 import { GLOBE_LOSS_NOTICE, projectionTypeAfterStyleLoad } from '../shared/layers.js';
+import { brokenOsint, itemsToFeatures, osintGeomLayerId, osintSourceId } from '../shared/osint.js';
 
 const ML_URL = '/explore/vendor/maplibre/maplibre-gl.mjs';
 let mlPromise = null;
@@ -36,6 +37,7 @@ export class MapView {
     this.grid = { kind: 'none', resolution: GRID_RES.h3.default }; this.heat = null; this.heatOn = false; this.gridResult = null;
     this.hl = { selected: new Set(), nodes: new Set(), links: new Set(), any: false };
     this.images = new Set(); this.pendingImages = new Map(); this.basemap = null; this.ready = null; this.showLinks = true;
+    this.osintData = new Map(); this.osintPaintIds = [];
     this.metrics = { setDataMs: [], gridMs: 0, symbols: 0 };
     this.webglOk = opts.webgl !== false;
     this.projection = opts.projection === 'globe' && this.webglOk ? 'globe' : 'flat';
@@ -125,7 +127,7 @@ export class MapView {
       'circle-radius': ['step', ['get', 'point_count'], 14, 10, 18, 50, 23, 200, 28, 1000, 34, 10000, 42], 'circle-stroke-color': ['case', ['>', ['get', 'sel'], 0], C.select, 'rgba(255,255,255,0.85)'], 'circle-stroke-width': ['case', ['>', ['get', 'sel'], 0], 4, 1.5] } });
     m.addLayer({ id: 'sg-cl-count', type: 'symbol', source: 'sg-cl', filter: ['has', 'point_count'], layout: { ...vis(on), 'icon-image': ['concat', 'cnt:', ['get', 'point_count_abbreviated']], 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
     m.addLayer({ id: 'sg-cl-point', type: 'circle', source: 'sg-cl', filter: ['!', ['has', 'point_count']], layout: vis(on), paint: { 'circle-radius': ['get', 'r'], 'circle-color': ['get', 'color'], 'circle-stroke-color': ['case', ['==', ['get', 's'], 1], C.select, ['get', 'border']], 'circle-stroke-width': ['case', ['==', ['get', 's'], 1], 3, 1] } });
-    this.flush(); this.applyHighlight(); this.applyDim(); this.applyClusterVisibility();
+    this.flush(); this.applyHighlight(); this.applyDim(); this.applyClusterVisibility(); this.mountOsintLayers();
   }
   /** Turn point clustering on or off (graph selection stays coordinated: clusters holding selected nodes are ringed). */
   setClustering(on, { radius } = {}) {
@@ -163,7 +165,16 @@ export class MapView {
         const p = m.queryRenderedFeatures(e.point, { layers: ['sg-cl-point'] })[0];
         if (p) return this.onSelect(p.properties.id, add(e));
       }
-      const hit = m.queryRenderedFeatures(e.point, { layers: ['sg-nodes', 'sg-nodes-sym'].filter(l => m.getLayer(l)) }).find(f => this.showPoints !== false || m.getFeatureState({ source: 'sg-nodes', id: f.id }).hl); // hidden points are not clickable
+      const osintLayers = (this.osintPaintIds || []).filter(id => m.getLayer(id));
+    if (osintLayers.length && m.queryRenderedFeatures) {
+      const ext = m.queryRenderedFeatures(e.point, { layers: osintLayers })[0];
+      if (ext) {
+        const props = ext.properties || {};
+        this.onOsint?.({ layerId: props.layerId, itemId: props.itemId, title: props.title, time: props.time || null, link: props.link || null, provider: props.provider, license: props.license, attribution: props.attribution, trust: 'UNTRUSTED', origin: 'external' });
+        return;
+      }
+    }
+    const hit = m.queryRenderedFeatures(e.point, { layers: ['sg-nodes', 'sg-nodes-sym'].filter(l => m.getLayer(l)) }).find(f => this.showPoints !== false || m.getFeatureState({ source: 'sg-nodes', id: f.id }).hl); // hidden points are not clickable
       if (hit) return this.onSelect(hit.properties.id, add(e));
       const cell = this.grid.kind !== 'none' && m.getLayer('sg-grid-fill') ? m.queryRenderedFeatures(e.point, { layers: ['sg-grid-fill'] })[0] : null;
       if (cell) return this.selectCell(cell.properties.cell, add(e));
@@ -186,6 +197,49 @@ export class MapView {
     const i = this.gridResult.cells.findIndex(x => x.cell === this.selectedCell); if (i >= 0) this.map.setFeatureState({ source: 'sg-grid', id: i }, { sel: true });
   }
   // ---------------------------------------------------------------- data
+  /** External overlay for one OSINT layer. Never written into sg-nodes or sg-links unless the wrong build is on. */
+  setOsint(layerId, items) {
+    const m = this.map; if (!m) return;
+    const features = itemsToFeatures(items);
+    const collection = { type: 'FeatureCollection', features };
+    this.osintData.set(layerId, collection);
+    const sourceId = osintSourceId(layerId);
+    if (sourceId === 'sg-nodes' || sourceId === 'sg-links') {
+      const src = m.getSource(sourceId);
+      const prev = src?.data?.features || [];
+      src?.setData({ type: 'FeatureCollection', features: prev.concat(features) });
+      return;
+    }
+    let src = m.getSource(sourceId);
+    if (!src) {
+      m.addSource(sourceId, { type: 'geojson', data: collection });
+      src = m.getSource(sourceId);
+      this.addOsintPaint(layerId, sourceId);
+    }
+    src?.setData(collection);
+  }
+  addOsintPaint(layerId, sourceId) {
+    const m = this.map;
+    const pointId = osintGeomLayerId(layerId, 'point');
+    const fillId = osintGeomLayerId(layerId, 'fill');
+    const lineId = osintGeomLayerId(layerId, 'line');
+    if (!m.getLayer(pointId)) m.addLayer({ id: pointId, type: 'circle', source: sourceId, filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#f59e0b', 'circle-stroke-color': '#111', 'circle-stroke-width': 1 } });
+    if (!m.getLayer(fillId)) m.addLayer({ id: fillId, type: 'fill', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.25 } });
+    if (!m.getLayer(lineId)) m.addLayer({ id: lineId, type: 'line', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'line-color': '#0284c7', 'line-width': 1.2 } });
+    for (const id of [pointId, fillId, lineId]) if (!this.osintPaintIds.includes(id)) this.osintPaintIds.push(id);
+  }
+  mountOsintLayers() {
+    const m = this.map; if (!m) return;
+    for (const [layerId, collection] of this.osintData) {
+      const sourceId = osintSourceId(layerId);
+      if (sourceId === 'sg-nodes' || sourceId === 'sg-links') continue;
+      if (!m.getSource(sourceId)) {
+        m.addSource(sourceId, { type: 'geojson', data: collection });
+        this.addOsintPaint(layerId, sourceId);
+      }
+      m.getSource(sourceId)?.setData(collection);
+    }
+  }
   /** nodes: [{ id, lat, lon, color, border, size, sym, label }] (visible only); links: [{ id, a, b, color, width, dashed }] */
   setData(nodes, links) { this.nodes = nodes; this.links = links; this.flush(); }
   flush() {
@@ -195,7 +249,8 @@ export class MapView {
     const nf = this.nodes.map((n, i) => { this.idx.set(n.id, i); if (n.sym) this.loadImage(n.sym);
       return { type: 'Feature', id: i, geometry: { type: 'Point', coordinates: [n.lon, n.lat] }, properties: { id: n.id, label: n.label, color: n.color, border: n.border || n.color, r: n.size, ...(n.sym ? { sym: n.sym } : {}) } }; });
     const lf = this.showLinks ? this.links.map((l, i) => { this.linkIdx.set(l.id, i); return { type: 'Feature', id: i, geometry: { type: 'LineString', coordinates: arc(l.a, l.b, { steps: l.steps || 24 }) }, properties: { id: l.id, color: l.color, width: l.width, dashed: !!l.dashed } }; }) : [];
-    m.getSource('sg-nodes').setData({ type: 'FeatureCollection', features: nf });
+    const nodeFeatures = brokenOsint() ? nf.concat(...[...this.osintData.values()].map(fc => fc.features || [])) : nf;
+    m.getSource('sg-nodes').setData({ type: 'FeatureCollection', features: nodeFeatures });
     m.getSource('sg-links').setData({ type: 'FeatureCollection', features: lf });
     this.flushClusters();
     this.recomputeGrid();
