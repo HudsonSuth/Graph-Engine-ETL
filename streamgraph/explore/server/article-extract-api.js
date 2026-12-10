@@ -5,6 +5,7 @@ import { extractArticles, ensureExtractTypes } from '../../src/article-extract/e
 import { presentExtracts, reviewArticles } from '../../src/article-extract/review.js';
 import { loadAll } from '../../src/article-extract/store.js';
 import { DEFAULT_HUMANS } from '../../src/wiki/trust.js';
+import { discoverOllama } from '../../src/llm/model-picker.js';
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 
@@ -60,9 +61,15 @@ export async function handleArticleExtract(ex, req, url, body) {
     const harness = harnessOf(ex);
     if (!harness) throw fail(503, 'No chat model is configured. Article extraction uses the local model by default.');
     const as = asArticleUI(ex);
+    const cfg = harness.models?.() || {};
+    const requested = body?.model || cfg.defaults?.chat;
+    const entry = cfg.models?.[requested];
+    const ollamaDiscovery = entry?.provider === 'ollama'
+      ? await discoverOllama({ baseURL: entry.baseURL, fetchImpl: ex.modelFetch })
+      : null;
     const result = await extractArticles({
       request: body || {}, cache: ex.osint, dataDir, harness, graph, engine,
-      subject: as.subjectId, model: body?.model || null, exportOptIn: body?.exportOptIn === true,
+      subject: as.subjectId, model: body?.model || null, exportOptIn: body?.exportOptIn === true, ollamaDiscovery,
     });
     return { status: 200, body: { ...result, staged: true, badge: 'AI-extracted · unverified' } };
   }

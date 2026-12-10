@@ -1,5 +1,6 @@
 // Review drawer for staged OSINT extractions. Plain text only: no HTML from model output.
 import { ENTITY_TYPES, MAX_ITEMS, RELATION_TYPES } from '../../src/article-extract/vocabulary.js';
+import { renderModelStrip } from './models-ui.js';
 
 function el(tag, text, className) {
   const node = document.createElement(tag);
@@ -20,7 +21,7 @@ export function selectedOsintItems(picked) {
 }
 
 /** List header and rows. The read-only card is not given actions. */
-export function renderOsintRows(host, { sections, picked, onToggle, onOpen, onExtract }) {
+export function renderOsintRows(host, { sections, picked, onToggle, onOpen, onExtract, model }) {
   host.replaceChildren();
   const bar = el('div', null, 'osint-extract-bar');
   const count = picked.size;
@@ -30,6 +31,11 @@ export function renderOsintRows(host, { sections, picked, onToggle, onOpen, onEx
   button.disabled = count < 1 || count > MAX_ITEMS;
   button.onclick = () => onExtract(selectedOsintItems(picked));
   bar.append(button);
+  if (model) {
+    const slot = el('div', null, 'osint-model-slot');
+    renderModelStrip(slot, model.state, model.handlers);
+    bar.append(slot);
+  }
   if (count > MAX_ITEMS) bar.append(el('span', `Select at most ${MAX_ITEMS}`, 'muted'));
   host.append(bar);
   for (const section of sections) {

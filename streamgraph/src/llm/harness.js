@@ -20,6 +20,7 @@ import { RunGuard } from './limits.js';
 import { loadPrices, savePrices, priceFor } from './prices.js';
 import { probeModel, probeSampling, UNTESTED_FLAGS, probeStepMs, probeTotalMs, mcpCallMs } from './probe.js';
 import { ModelError, classify } from './wire.js';
+import { keyStatus } from './model-picker.js';
 
 export const BRIDGE_SCRIPT = fileURLToPath(new URL('../../explore/server/model-bridge.js', import.meta.url));
 const PROBE_TTL_MS = 7 * 24 * 3600 * 1000;
@@ -185,6 +186,8 @@ export function createHarness({ dataDir, secret, env = process.env, engine, emit
       return { imported: Object.keys(r.models), prices: Object.keys(r.prices).length, source: r.source, needsApproval: r.needsApproval };
     },
     validate: validateModels,
+    /** True when a keyRef resolves. The secret value is not returned. */
+    hasKey(ref) { return keyStatus(ref, { env, secret }).configured; },
     setSamplingServer(s) { sampling = s; },
     async close() { for (const p of clients.values()) { try { await (await p).close(); } catch { /* ignore */ } } clients.clear(); },
   };

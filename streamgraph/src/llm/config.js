@@ -49,6 +49,9 @@ export const MODELS_SCHEMA = {
       // agent.runs events on Kafka (plan §12). Off by default; brokers may also come from KAFKA_BROKERS.
       kafka: { type: 'object', additionalProperties: false, properties: { enabled: { type: 'boolean' }, brokers: { type: 'string', maxLength: 1000 } } },
     } },
+    // Missing means Ask first: never call a backup on its own, and never a remote one (D5/D9).
+    backupPolicy: { enum: ['ask-first', 'local-only', 'off'] },
+    backupModels: { type: 'array', maxItems: 8, items: { type: 'string', minLength: 1, maxLength: 160 } },
   },
 };
 const ajv = new Ajv({ allErrors: true, strict: false });
@@ -78,6 +81,7 @@ export function validateModels(cfg) {
     }
   }
   for (const k of ['chat', 'embed']) { const n = cfg?.defaults?.[k]; if (n && !cfg.models?.[n]) errs.push(`/defaults/${k}: no model named "${n}"`); }
+  for (const name of cfg?.backupModels || []) if (!cfg.models?.[name]) errs.push(`/backupModels: no model named "${name}"`);
   return errs;
 }
 
