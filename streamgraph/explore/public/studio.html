@@ -65,6 +65,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div id="layers-panel">
         <div class="layers-toolbar">
           <span class="layers-title">Layers</span>
+          <button type="button" id="models-layers" title="Choose your own LLM">Models</button>
           <div class="seg" id="proj-switch" role="group" aria-label="Map projection">
             <button type="button" id="proj-flat" aria-pressed="true">Flat</button>
             <button type="button" id="proj-globe" aria-pressed="false">Globe</button>
@@ -123,6 +124,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
         </div>
       </div>
       <div id="osint-card" class="osint-card" hidden></div>
+      <div id="osint-model-strip"></div>
       <button type="button" id="osint-extract-beside" hidden>Extract entities</button>
       <div id="osint-extract-drawer" class="osint-extract-drawer" hidden></div>
       <div id="convergence-card" class="osint-card" hidden></div>
@@ -152,6 +154,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     <section><h2>Linked data (RDF)</h2><div class="row"><button id="x-rdf-ttl" title="Everything you may see, as Turtle">Download Turtle</button><button id="x-rdf-nt">Download N-Triples</button></div>
       <div class="row"><button id="x-rdf-import" title="Add things from a Turtle or N-Triples file (admins)">Import RDF file…</button><input type="file" id="x-rdf-file" accept=".ttl,.nt,text/turtle,application/n-triples" hidden></div><div id="x-rdf-msg" class="muted small"></div></section>
   </div></details>
+  <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
   <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
   <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
 </header>
@@ -217,6 +220,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <pre id="style-warnings"></pre>
   <div class="row"><button id="style-apply">Apply</button><button id="style-reset">Reset to file</button><button id="style-download">Download</button><button value="close">Close</button></div>
 </form></dialog>
+<dialog id="models-dialog"><h2>Models</h2><div id="models-panel"></div><div class="row"><button type="button" id="models-close">Close</button></div></dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script type="module" src="/explore/studio-extras.js"></script>
 </body>

@@ -99,7 +99,18 @@ body.presenting #map .maplibregl-ctrl-top-right { display: none; }
 .convergence-row { display: block; width: 100%; background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; font: inherit; padding: 2px 0; }
 .convergence-row:hover, .convergence-row[aria-current="true"] { text-decoration: underline; }
 .osint-approximate { font-weight: 700; margin: 4px 0; }
-.osint-extract-bar { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.osint-extract-bar { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+.model-strip, .model-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 4px 0; }
+.model-pill, .model-remote-badge { font-size: 10px; line-height: 1.4; border: 1px solid var(--dim); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
+.model-pill.local { border-color: #4FD1A1; color: #4FD1A1; }
+.model-pill.remote, .model-remote-badge { border-color: #f87171; color: #f87171; }
+.model-export { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
+.model-group { font-size: 11px; color: var(--muted); margin: 8px 0 2px; }
+.model-installed { margin: 2px 0; }
+#models-dialog { width: min(520px, 92vw); }
+#models-panel select, #models-panel input[type=text], #osint-model-strip select, .osint-model-slot select { max-width: 100%; }
+.model-status.ok { color: #4FD1A1; }
+.model-status.missing { color: #f87171; }
 .osint-title { background: none; border: 0; color: inherit; padding: 0; text-align: left; cursor: pointer; }
 .osint-extract-drawer { font-size: 12px; border: 1px solid var(--dim); border-radius: 6px; padding: 6px; margin: 4px 0; max-height: 360px; overflow: auto; }
 .osint-extract-row { border-top: 1px solid var(--dim); padding: 6px 0; }

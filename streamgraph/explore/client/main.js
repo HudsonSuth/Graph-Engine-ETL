@@ -15,12 +15,20 @@ import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
 import { renderExtractDrawer, renderOsintRows, selectedOsintItems } from './article-extract-ui.js';
+import { renderModelStrip, renderModelsPanel } from './models-ui.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
 
 const $ = s => document.querySelector(s);
 const api = async (path, body) => { const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); };
+const sendJson = async (path, method, body) => {
+  const init = method === 'GET' ? { method } : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) };
+  const r = await fetch(path, init);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
 const params = new URLSearchParams(location.search);
 
 // ---------------------------------------------------------------- state
@@ -43,6 +51,7 @@ const S = {
   // map viewer (SPEC §22): mode graph | map | split; the MapLibre bundle loads on first use
   map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null, osintStatus: {}, externalEnabled: true, convergence: null, convergenceCell: null, convergenceDrawn: false },
   osintPick: new Set(),
+  models: { catalog: null, activeName: null, exportOptIn: false, settingsOpen: false },
   er: { enabled: false, view: params.get('er') || 'all', possible: true, recEntity: new Map(), proj: new Set(), dirty: true, token: 0 },
 };
 const graph = new Graph({ type: 'directed', multi: true, allowSelfLoops: true });
@@ -1216,13 +1225,108 @@ function renderOsintList() {
     onToggle: (key, on) => { if (on) S.osintPick.add(key); else S.osintPick.delete(key); renderOsintList(); },
     onOpen: item => showOsintCard(item),
     onExtract: items => extractOsintItems(items),
+    model: { state: modelState(), handlers: modelHandlers },
   });
+}
+function modelState() {
+  const catalog = S.models.catalog || { models: [], defaults: { chat: null }, backupPolicy: 'ask-first', backupLabel: 'Ask first', view: { groups: [] } };
+  return { ...catalog, activeName: S.models.activeName || catalog.defaults?.chat || null, exportOptIn: S.models.exportOptIn === true, settingsOpen: S.models.settingsOpen === true };
+}
+function currentModel() {
+  const state = modelState();
+  const name = state.activeName;
+  for (const group of state.view?.groups || []) {
+    const found = (group.models || []).find(model => model.name === name);
+    if (found) return found;
+  }
+  return (state.models || []).find(model => model.name === name) || null;
+}
+function refreshModelChrome() {
+  const strip = $('#osint-model-strip');
+  if (strip) renderModelStrip(strip, modelState(), modelHandlers);
+  const panel = $('#models-panel');
+  if (panel && $('#models-dialog')?.open) renderModelsPanel(panel, modelState(), modelHandlers);
+  renderOsintList();
+}
+async function loadModelCatalog() {
+  try {
+    const catalog = await sendJson('/api/explore/models', 'GET', null);
+    S.models.catalog = catalog;
+    if (!S.models.activeName) S.models.activeName = catalog.defaults?.chat || null;
+    refreshModelChrome();
+  } catch { /* Explore still opens when the model registry is unavailable. */ }
+}
+function openModels(settings) {
+  if (settings) S.models.settingsOpen = true;
+  const dialog = $('#models-dialog');
+  const panel = $('#models-panel');
+  if (panel) renderModelsPanel(panel, modelState(), modelHandlers);
+  dialog?.showModal?.();
+}
+const modelHandlers = {
+  onSelect: value => { selectExploreModel(value); },
+  onExport: checked => { S.models.exportOptIn = checked === true; refreshModelChrome(); },
+  onOpen: () => openModels(true),
+  onToggleSettings: () => { S.models.settingsOpen = !S.models.settingsOpen; refreshModelChrome(); },
+  onBackup: policy => { saveBackup(policy, modelState().backupModels || []); },
+  onBackupModels: names => { saveBackup(modelState().backupPolicy || 'ask-first', names); },
+  onUseInstalled: tag => { useInstalledModel(tag); },
+  onConnect: body => { connectModel(body); },
+  onTest: name => { testModel(name); },
+};
+async function selectExploreModel(value) {
+  S.models.exportOptIn = false;
+  if (!value) { refreshModelChrome(); return; }
+  if (value.startsWith('installed:')) { await useInstalledModel(value.slice('installed:'.length)); return; }
+  S.models.activeName = value;
+  try {
+    S.models.catalog = await sendJson('/api/explore/models/default', 'PUT', { chat: value });
+    S.models.activeName = S.models.catalog.defaults?.chat || value;
+  } catch (err) { toast(err.message); }
+  refreshModelChrome();
+}
+async function saveBackup(policy, names) {
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'backup', backupPolicy: policy || 'ask-first', backupModels: names || [] });
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function useInstalledModel(tag) {
+  S.models.exportOptIn = false;
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'use-installed', model: tag, saveDefault: true });
+    S.models.activeName = S.models.catalog.defaults?.chat || null;
+    toast(`Using Ollama / ${tag}`);
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function connectModel(body) {
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'upsert', ...body, saveDefault: true });
+    S.models.activeName = S.models.catalog.defaults?.chat || S.models.activeName;
+    S.models.exportOptIn = false;
+    toast('Model saved. A key stays in the environment or the secret store.');
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function testModel(name) {
+  try {
+    const result = await api('/api/explore/models/test', { name: name || S.models.activeName });
+    toast(result.message || (result.keyConfigured ? 'Key detected' : 'Checked'));
+  } catch (err) { toast(err.message); }
 }
 async function extractOsintItems(items) {
   const picked = items?.length ? items : selectedOsintItems(S.osintPick);
   if (!picked.length || picked.length > 10) { toast('Select 1 to 10 OSINT items'); return; }
+  const active = currentModel();
+  if (active?.locality === 'remote' && S.models.exportOptIn !== true) {
+    toast('This model is remote. Tick Allow sending cached article text to this remote model.');
+    return;
+  }
+  const payload = { items: picked, exportOptIn: active?.locality === 'remote' && S.models.exportOptIn === true };
+  if (active?.name && !String(active.name).startsWith('installed:')) payload.model = active.name;
   try {
-    await api('/api/explore/osint/extract', { items: picked });
+    await api('/api/explore/osint/extract', payload);
     await openExtractDrawer();
     toast(`Staged ${picked.length} OSINT item${picked.length === 1 ? '' : 's'} for review`);
   } catch (err) { toast(err.message); }
@@ -1503,5 +1607,10 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
   await initMap().catch(e => console.warn('map', e)); document.body.dataset.mapInit = '1';
+  const openModelsClick = () => openModels(false);
+  const brain = $('#models-brain'); if (brain) brain.onclick = openModelsClick;
+  const layersModels = $('#models-layers'); if (layersModels) layersModels.onclick = openModelsClick;
+  const modelsClose = $('#models-close'); if (modelsClose) modelsClose.onclick = () => $('#models-dialog')?.close?.();
+  loadModelCatalog();
   await initViews(); document.body.dataset.viewsReady = '1';
 })().catch(e => { console.error(e); toast('Failed to start: ' + e.message); });

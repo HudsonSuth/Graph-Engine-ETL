@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { SystemMessage, HumanMessage } from '@langchain/core/messages';
 import { humanClaims } from '../agents/actors.js';
 import { localityOf } from '../llm/config.js';
+import { planFallback, remoteExportAllowed } from '../llm/model-picker.js';
 import { extractJson, PROMPT_JSON_MARK } from '../llm/fallbacks.js';
 import { ModelError, textOf } from '../llm/wire.js';
 import { brokenArticleExtract } from './wrong.js';
@@ -238,6 +239,7 @@ function modelRef(harness, modelName) {
 export async function extractArticles({
   request = null, items = null, cache, dataDir, harness, graph = null, engine = null, subject = 'owner',
   model = null, exportOptIn = false, sinks = null, onTool = null, now = new Date().toISOString(),
+  ollamaDiscovery = null,
 } = {}) {
   const body = request || { items, ...(model ? { model } : {}), ...(exportOptIn ? { exportOptIn } : {}) };
   assertNoClientText(body);
@@ -267,8 +269,19 @@ export async function extractArticles({
   }
   if (!harness?.getChatModel) throw fail(400, 'article extraction needs the chat model harness');
   ensureExtractTypes(engine);
-  const picked = modelRef(harness, body.model || model);
-  if (picked.locality === 'remote' && !exportOptIn && !body.exportOptIn && !broken) {
+  let chosen = body.model || model || null;
+  if (ollamaDiscovery) {
+    const plan = planFallback({ cfg: harness.models?.() || {}, requested: chosen, discovery: ollamaDiscovery });
+    if (plan.action === 'ask' || plan.action === 'stop') {
+      const installed = (ollamaDiscovery.models || []).map(item => item?.name || item).filter(Boolean);
+      const policy = plan.policy === 'ask-first' ? 'Ask first' : plan.policy === 'local-only' ? 'Local only' : 'Off';
+      throw fail(409, `model not found: ${plan.missingModel || 'the selected model'} is not installed in Ollama. Installed local models: ${installed.join(', ') || 'none'}. Backup models is ${policy}, so no other model was called.`, { code: 'conflict', reason: 'model_not_found' });
+    }
+    if (plan.action === 'use' && plan.model) chosen = plan.model;
+  }
+  const picked = modelRef(harness, chosen);
+  const optedIn = exportOptIn === true || body.exportOptIn === true;
+  if (!broken && !remoteExportAllowed({ locality: picked.locality, exportOptIn: optedIn })) {
     throw new ModelError('export_denied', 'this model is remote; you need export rights on Article', { status: 403 });
   }
   const runId = `article-extract-${Date.now().toString(36)}`;
@@ -288,7 +301,7 @@ export async function extractArticles({
     subject, flowId: 'article-extract', nodeId: 'extractor', actor: EXTRACTOR,
     contextTypes: broken ? [] : (engine || picked.locality === 'remote' ? [ARTICLE_TYPE] : []),
   });
-  if (chat.locality === 'remote' && !exportOptIn && !body.exportOptIn && !broken) {
+  if (!broken && !remoteExportAllowed({ locality: chat.locality, exportOptIn: optedIn })) {
     throw new ModelError('export_denied', 'this model is remote; you need export rights on Article', { status: 403 });
   }
   let raw;
