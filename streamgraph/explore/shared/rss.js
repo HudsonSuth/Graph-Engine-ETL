@@ -46,8 +46,11 @@ function pointOf(block) {
     const [lat, lon] = pair[1].trim().split(/\s+/).map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
   }
-  const lat = Number(childText(block, ['lat']));
-  const lon = Number(childText(block, ['long', 'lon']));
+  const latText = childText(block, ['lat']);
+  const lonText = childText(block, ['long', 'lon']);
+  if (!latText || !lonText) return null;
+  const lat = Number(latText);
+  const lon = Number(lonText);
   if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
   return null;
 }

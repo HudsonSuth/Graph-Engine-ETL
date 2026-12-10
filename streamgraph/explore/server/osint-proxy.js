@@ -18,6 +18,8 @@ const UPSTREAM = {
   'osint.guardian-world': 'https://www.theguardian.com/world/rss',
   'osint.cisa-kev': 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
   'osint.cisa-advisories': 'https://www.cisa.gov/cybersecurity-advisories/all.xml',
+  'osint.reliefweb': 'https://reliefweb.int/updates/rss.xml',
+  'osint.crisiswatch': 'https://www.crisisgroup.org/rss.xml',
 };
 
 export function externalLayersEnabled(env = globalThis.process?.env || {}) {

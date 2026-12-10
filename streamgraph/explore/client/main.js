@@ -1201,6 +1201,13 @@ function renderOsintList() {
     for (const item of shown) {
       const li = document.createElement('li');
       li.textContent = item.title;
+      if (item.locationLabel) {
+        const badge = document.createElement('span');
+        badge.className = 'osint-approximate';
+        badge.textContent = item.locationLabel;
+        li.append(document.createTextNode(' '));
+        li.append(badge);
+      }
       if (item.link) {
         const link = document.createElement('a');
         link.href = item.link;
@@ -1234,6 +1241,12 @@ function showOsintCard(item) {
   tag.className = 'osint-untrusted';
   tag.textContent = card.label;
   box.append(title, meta, tag);
+  if (card.locationLabel) {
+    const where = document.createElement('p');
+    where.className = 'osint-approximate';
+    where.textContent = card.locationLabel;
+    box.append(where);
+  }
   if (card.link) {
     const link = document.createElement('a');
     link.href = card.link;
