@@ -9,6 +9,7 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
+import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
@@ -29,7 +30,7 @@ const S = {
   pinned: new Set(), selected: new Set(), hovered: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
-  metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, worker: true, degraded: false },
+  metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
   undo: [], lag: {},
   // optional Flink processor overlay (SPEC §18): per-node metrics + alerts, polled from /api/explore/processor/metrics
   pm: { enabled: false, size: true, alerts: true, metrics: {}, alertIds: new Set(), polls: 0 },
@@ -317,9 +318,13 @@ worker.onmessage = ({ data: m }) => {
   animateTo(target, m.done ? S.layout.durationMs : Math.min(S.layout.durationMs, 180));
   setStatus('layout', m.done ? `${S.layout.kind} ${Math.round(m.ms)} ms${m.watchdog ? ' (watchdog stop)' : ''}` : `${S.layout.kind} ${Math.round(m.progress * 100)}%`);
   if (S.scale) { SC.progress('layout', m.done ? false : m.progress, `Layout (${S.layout.kind})`); if (m.done) { S.scale.lastLayout = { kind: S.layout.kind, ms: m.ms, nodes: runNodes.length }; setTimeout(() => SC.onLayoutDone(), (S.layout.animate ? S.layout.durationMs : 0) + 30); } }
-  if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
+  if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; S.metrics.layoutDone = true; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
 };
 function runLayout({ full = false } = {}) {
+  // Map mode draws from lat/lon. Starting the force worker here only steals CPU from the first map paint.
+  if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; return; }
+  S.metrics.layoutDeferred = false;
+  S.metrics.layoutDone = false;
   const visible = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
   if (!visible.length) return;
   const vis = new Set(visible);
@@ -342,7 +347,11 @@ function runLayout({ full = false } = {}) {
   S.newNodes.clear();
 }
 let incTimer = null;
-function scheduleIncremental() { if (incTimer) return; incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120); }
+function scheduleIncremental() {
+  if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutDeferred = true; return; }
+  if (incTimer) return;
+  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120);
+}
 
 // animation: blend from current to latest target (§9.5)
 let anim = null;
@@ -411,7 +420,10 @@ function loadSnapshot(snap) {
   // provisional positions so the first frame is useful immediately, then a full layout in the worker
   const cols = Math.ceil(Math.sqrt(unplaced.length || 1)); unplaced.forEach((id, i) => graph.mergeNodeAttributes(id, { x: (i % cols) * 10, y: Math.floor(i / cols) * 10, placed: false }));
   S.dirtyStyle.clear(); restyleAll(); ph.style = performance.now() - ph.t0; applyVisibility(); ph.visibility = performance.now() - ph.t0;
-  runLayout({ full: true }); ph.layoutPosted = performance.now() - ph.t0;
+  const plan = initialLayoutPlan(S.map.mode, { view: params.get('view'), present: params.get('present') === '1' });
+  if (plan.run) runLayout({ full: true });
+  else { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; }
+  ph.layoutPosted = performance.now() - ph.t0;
   updateTimeRange(); // the time slider works on snapshot data too (it used to need a first delta)
 }
 async function resync() { const snap = await api(`/api/explore/session/${S.sessionId}/resync`, {}); loadSnapshot(snap); toast('Resynced after a delta gap'); }
@@ -635,7 +647,7 @@ async function applyViewState(st, { animate = true } = {}) {
   applyVisibility(); applyHighlight();
   await applyMapState(st.map, { animate });
   const pos = st.positions && Object.keys(st.positions).length ? st.positions : null;
-  if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; }
+  if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; S.metrics.layoutDeferred = false; S.metrics.layoutDone = true; }
   else { const w = waitLayout(); runLayout({ full: true }); await w; if (S.layout.animate) await sleep((S.layout.durationMs || 400) + 60); }
   renderer.refresh();
   if (st.camera) { if (animate) await renderer.getCamera().animate(st.camera, { duration: 450 }); else renderer.getCamera().setState(st.camera); }
@@ -780,7 +792,7 @@ async function initViews() {
   bindViews();
   await refreshViews().catch(e => console.warn('views', e));
   const id = params.get('view');
-  if (id) await loadView(id, { animate: false }).catch(e => toast(`View "${id}": ${e.message}`));
+  if (id) await loadView(id, { animate: false }).catch(e => { toast(`View "${id}": ${e.message}`); if (S.metrics.layoutDeferred && initialLayoutPlan(S.map.mode).run) runLayout({ full: true }); });
   await applyInitialUrlLayers();
   if (params.get('present') === '1') await enterPresenter();
 }
@@ -984,6 +996,7 @@ async function applyMapState(m, { animate = false } = {}) {
 async function setMapMode(mode, { fit = false } = {}) {
   if (!['graph', 'map', 'split'].includes(mode)) mode = 'graph';
   S.map.mode = mode; document.body.dataset.mode = mode;
+  if (mode !== 'map' && S.metrics.layoutDeferred && !S.metrics.layoutDone) runLayout({ full: true });
   if (S.scale) SC.refresh(); // auto aggregation is off while the map is shown (§24.1)
   for (const b of document.querySelectorAll('#view-mode button')) b.classList.toggle('on', b.dataset.m === mode);
   $('#map').hidden = mode === 'graph'; $('#map-section').hidden = mode === 'graph';

@@ -226,23 +226,28 @@ export class GraphService extends EventEmitter {
     if (!pol || !Array.isArray(pol.read)) return false;
     return pol.read.some(r => r === '*' || r === `user:${principal?.id}` || (r.startsWith('role:') && principal?.roles?.includes(r.slice(5))));
   }
-  /** Returns the session-visible public form of an item, or null. */
-  view(item, principal) {
+  /** Returns the session-visible public form of an item, or null.
+   *  `cache` (a Map) reuses endpoint checks inside one snapshot. A link views both ends, and a full
+   *  snapshot used to do that again for every incident link and a second time while filling the working set
+   *  (80 ms of the 10k/20k synthetic session). The cache lives only for that call. */
+  view(item, principal, cache = null) {
     if (!item || item.deleted) return null;
-    if (!item.sources.length) return null;
+    if (cache?.has(item.id)) return cache.get(item.id);
+    const remember = v => { if (cache) cache.set(item.id, v); return v; };
+    if (!item.sources.length) return remember(null);
     const readable = item.sources.map(s => this.canReadSource(principal, s.sourceId));
-    if (!readable.some(Boolean)) return null;
+    if (!readable.some(Boolean)) return remember(null);
     let properties = item.properties, sources = item.sources;
     if (!readable.every(Boolean)) {
-      if (!this.fieldAttribution) return null; // cannot attribute fields: require all sources readable
+      if (!this.fieldAttribution) return remember(null); // cannot attribute fields: require all sources readable
       properties = Object.fromEntries(Object.entries(item.properties).filter(([k]) => item._ps[k] == null || this.canReadSource(principal, item._ps[k])));
       sources = item.sources.filter((s, i) => readable[i]);
     }
     if (item.kind === 'link') {
       const a = this.items.get(item.fromId), b = this.items.get(item.toId);
-      if (!this.view(a, principal) || !this.view(b, principal)) return null;
+      if (!this.view(a, principal, cache) || !this.view(b, principal, cache)) return remember(null);
     }
-    return publicItem(item, properties, sources);
+    return remember(publicItem(item, properties, sources));
   }
 
   // ---------- change fan-out to sessions (§6.8, §7.2)
@@ -261,7 +266,7 @@ export class GraphService extends EventEmitter {
     const s = new Session(this, { principal, follow, types, coalesceMs, grow: !follow && !!grow, growLinkTypes, growMax });
     this.sessions.set(s.id, s);
     if (initialSearch) this.search(s.id, initialSearch);
-    else if (follow) for (const it of this.items.values()) { if (s.wants(it)) s.ws.add(it.id); }
+    else if (follow) s.pendingFull = true; // one pass inside snapshot(), not a view() per item and then another
     return { sessionId: s.id, snapshot: s.snapshot() };
   }
   closeSession(id) { const s = this.sessions.get(id); if (s) { s.close(); this.sessions.delete(id); } }
@@ -378,21 +383,37 @@ class Session extends EventEmitter {
     this.grown = 0;           // items added by live growth (SPEC §23.2.4), capped by growMax
     this.id = randomUUID();
     this.ws = new Set();      // working set (ids)
+    this.pendingFull = false; // follow sessions take their first snapshot in one pass over the graph
     this.sent = new Map();    // id -> version last sent to the client
     this.deltaSeq = 0;
     this.dirty = new Set();
     this.timer = null;
     this.closed = false;
   }
-  wants(it) {
+  passesType(it) {
     if (!it || it.deleted) return false;
     if (this.types && it.kind === 'node' && !this.types.includes(it.type)) return false;
+    return true;
+  }
+  wants(it) {
+    if (!this.passesType(it)) return false;
     return !!this.svc.view(it, this.principal);
   }
   snapshot() {
     this.sent.clear();
     const items = [];
-    for (const id of this.ws) { const v = this.svc.view(this.svc.items.get(id), this.principal); if (v) { items.push(v); this.sent.set(id, v.version); } else this.ws.delete(id); }
+    const cache = new Map();
+    if (this.pendingFull) {
+      this.pendingFull = false;
+      this.ws.clear();
+      for (const it of this.svc.items.values()) {
+        if (!this.passesType(it)) continue;
+        const v = this.svc.view(it, this.principal, cache);
+        if (v) { items.push(v); this.ws.add(it.id); this.sent.set(it.id, v.version); }
+      }
+    } else {
+      for (const id of this.ws) { const v = this.svc.view(this.svc.items.get(id), this.principal, cache); if (v) { items.push(v); this.sent.set(id, v.version); } else this.ws.delete(id); }
+    }
     this.dirty.clear();
     this.svc.metrics.snapshotsSent++;
     return { sessionId: this.id, items, groups: [], deltaCursor: this.deltaSeq, serverTime: iso(this.svc.now()) };

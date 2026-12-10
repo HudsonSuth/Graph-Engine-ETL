@@ -56,6 +56,7 @@
     "proof:geo": "node explore/tools/geo-proof.mjs",
     "shots:geo": "node explore/demos/geo/shots.mjs",
     "bench:geo": "node explore/demos/geo/perf.mjs",
+    "bench:load": "node explore/bench/load-bench.mjs",
     "import:incidents": "node explore/demos/geo/import-incidents.mjs",
     "test:core": "node --test --test-force-exit --test-concurrency=1 explore/test/core-loop.test.js explore/test/algorithms.test.js explore/test/core-loop-ui.test.js",
     "test:core:kafka": "node --test --test-concurrency=1 --test-force-exit explore/test/core-loop-kafka.test.js",
