@@ -7,9 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
 export const LIVE_KEYS = ['INFERENCE_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'XAI_API_KEY'];
-const isLive = k => k === 'NODE_TEST_CONTEXT' || /^SG_TEST_/.test(k) || LIVE_KEYS.includes(k);
+const isLive = k => k === 'NODE_TEST_CONTEXT' || k === 'NODE_TEST_WORKER_ID' || /^SG_TEST_/.test(k) || LIVE_KEYS.includes(k);
 
-/** process.env without the live-test flags and keys (and without NODE_TEST_CONTEXT), plus `extra`. */
+/** process.env without the live-test flags and keys, and without the test-runner's own worker identity, plus `extra`. */
 export function offlineEnv(extra = {}, from = process.env) {
   return { ...Object.fromEntries(Object.entries(from).filter(([k]) => !isLive(k))), ...extra };
 }

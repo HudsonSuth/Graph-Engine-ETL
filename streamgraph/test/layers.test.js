@@ -9,7 +9,7 @@ import { MapView } from '../explore/client/map.js';
 import {
   GROUP_LABEL, GROUP_ORDER, LAYER_CATALOG, CATALOG_BY_ID, GLOBE_LOSS_NOTICE,
   panelModel, defaultLayerState, layerTooltip, decorateRow, countBadge, drawnCount, freshnessBadge,
-  applyVisibilityToggle, captureMapBlock, resolveMapPersistence, writeLayerUrl, urlLayerInput,
+  applyVisibilityToggle, captureMapBlock, resolveMapPersistence, writeLayerUrl, urlLayerInput, isLayerOn,
   globeSwitch, contextLossNotice, loadDisabledExternalLayers, resetOutboundLog, outboundLogSnapshot,
   projectionTypeAfterStyleLoad, groupOnCount,
 } from '../explore/shared/layers.js';
@@ -89,12 +89,18 @@ test('A-L1 layers panel renders three groups in order', () => {
   assert.match(mapSection, />StreamGraph</);
   assert.match(mapSection, />Public OSINT</);
   assert.match(mapSection, />Reference</);
-  assert.match(rowHtml('osint.placeholder'), /External public layers arrive in a later update/);
-  assert.match(rowHtml('osint.placeholder'), /class="layer-tag">external</);
-  assert.equal(CATALOG_BY_ID.get('osint.placeholder').kind, 'note');
+  assert.doesNotMatch(mapSection, /External public layers arrive in a later update/);
+  assert.equal(CATALOG_BY_ID.has('osint.placeholder'), false);
   const model = panelModel();
   assert.deepEqual(model.groups.map(g => g.label), ['StreamGraph', 'Public OSINT', 'Reference']);
-  assert.equal(model.groups[1].rows[0].id, 'osint.placeholder');
+  assert.deepEqual(model.groups[1].rows.map(row => row.id), ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories']);
+  for (const id of model.groups[1].rows.map(row => row.id)) {
+    assert.match(rowHtml(id), /<input type="checkbox"/);
+    assert.doesNotMatch(rowHtml(id), /checked/);
+    assert.match(rowHtml(id), /class="layer-tag">external</);
+    assert.match(rowHtml(id), />off</);
+    assert.equal(model.groups[1].rows.find(row => row.id === id).defaultOn, false);
+  }
   assert.equal(model.groups[0].onCount, 2);
   assert.equal(model.groups[1].onCount, 0);
   assert.equal(model.groups[2].onCount, 1);
@@ -169,7 +175,7 @@ test('A-L5 count badge equals drawn feature count', () => {
 });
 
 test('A-L6 row tooltip shows source and license', () => {
-  for (const id of ['sg.points', 'sg.links', 'sg.grid', 'ref.basemap', 'osint.placeholder']) {
+  for (const id of ['sg.points', 'sg.links', 'sg.grid', 'ref.basemap', 'osint.usgs-quakes']) {
     const tip = layerTooltip(CATALOG_BY_ID.get(id));
     assert.match(tip, /^Source: /);
     assert.match(tip, /License: /);
@@ -193,7 +199,7 @@ test('A-L7 toggles are labeled checkboxes and group headers expose expanded stat
     assert.ok(row.label);
   }
   for (const group of model.groups) assert.equal(group.expanded, true);
-  assert.equal(model.rows.find(r => r.id === 'osint.placeholder').controlType, 'text');
+  assert.equal(model.rows.find(r => r.id === 'osint.usgs-quakes').controlType, 'checkbox');
   assert.equal(groupOnCount('streamgraph', defaultLayerState()), 2);
 });
 
@@ -353,9 +359,13 @@ test('B-P8 disabled external layer makes no outbound request on load', async () 
   assert.equal(result.fetched, false);
   assert.deepEqual(calls, []);
   assert.deepEqual(outboundLogSnapshot(), []);
-  assert.equal(CATALOG_BY_ID.get('osint.placeholder').placeholder, true);
-  assert.equal(CATALOG_BY_ID.get('osint.placeholder').origin, 'external');
-  assert.equal(freshnessBadge(CATALOG_BY_ID.get('osint.placeholder'), { live: true }), null);
+  assert.equal(CATALOG_BY_ID.has('osint.placeholder'), false);
+  for (const id of ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories']) {
+    assert.equal(CATALOG_BY_ID.get(id).defaultOn, false);
+    assert.equal(CATALOG_BY_ID.get(id).origin, 'external');
+    assert.equal(isLayerOn(CATALOG_BY_ID.get(id), defaultLayerState()), false);
+  }
+  assert.equal(freshnessBadge(CATALOG_BY_ID.get('osint.usgs-quakes'), { live: true }), 'off');
   assert.equal(freshnessBadge(CATALOG_BY_ID.get('sg.points'), { live: true }), 'live');
   assert.equal(freshnessBadge(CATALOG_BY_ID.get('sg.points'), { live: false }), null);
 });
@@ -368,5 +378,7 @@ test('A-D1 layer catalog adds no dependency', () => {
     const src = readFileSync(fileURLToPath(new URL('../' + file, import.meta.url)), 'utf8');
     for (const spec of [...src.matchAll(/from ['"]([^'"]+)['"]/g)].map(m => m[1])) assert.ok(spec.startsWith('.'), `${file} imports ${spec}`);
   }
-  assert.equal(LAYER_CATALOG.filter(entry => entry.origin === 'external' && entry.kind !== 'note').length, 0);
+  assert.equal(LAYER_CATALOG.filter(entry => entry.origin === 'external' && entry.kind === 'toggle').length, 8);
+  assert.equal(pkg.dependencies['fast-xml-parser'], undefined);
+  assert.equal(pkg.devDependencies?.['fast-xml-parser'], undefined);
 });
