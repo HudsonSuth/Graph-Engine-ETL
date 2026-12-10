@@ -12,6 +12,7 @@ import { rng } from '../shared/layouts.js';
 import { SavedViewStore } from './views-impl.js';
 import { filterExploreItems, policyFor } from '../../src/markings.js';
 import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './osint-proxy.js';
+import { handleArticleExtract } from './article-extract-api.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -254,6 +255,11 @@ export async function createExplore({ graph = null, studio = null, config = load
         if (p === '/api/explore/er/why') { const r = await ex.erQueries.whyMatched(q.get('a') || '', q.get('b') || undefined, who); return json(res, r.error ? 404 : 200, r); }
         if (p === '/api/explore/er/possible') return json(res, 200, await ex.erQueries.listPossibleMatches({ entityId: q.get('entityId') || null, minScore: Number(q.get('minScore') || 0), limit: Math.min(1000, Number(q.get('limit') || 100)), ...who }));
         return json(res, 404, { error: 'not found' });
+      }
+      if (p === '/api/explore/osint/extract' || p === '/api/explore/osint/extracts' || p === '/api/explore/osint/extracts/review') {
+        const posted = req.method === 'GET' ? {} : await body();
+        const out = await handleArticleExtract(ex, req, url, posted);
+        return json(res, out.status, out.body);
       }
       if (p === '/api/explore/osint' || p.startsWith('/api/explore/osint/')) {
         const out = await handleOsintRequest(p, url.searchParams, ex.osint);
