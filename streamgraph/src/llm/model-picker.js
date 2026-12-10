@@ -20,8 +20,96 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$/;
 const TIERS = ['local', 'open-source-hosted', 'paid'];
 const GROUP_LABEL = { local: 'Local (this computer)', 'open-source-hosted': 'Open-source hosted', paid: 'Paid cloud' };
 const PAID_PROVIDERS = new Set(['openai', 'anthropic', 'google-genai', 'google', 'xai', 'mistralai', 'azure_openai', 'bedrock', 'aws']);
+// Embedding-only ids. "embed" covers nomic-embed, mxbai-embed, text-embedding, jina-embeddings, and snowflake-arctic-embed.
+const EMBED_NAME = /embed(?:ding)?|bge-|e5-|all-minilm|snowflake-arctic-embed|mxbai-embed|nomic-embed|text-embedding|jina-embeddings|gte-/i;
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
+
+/**
+ * True for an embedding-only model id, or for a registry/discovery entry with kind "embed".
+ * Chat and entity extraction cannot use these models.
+ */
+export function isEmbedModelName(name) {
+  if (name && typeof name === 'object') {
+    if (name.kind === 'embed') return true;
+    return isEmbedModelName(name.model) || isEmbedModelName(name.name);
+  }
+  return typeof name === 'string' && EMBED_NAME.test(name);
+}
+
+function embedChatError(model) {
+  return `${model} is an embedding model and cannot be used for chat or entity extraction. Pick a chat model such as qwen3:8b or llama3.2:3b.`;
+}
+
+/** Ready-to-pick chat model ids. The connect form adds "Custom model id…" on top of these. */
+const CURATED_MODELS = Object.freeze({
+  openrouter: Object.freeze([
+    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
+    { id: 'meta-llama/llama-3.1-8b-instruct', label: 'Llama 3.1 8B' },
+    { id: 'qwen/qwen-2.5-7b-instruct', label: 'Qwen 2.5 7B' },
+  ]),
+  nvidia: Object.freeze([
+    { id: 'meta/llama-3.1-8b-instruct', label: 'Llama 3.1 8B Instruct' },
+    { id: 'meta/llama-3.3-70b-instruct', label: 'Llama 3.3 70B Instruct' },
+    { id: 'mistralai/mistral-small-24b-instruct', label: 'Mistral Small 24B' },
+  ]),
+  together: Object.freeze([
+    { id: 'meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo', label: 'Llama 3.1 8B Turbo' },
+    { id: 'Qwen/Qwen2.5-7B-Instruct-Turbo', label: 'Qwen 2.5 7B Turbo' },
+    { id: 'mistralai/Mixtral-8x7B-Instruct-v0.1', label: 'Mixtral 8x7B' },
+  ]),
+  fireworks: Object.freeze([
+    { id: 'accounts/fireworks/models/llama-v3p1-8b-instruct', label: 'Llama 3.1 8B' },
+    { id: 'accounts/fireworks/models/llama-v3p3-70b-instruct', label: 'Llama 3.3 70B' },
+    { id: 'accounts/fireworks/models/qwen2p5-72b-instruct', label: 'Qwen 2.5 72B' },
+  ]),
+  deepinfra: Object.freeze([
+    { id: 'meta-llama/Meta-Llama-3.1-8B-Instruct', label: 'Llama 3.1 8B' },
+    { id: 'Qwen/Qwen2.5-72B-Instruct', label: 'Qwen 2.5 72B' },
+    { id: 'mistralai/Mistral-7B-Instruct-v0.3', label: 'Mistral 7B Instruct' },
+  ]),
+  inference: Object.freeze([
+    { id: 'meta-llama/llama-3.1-8b-instruct', label: 'Llama 3.1 8B' },
+    { id: 'llama-3.2-1b-instruct', label: 'Llama 3.2 1B' },
+    { id: 'inference-net/schematron-v2-small', label: 'Schematron v2 Small' },
+  ]),
+  groq: Object.freeze([
+    { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B' },
+    { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' },
+    { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
+  ]),
+  xai: Object.freeze([
+    { id: 'grok-4', label: 'Grok 4' },
+    { id: 'grok-4-fast-non-reasoning', label: 'Grok 4 Fast' },
+    { id: 'grok-4-fast-reasoning', label: 'Grok 4 Fast Reasoning' },
+    { id: 'grok-3', label: 'Grok 3' },
+    { id: 'grok-3-mini', label: 'Grok 3 Mini' },
+  ]),
+  openai: Object.freeze([
+    { id: 'gpt-4.1', label: 'GPT-4.1' },
+    { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini' },
+    { id: 'gpt-4.1-nano', label: 'GPT-4.1 nano' },
+    { id: 'gpt-4o', label: 'GPT-4o' },
+    { id: 'gpt-4o-mini', label: 'GPT-4o mini' },
+    { id: 'o4-mini', label: 'o4-mini' },
+  ]),
+  anthropic: Object.freeze([
+    { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+    { id: 'claude-opus-4-1', label: 'Claude Opus 4.1' },
+    { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
+  ]),
+  'google-genai': Object.freeze([
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite' },
+  ]),
+  mistralai: Object.freeze([
+    { id: 'mistral-large-latest', label: 'Mistral Large' },
+    { id: 'mistral-medium-latest', label: 'Mistral Medium' },
+    { id: 'mistral-small-latest', label: 'Mistral Small' },
+  ]),
+});
 
 /** Presets the Explore connect form offers. baseURL is a display default; hosted presets store `preset`, not a copied URL. */
 export const CONNECT_PRESETS = Object.freeze([
@@ -31,19 +119,19 @@ export const CONNECT_PRESETS = Object.freeze([
   { id: 'llamacpp', tier: 'local', label: 'llama.cpp', short: 'llama.cpp', provider: 'openai_compatible', preset: 'llamacpp', baseURL: OPENAI_COMPATIBLE_PRESETS.llamacpp },
   { id: 'litellm', tier: 'local', label: 'LiteLLM', short: 'LiteLLM', provider: 'openai_compatible', preset: 'litellm', baseURL: OPENAI_COMPATIBLE_PRESETS.litellm },
   { id: 'custom-local', tier: 'local', label: 'Custom loopback', short: 'Local', provider: 'openai_compatible', customURL: true, loopback: true },
-  { id: 'openrouter', tier: 'open-source-hosted', label: 'OpenRouter', short: 'OpenRouter', provider: 'openai-compatible-hosted', preset: 'openrouter', keyEnv: 'OPENROUTER_API_KEY' },
-  { id: 'nvidia', tier: 'open-source-hosted', label: 'NVIDIA NIM', short: 'NVIDIA NIM', provider: 'openai-compatible-hosted', preset: 'nvidia', keyEnv: 'NVIDIA_API_KEY' },
-  { id: 'together', tier: 'open-source-hosted', label: 'Together AI', short: 'Together', provider: 'openai-compatible-hosted', preset: 'together', keyEnv: 'TOGETHER_API_KEY' },
-  { id: 'fireworks', tier: 'open-source-hosted', label: 'Fireworks AI', short: 'Fireworks', provider: 'openai-compatible-hosted', preset: 'fireworks', keyEnv: 'FIREWORKS_API_KEY' },
-  { id: 'deepinfra', tier: 'open-source-hosted', label: 'DeepInfra', short: 'DeepInfra', provider: 'openai-compatible-hosted', preset: 'deepinfra', keyEnv: 'DEEPINFRA_API_KEY' },
-  { id: 'inference', tier: 'open-source-hosted', label: 'Inference.net', short: 'Inference.net', provider: 'openai-compatible-hosted', preset: 'inference', keyEnv: 'INFERENCE_API_KEY' },
-  { id: 'groq', tier: 'open-source-hosted', label: 'Groq', short: 'Groq', provider: 'openai-compatible-hosted', preset: 'groq', keyEnv: 'GROQ_API_KEY' },
+  { id: 'openrouter', tier: 'open-source-hosted', label: 'OpenRouter', short: 'OpenRouter', provider: 'openai-compatible-hosted', preset: 'openrouter', keyEnv: 'OPENROUTER_API_KEY', models: CURATED_MODELS.openrouter },
+  { id: 'nvidia', tier: 'open-source-hosted', label: 'NVIDIA NIM', short: 'NVIDIA NIM', provider: 'openai-compatible-hosted', preset: 'nvidia', keyEnv: 'NVIDIA_API_KEY', models: CURATED_MODELS.nvidia },
+  { id: 'together', tier: 'open-source-hosted', label: 'Together AI', short: 'Together', provider: 'openai-compatible-hosted', preset: 'together', keyEnv: 'TOGETHER_API_KEY', models: CURATED_MODELS.together },
+  { id: 'fireworks', tier: 'open-source-hosted', label: 'Fireworks AI', short: 'Fireworks', provider: 'openai-compatible-hosted', preset: 'fireworks', keyEnv: 'FIREWORKS_API_KEY', models: CURATED_MODELS.fireworks },
+  { id: 'deepinfra', tier: 'open-source-hosted', label: 'DeepInfra', short: 'DeepInfra', provider: 'openai-compatible-hosted', preset: 'deepinfra', keyEnv: 'DEEPINFRA_API_KEY', models: CURATED_MODELS.deepinfra },
+  { id: 'inference', tier: 'open-source-hosted', label: 'Inference.net', short: 'Inference.net', provider: 'openai-compatible-hosted', preset: 'inference', keyEnv: 'INFERENCE_API_KEY', models: CURATED_MODELS.inference },
+  { id: 'groq', tier: 'open-source-hosted', label: 'Groq', short: 'Groq', provider: 'openai-compatible-hosted', preset: 'groq', keyEnv: 'GROQ_API_KEY', models: CURATED_MODELS.groq },
   { id: 'custom-hosted', tier: 'open-source-hosted', label: 'Custom OpenAI-compatible URL', short: 'Hosted', provider: 'openai-compatible-hosted', customURL: true, keyRequired: true },
-  { id: 'xai', tier: 'paid', label: 'xAI Grok', short: 'xAI', provider: 'openai-compatible-hosted', preset: 'xai', keyEnv: 'XAI_API_KEY' },
-  { id: 'openai', tier: 'paid', label: 'OpenAI', short: 'OpenAI', provider: 'openai', keyEnv: 'OPENAI_API_KEY', baseURL: 'https://api.openai.com/v1', storeURL: false },
-  { id: 'anthropic', tier: 'paid', label: 'Anthropic', short: 'Anthropic', provider: 'anthropic', keyEnv: 'ANTHROPIC_API_KEY', storeURL: false },
-  { id: 'google-genai', tier: 'paid', label: 'Google Gemini', short: 'Google Gemini', provider: 'google-genai', keyEnv: 'GOOGLE_API_KEY', storeURL: false },
-  { id: 'mistralai', tier: 'paid', label: 'Mistral', short: 'Mistral', provider: 'mistralai', keyEnv: 'MISTRAL_API_KEY', storeURL: false },
+  { id: 'xai', tier: 'paid', label: 'xAI Grok', short: 'xAI', provider: 'openai-compatible-hosted', preset: 'xai', keyEnv: 'XAI_API_KEY', models: CURATED_MODELS.xai },
+  { id: 'openai', tier: 'paid', label: 'OpenAI', short: 'OpenAI', provider: 'openai', keyEnv: 'OPENAI_API_KEY', baseURL: 'https://api.openai.com/v1', storeURL: false, models: CURATED_MODELS.openai },
+  { id: 'anthropic', tier: 'paid', label: 'Anthropic', short: 'Anthropic', provider: 'anthropic', keyEnv: 'ANTHROPIC_API_KEY', storeURL: false, models: CURATED_MODELS.anthropic },
+  { id: 'google-genai', tier: 'paid', label: 'Google Gemini', short: 'Google Gemini', provider: 'google-genai', keyEnv: 'GOOGLE_API_KEY', storeURL: false, models: CURATED_MODELS['google-genai'] },
+  { id: 'mistralai', tier: 'paid', label: 'Mistral', short: 'Mistral', provider: 'mistralai', keyEnv: 'MISTRAL_API_KEY', storeURL: false, models: CURATED_MODELS.mistralai },
 ]);
 
 export function backupPolicyOf(cfg) {
@@ -100,6 +188,7 @@ export function presetCatalog({ env = process.env, secret } = {}) {
       baseURL: p.baseURL || (p.preset && HOSTED_PRESETS[p.preset]?.baseURL) || null,
       customURL: !!p.customURL, keyEnv: p.keyEnv || null, keyRef, keyRequired,
       keyConfigured: keyRequired ? status.configured : true,
+      models: (p.models || []).map(model => ({ id: model.id, label: model.label })),
     };
   });
 }
@@ -126,7 +215,7 @@ export async function discoverOllama({ baseURL = OLLAMA_URL, fetchImpl = globalT
     const models = [];
     for (const row of body?.models || []) {
       const name = tagName(row);
-      if (name && !models.some(m => m.name === name)) models.push({ name });
+      if (name && !models.some(m => m.name === name)) models.push({ name, kind: isEmbedModelName(name) ? 'embed' : 'chat' });
       if (models.length >= 200) break;
     }
     return { reachable: true, models, error: null };
@@ -148,7 +237,7 @@ function backupCandidates(cfg, skip) {
   for (const name of cfg?.backupModels || []) {
     if (name === skip) continue;
     const entry = cfg?.models?.[name];
-    if (!entry || (entry.kind && entry.kind !== 'chat')) continue;
+    if (!entry || isEmbedModelName(entry) || isEmbedModelName(name) || (entry.kind && entry.kind !== 'chat')) continue;
     out.push({ name, locality: localityOf(entry, cfg), tier: tierOf(entry), entry });
   }
   return out;
@@ -195,7 +284,8 @@ function publicModel(name, entry, cfg, { env, secret }) {
   return {
     name, label: displayLabel(entry), provider: entry.provider, preset: entry.preset || null, model: entry.model || '',
     tier, locality, keyRef, keyRequired: status.required, keyConfigured: status.required ? status.configured : true,
-    baseURL: typeof base === 'string' && !looksLikeKey(base) ? base : null, kind: entry.kind || 'chat',
+    baseURL: typeof base === 'string' && !looksLikeKey(base) ? base : null,
+    kind: isEmbedModelName(entry) ? 'embed' : (entry.kind || 'chat'),
   };
 }
 
@@ -220,11 +310,16 @@ export function presentModels(cfg, { discovery = null, env = process.env, secret
   const active = models.find(m => m.name === chatName) || null;
   const disc = discovery || { reachable: false, models: [], error: null };
   const savedTags = new Set(models.filter(m => m.provider === 'ollama' && m.kind === 'chat').map(m => m.model));
-  const installed = (disc.models || []).map(tagName).filter(Boolean).map(name => ({ name, saved: savedTags.has(name), label: `Ollama / ${name}` }));
+  const installed = (disc.models || []).map(row => {
+    const name = tagName(row);
+    if (!name) return null;
+    const kind = row?.kind === 'embed' || isEmbedModelName(row) || isEmbedModelName(name) ? 'embed' : 'chat';
+    return { name, saved: savedTags.has(name), label: `Ollama / ${name}`, kind };
+  }).filter(Boolean);
   const chat = cfg?.models?.[cfg?.defaults?.chat];
   const defaultModel = chat?.provider === 'ollama' ? chat.model : null;
   const defaultMissing = !!(defaultModel && disc.reachable && !installed.some(m => m.name === defaultModel));
-  const unsaved = installed.filter(m => !m.saved).map(m => ({
+  const unsaved = installed.filter(m => !m.saved && m.kind === 'chat').map(m => ({
     name: `installed:${m.name}`, label: m.label, provider: 'ollama', preset: null, model: m.name, tier: 'local', locality: 'local',
     keyRef: null, keyRequired: false, keyConfigured: true, baseURL: OLLAMA_URL, kind: 'chat', installed: true, saved: false,
   }));
@@ -346,20 +441,25 @@ export function applyModelsChange(cfg, input = {}, ctx = {}) {
     const chat = String(input.chat || '').trim();
     const entry = next.models?.[chat];
     if (!entry) throw fail(400, `No model named "${chat}".`);
+    if (isEmbedModelName(entry) || isEmbedModelName(entry.model) || isEmbedModelName(chat)) throw fail(400, embedChatError(entry.model || chat));
     if ((entry.kind || 'chat') !== 'chat') throw fail(400, 'The chat default has to be a chat model.');
     next.defaults = { ...(next.defaults || {}), chat };
   } else if (action === 'use-installed') {
     const tag = String(input.model || '').trim();
     if (!TAG.test(tag)) throw fail(400, 'That Ollama tag is not usable.');
+    if (isEmbedModelName(tag)) throw fail(400, embedChatError(tag));
     const discovery = ctx.discovery;
     if (!discovery?.reachable) throw fail(503, 'Ollama is offline or did not answer in time. Nothing was downloaded.');
-    if (!discovery.models.some(m => tagName(m) === tag)) throw fail(404, `${tag} is not installed in Ollama. Nothing was downloaded.`);
+    const installed = discovery.models.find(m => tagName(m) === tag);
+    if (!installed) throw fail(404, `${tag} is not installed in Ollama. Nothing was downloaded.`);
+    if (isEmbedModelName(installed)) throw fail(400, embedChatError(tag));
     const found = Object.entries(next.models || {}).find(([, m]) => m?.provider === 'ollama' && m.model === tag && (m.kind || 'chat') === 'chat');
     const name = found?.[0] || assertName(`ollama-${tag.replace(/[^A-Za-z0-9._-]+/g, '-')}`);
     next.models[name] = { provider: 'ollama', model: tag, baseURL: OLLAMA_URL, transport: 'inproc', locality: 'local' };
     if (input.saveDefault !== false) next.defaults = { ...(next.defaults || {}), chat: name };
   } else if (action === 'upsert') {
     const entry = buildEntry(input);
+    if (isEmbedModelName(entry.model)) throw fail(400, embedChatError(entry.model));
     if (brokenModelPicker()) {
       const literal = input.key || input.apiKey || (input.keyRef && !isKeyRef(input.keyRef) ? input.keyRef : null);
       if (literal) entry.keyRef = String(literal);

@@ -107,6 +107,8 @@ body.presenting #map .maplibregl-ctrl-top-right { display: none; }
 .model-export { display: flex; gap: 6px; align-items: flex-start; margin: 4px 0; }
 .model-group { font-size: 11px; color: var(--muted); margin: 8px 0 2px; }
 .model-installed { margin: 2px 0; }
+.model-settings select, .model-settings input[type=text] { width: 100%; box-sizing: border-box; margin: 4px 0; }
+.model-settings select:not([hidden]), .model-settings input[type=text]:not([hidden]) { display: block; }
 #models-dialog { width: min(520px, 92vw); }
 #models-panel select, #models-panel input[type=text], #osint-model-strip select, .osint-model-slot select { max-width: 100%; }
 .model-status.ok { color: #4FD1A1; }

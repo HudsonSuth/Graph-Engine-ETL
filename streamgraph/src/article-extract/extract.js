@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { SystemMessage, HumanMessage } from '@langchain/core/messages';
 import { humanClaims } from '../agents/actors.js';
 import { localityOf } from '../llm/config.js';
-import { planFallback, remoteExportAllowed } from '../llm/model-picker.js';
+import { isEmbedModelName, planFallback, remoteExportAllowed } from '../llm/model-picker.js';
 import { extractJson, PROMPT_JSON_MARK } from '../llm/fallbacks.js';
 import { ModelError, textOf } from '../llm/wire.js';
 import { brokenArticleExtract } from './wrong.js';
@@ -273,7 +273,12 @@ export async function extractArticles({
   if (ollamaDiscovery) {
     const plan = planFallback({ cfg: harness.models?.() || {}, requested: chosen, discovery: ollamaDiscovery });
     if (plan.action === 'ask' || plan.action === 'stop') {
-      const installed = (ollamaDiscovery.models || []).map(item => item?.name || item).filter(Boolean);
+      const installed = [];
+      for (const item of ollamaDiscovery.models || []) {
+        const name = typeof item === 'string' ? item : item?.name;
+        if (typeof name !== 'string' || !name || item?.kind === 'embed' || isEmbedModelName(name)) continue;
+        installed.push(name);
+      }
       const policy = plan.policy === 'ask-first' ? 'Ask first' : plan.policy === 'local-only' ? 'Local only' : 'Off';
       throw fail(409, `model not found: ${plan.missingModel || 'the selected model'} is not installed in Ollama. Installed local models: ${installed.join(', ') || 'none'}. Backup models is ${policy}, so no other model was called.`, { code: 'conflict', reason: 'model_not_found' });
     }
