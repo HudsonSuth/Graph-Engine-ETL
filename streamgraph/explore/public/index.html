@@ -108,6 +108,15 @@
           <div id="osint-list" class="osint-list" hidden></div>
         </div>
       </div>
+      <div class="layer-group" data-group="convergence">
+        <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-convergence"><span>Convergence</span><span class="layer-on" data-oncount="convergence">off</span></button>
+        <div id="layers-convergence">
+          <p class="muted small convergence-note">Off by default. Flags an H3 cell when 3 or more enabled layers overlap in the last 24 hours, or in the time slider window when that window is shorter.</p>
+          <div class="layer-row" data-layer="convergence.h3" data-search="convergence h3 hex cell alert overlap graph"><label title="Read-only. Stays off until you turn it on, and does not fetch on its own."><input type="checkbox" id="convergence-toggle"> Convergence alerts</label></div>
+          <div class="row small" data-layer-extra="convergence.h3"><label class="small">H3 res <input id="convergence-res" type="number" min="2" max="5" value="3" aria-label="Convergence H3 resolution"></label> <label class="small" title="Off compares enabled OSINT layers only. On adds positioned graph nodes as another event type."><input type="checkbox" id="convergence-graph"> Include StreamGraph nodes</label></div>
+          <div id="convergence-list" class="osint-list" hidden></div>
+        </div>
+      </div>
       <div class="layer-group" data-group="reference">
         <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-reference"><span>Reference</span><span class="layer-on" data-oncount="reference">1 on</span></button>
         <div id="layers-reference">
@@ -117,6 +126,7 @@
       </div>
     </div>
     <div id="osint-card" class="osint-card" hidden></div>
+    <div id="convergence-card" class="osint-card" hidden></div>
     <div id="map-cell" class="small"></div>
     <div id="map-status" class="muted small"></div>
     <p class="muted small">Click a node to select it, a grid cell to select its nodes (Shift adds). The time slider filters the map too.</p>
