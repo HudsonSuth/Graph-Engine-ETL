@@ -65,11 +65,43 @@
     <div class="row small"><label><input type="checkbox" id="live" checked> Live</label><span id="time-label" class="muted">live</span></div>
   </section>
   <section id="map-section" hidden><h2>Map</h2>
-    <label class="small">Basemap <select id="map-basemap"><option value="auto">auto (online, offline fallback)</option><option value="online">online (OpenFreeMap / OSM)</option><option value="offline">offline (Natural Earth)</option></select></label>
-    <label class="small">Grid <select id="map-grid"><option value="none">none</option><option value="h3">H3 hexagons</option><option value="mgrs">MGRS squares</option></select></label>
-    <div class="row small"><input type="range" id="map-res" min="0" max="10" value="3" aria-label="Grid resolution"><span id="map-res-label" class="muted"></span></div>
-    <div class="row small"><label><input type="checkbox" id="map-points" checked> Points</label><label><input type="checkbox" id="map-links" checked> Links (arcs)</label><label title="Group nearby points into clusters that split as you zoom in (Shift-click a cluster selects its nodes)"><input type="checkbox" id="map-cluster"> Cluster</label><button id="map-fit" title="Fit the map to the selection or to every visible point">Fit</button></div>
-    <div id="map-heat-row" class="small" hidden><label><input type="checkbox" id="map-heat"> Stream heat (Flink, H3)</label><div id="map-heat-status" class="muted small"></div></div>
+    <div id="layers-panel">
+      <div class="layers-toolbar">
+        <span class="layers-title">Layers</span>
+        <div class="seg" id="proj-switch" role="group" aria-label="Map projection">
+          <button type="button" id="proj-flat" aria-pressed="true">Flat</button>
+          <button type="button" id="proj-globe" aria-pressed="false">Globe</button>
+        </div>
+      </div>
+      <input id="layers-search" type="search" aria-label="Filter layers" placeholder="Filter layers" autocomplete="off">
+      <div id="layers-notice" class="layers-notice" hidden role="status"><span id="layers-notice-text"></span><button type="button" id="layers-notice-dismiss">Dismiss</button></div>
+      <div class="layer-group" data-group="streamgraph">
+        <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-streamgraph"><span>StreamGraph</span><span class="layer-on" data-oncount="streamgraph">2 on</span></button>
+        <div id="layers-streamgraph">
+          <div class="layer-row" data-layer="sg.points" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label><input type="checkbox" id="map-points" checked> Points</label><span class="layer-fresh" data-fresh="sg.points" hidden></span><span class="layer-count" data-count="sg.points" hidden></span></div>
+          <div class="layer-row" data-layer="sg.links" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label><input type="checkbox" id="map-links" checked> Links (arcs)</label><span class="layer-fresh" data-fresh="sg.links" hidden></span><span class="layer-count" data-count="sg.links" hidden></span></div>
+          <div class="layer-row" data-layer="sg.cluster" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label title="Group nearby points into clusters that split as you zoom in (Shift-click a cluster selects its nodes)"><input type="checkbox" id="map-cluster"> Cluster</label><span class="layer-fresh" data-fresh="sg.cluster" hidden></span><span class="layer-count" data-count="sg.cluster" hidden></span></div>
+          <div class="layer-row" data-layer="sg.grid" data-kind="choice" title="Source: StreamGraph graph. License: H3 (Apache-2.0); MGRS (MIT)."><label class="small">Grid <select id="map-grid"><option value="none">none</option><option value="h3">H3 hexagons</option><option value="mgrs">MGRS squares</option></select></label><span class="layer-fresh" data-fresh="sg.grid" hidden></span><span class="layer-count" data-count="sg.grid" hidden></span></div>
+          <div class="row small" data-layer-extra="sg.grid"><input type="range" id="map-res" min="0" max="10" value="3" aria-label="Grid resolution"><span id="map-res-label" class="muted"></span></div>
+          <div class="layer-row" id="map-heat-row" data-layer="sg.heat" data-kind="toggle" data-available="0" hidden title="Source: Flink stream geo. License: StreamGraph stream."><label><input type="checkbox" id="map-heat"> Stream heat (Flink, H3)</label><span class="layer-fresh" data-fresh="sg.heat" hidden></span><span class="layer-count" data-count="sg.heat" hidden></span></div>
+          <div id="map-heat-status" class="muted small" data-layer-extra="sg.heat"></div>
+          <div class="layer-row" data-layer="sg.fit" data-kind="action" title="Source: StreamGraph graph. License: StreamGraph graph data."><button type="button" id="map-fit" title="Fit the map to the selection or to every visible point">Fit</button></div>
+        </div>
+      </div>
+      <div class="layer-group layer-group-external" data-group="public-osint">
+        <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-public-osint"><span>Public OSINT</span><span class="layer-on" data-oncount="public-osint">0 on</span></button>
+        <div id="layers-public-osint">
+          <div class="layer-row" data-layer="osint.placeholder" data-kind="note" title="Source: Public OSINT. License: External feeds are not loaded in this version."><p class="layer-note">External public layers arrive in a later update.</p><span class="layer-tag">external</span></div>
+        </div>
+      </div>
+      <div class="layer-group" data-group="reference">
+        <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-reference"><span>Reference</span><span class="layer-on" data-oncount="reference">1 on</span></button>
+        <div id="layers-reference">
+          <div class="layer-row" data-layer="ref.basemap" data-kind="choice" title="Source: OpenFreeMap / OpenStreetMap, or Natural Earth. License: Online: OpenStreetMap contributors. Offline: Natural Earth, public domain. Attribution: Natural Earth; OpenStreetMap."><label class="small">Basemap <select id="map-basemap"><option value="auto">auto (online, offline fallback)</option><option value="online">online (OpenFreeMap / OSM)</option><option value="offline">offline (Natural Earth)</option></select></label></div>
+          <div class="layer-row" id="map-ports-row" data-layer="ref.ports" data-kind="toggle" data-available="0" hidden title="Source: NGA World Port Index. License: U.S. government public data. Attribution: NGA World Port Index."><label><input type="checkbox" id="map-ports"> Ports (NGA World Port Index)</label><span class="layer-fresh" data-fresh="ref.ports" hidden></span><span class="layer-count" data-count="ref.ports" hidden></span></div>
+        </div>
+      </div>
+    </div>
     <div id="map-cell" class="small"></div>
     <div id="map-status" class="muted small"></div>
     <p class="muted small">Click a node to select it, a grid cell to select its nodes (Shift adds). The time slider filters the map too.</p>
