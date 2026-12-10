@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, deflateSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { GraphService, StreamIngest } from './impl.js';
 import { StreamGraphAdapter, SG_SOURCE } from './streamgraph-adapter.js';
 import { StreamProducer } from './producer.js';
@@ -15,7 +16,43 @@ import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './o
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json', '.svg': 'image/svg+xml', '.mjs': 'text/javascript', '.geojson': 'application/geo+json', '.png': 'image/png' };
-const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+// Large JSON (a 2,717-node geo session is 2.17 MB; 10k synthetic is 9.9 MB) repeats the same keys on every
+// item. Browsers send Accept-Encoding. br quality 1 was the fast choice on that payload (4.6 ms, 236 KB vs
+// 22 ms / 203 KB for gzip level 6). Static files are compressed once and cached, so they can spend a bit more.
+const COMPRESS_MIN = 1024;
+const ENC_PREF = { br: 3, gzip: 2, deflate: 1, identity: 0, '*': 0 };
+function pickEncoding(header, size) {
+  if (!header || size < COMPRESS_MIN) return null;
+  let best = null, bestQ = -1, bestPref = -1;
+  for (const part of String(header).split(',')) {
+    const bits = part.trim().split(';').map(s => s.trim()).filter(Boolean);
+    if (!bits.length) continue;
+    const name = bits[0].toLowerCase();
+    if (!Object.hasOwn(ENC_PREF, name)) continue;
+    let q = 1;
+    for (const b of bits.slice(1)) if (b.startsWith('q=')) q = Number(b.slice(2));
+    if (!Number.isFinite(q) || q <= 0) continue;
+    const pref = ENC_PREF[name];
+    if (q > bestQ || (q === bestQ && pref > bestPref)) { best = name; bestQ = q; bestPref = pref; }
+  }
+  if (!best || best === 'identity') return null;
+  return best === '*' ? 'gzip' : best;
+}
+function compressBuffer(buf, enc, fast) {
+  if (enc === 'br') return brotliCompressSync(buf, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: fast ? 1 : 4 } });
+  if (enc === 'gzip') return gzipSync(buf, { level: fast ? 1 : 6 });
+  if (enc === 'deflate') return deflateSync(buf, { level: fast ? 1 : 6 });
+  throw new Error(`unsupported content-encoding ${enc}`);
+}
+const staticCompressed = new Map();
+function json(res, code, obj) {
+  const raw = Buffer.from(JSON.stringify(obj));
+  const enc = pickEncoding(res.req?.headers?.['accept-encoding'], raw.length);
+  if (!enc) { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(raw); }
+  const body = compressBuffer(raw, enc, true);
+  res.writeHead(code, { 'content-type': 'application/json', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': body.length });
+  res.end(body);
+}
 const readBody = req => new Promise((r, j) => { const c = []; let n = 0; req.on('data', x => { n += x.length; if (n > 16e6) { j(new Error('body too large')); req.destroy(); } else c.push(x); }); req.on('end', () => r(Buffer.concat(c))); req.on('error', j); });
 
 export function loadConfig(file = process.env.EXPLORE_CONFIG || join(EXPLORE_ROOT, 'explore.config.json')) {
@@ -144,6 +181,7 @@ export async function createExplore({ graph = null, studio = null, config = load
   const sessions = new Map(); // sessionId -> Set(res) for SSE
   ex.claims = p => p === '/explore' || p.startsWith('/explore/') || p.startsWith('/api/explore/') || p === '/mcp';
   ex.handle = async (req, res, url) => {
+    res.req = req; // json() / sendFile() negotiate Accept-Encoding from the request that owns this response
     const p = url.pathname;
     const body = async () => { const b = await readBody(req); return b.length ? JSON.parse(b) : {}; };
     try {
@@ -365,7 +403,18 @@ async function serveIcon(res, p, url, config) {
   }
   return json(res, 404, { error: `no icon ${m[2]} in ${m[1]}` });
 }
-async function sendFile(res, f) { res.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache' }); res.end(await readFile(f)); }
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.svg', '.geojson']);
+async function sendFile(res, f) {
+  const type = MIME[extname(f)] || 'application/octet-stream';
+  const raw = await readFile(f);
+  const enc = COMPRESSIBLE.has(extname(f)) ? pickEncoding(res.req?.headers?.['accept-encoding'], raw.length) : null;
+  if (!enc) { res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }); return res.end(raw); }
+  const key = `${f}\0${enc}`;
+  let hit = staticCompressed.get(key);
+  if (!hit || hit.rawLength !== raw.length) { hit = { rawLength: raw.length, body: compressBuffer(raw, enc, false) }; staticCompressed.set(key, hit); }
+  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': hit.body.length });
+  res.end(hit.body);
+}
 
 async function makeConnector(c, ex) {
   const env = n => (n ? process.env[n] : undefined);

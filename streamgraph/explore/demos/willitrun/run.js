@@ -52,8 +52,11 @@ export async function startWillitrunDemo({ port = Number(process.env.PORT || 808
     runAtBoot: false,
     log,
     config,
+    holdReady: true,
   });
-  const mapped = await ingestWillitrun(app.ex, fixture);
+  let mapped;
+  try { mapped = await ingestWillitrun(app.ex, fixture); }
+  finally { app.markReady(); }
   const styleUrl = `/explore?style=/explore/willitrun-style.json`;
   const base = `http://127.0.0.1:${app.port}`;
   log?.(`Will It Run? graph: ${mapped.stats.nodes} nodes / ${mapped.stats.links} links (verdicts ${JSON.stringify(mapped.stats.verdicts)})`);

@@ -34,10 +34,11 @@ export async function startErDemo({ port = Number(process.env.PORT || 8080), dat
   const base = loadConfig(join(DEMO_DIR, 'explore.config.json'));
   const config = { ...base, ...over, er: { ...base.er, ...(over.er || {}), ...(process.env.ER_ENGINE ? { engine: process.env.ER_ENGINE } : {}) } };
   const dir = dataDir || join(APP_ROOT, 'data/er-demo'); mkdirSync(dir, { recursive: true });
-  const app = await startCombined({ port, dataDir: dir, graphFile: ':memory:', demo: false, runAtBoot: false, log, config });
+  const app = await startCombined({ port, dataDir: dir, graphFile: ':memory:', demo: false, runAtBoot: false, log, config, holdReady: true });
   const t0 = performance.now();
   const loading = ingestRecords(app.ex, fixture, stream ? { batch: 150, pauseMs: 1000 } : {}).then(() => app.ex.er.idle()).then(() => log?.(`[er-demo] ${fixture.records.length} records resolved in ${Math.round(performance.now() - t0)} ms: ${JSON.stringify((({ records, entities, multiRecordEntities, possibleLinks }) => ({ records, entities, multiRecordEntities, possibleLinks }))(app.ex.er.stats()))}`));
-  if (!stream) await loading;
+  try { if (!stream) await loading; }
+  finally { app.markReady(); }
   const b = `http://127.0.0.1:${app.port}`;
   const urls = { explore: `${b}/explore?style=/explore/er-style.json`, entities: `${b}/explore?style=/explore/er-style.json&er=entities`, stats: `${b}/api/explore/er/stats`, mcp: `${b}/mcp` };
   log?.(`Explore UI (records + entities): ${urls.explore}\nResolved entities only: ${urls.entities}\nER stats: ${urls.stats}\nMCP: ${urls.mcp} (tools resolve_entity, why_matched, list_possible_matches)\nData: synthetic (explore/demos/er/generate.mjs), not real people.`);
