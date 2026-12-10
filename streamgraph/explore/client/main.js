@@ -14,6 +14,7 @@ import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
+import { renderExtractDrawer, renderOsintRows, selectedOsintItems } from './article-extract-ui.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
@@ -41,6 +42,7 @@ const S = {
   // entity resolution (SPEC §21): 'all' | 'records' | 'entities'; recEntity = record id -> entity id (from RESOLVES_TO links)
   // map viewer (SPEC §22): mode graph | map | split; the MapLibre bundle loads on first use
   map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null, osintStatus: {}, externalEnabled: true, convergence: null, convergenceCell: null, convergenceDrawn: false },
+  osintPick: new Set(),
   er: { enabled: false, view: params.get('er') || 'all', possible: true, recEntity: new Map(), proj: new Set(), dirty: true, token: 0 },
 };
 const graph = new Graph({ type: 'directed', multi: true, allowSelfLoops: true });
@@ -1196,47 +1198,55 @@ function repaintOsint() {
   renderOsintList();
   syncConvergence();
 }
+function osintFullItem(layerId, itemId) {
+  return (S.map.osintStatus?.[layerId]?.items || []).find(item => item.itemId === itemId) || null;
+}
 function renderOsintList() {
   const host = $('#osint-list');
   if (!host) return;
   const model = listViewModel(S.map.osintStatus, { toggled: osintToggles(), timeCut: S.timeCut });
-  host.replaceChildren();
-  if (!model.sections.length) { host.hidden = true; return; }
+  if (!model.sections.length) { host.hidden = true; host.replaceChildren(); return; }
   host.hidden = false;
-  for (const section of model.sections) {
-    const heading = document.createElement('p');
-    heading.textContent = section.label;
-    host.append(heading);
-    const list = document.createElement('ul');
-    const shown = section.items.slice(0, 200);
-    for (const item of shown) {
-      const li = document.createElement('li');
-      li.textContent = item.title;
-      if (item.locationLabel) {
-        const badge = document.createElement('span');
-        badge.className = 'osint-approximate';
-        badge.textContent = item.locationLabel;
-        li.append(document.createTextNode(' '));
-        li.append(badge);
-      }
-      if (item.link) {
-        const link = document.createElement('a');
-        link.href = item.link;
-        link.target = '_blank';
-        link.rel = 'noreferrer noopener';
-        link.textContent = item.link;
-        li.append(document.createTextNode(' '));
-        li.append(link);
-      }
-      list.append(li);
-    }
-    if (section.items.length > shown.length) {
-      const more = document.createElement('li');
-      more.textContent = `Showing ${shown.length} of ${section.items.length}`;
-      list.append(more);
-    }
-    host.append(list);
+  renderOsintRows(host, {
+    sections: model.sections.map(section => ({
+      ...section,
+      items: section.items.map(item => ({ ...item, full: osintFullItem(section.id, item.itemId) || { ...item, layerId: section.id } })),
+    })),
+    picked: S.osintPick,
+    onToggle: (key, on) => { if (on) S.osintPick.add(key); else S.osintPick.delete(key); renderOsintList(); },
+    onOpen: item => showOsintCard(item),
+    onExtract: items => extractOsintItems(items),
+  });
+}
+async function extractOsintItems(items) {
+  const picked = items?.length ? items : selectedOsintItems(S.osintPick);
+  if (!picked.length || picked.length > 10) { toast('Select 1 to 10 OSINT items'); return; }
+  try {
+    await api('/api/explore/osint/extract', { items: picked });
+    await openExtractDrawer();
+    toast(`Staged ${picked.length} OSINT item${picked.length === 1 ? '' : 's'} for review`);
+  } catch (err) { toast(err.message); }
+}
+async function openExtractDrawer() {
+  const host = $('#osint-extract-drawer');
+  if (!host) return;
+  const payload = await api('/api/explore/osint/extracts');
+  host.hidden = false;
+  renderExtractDrawer(host, payload, async (body) => {
+    try {
+      const result = await api('/api/explore/osint/extracts/review', body);
+      if (body.decision === 'accept') await refreshPromoted(result);
+      await openExtractDrawer();
+    } catch (err) { toast(err.message); }
+  });
+}
+async function refreshPromoted(result) {
+  if (S.sessionId) {
+    try { loadSnapshot(await api(`/api/explore/session/${S.sessionId}/resync`, {})); } catch { /* live deltas still apply */ }
   }
+  if (S.map.view) { lastMapSync = 0; mapSync(); }
+  const n = result?.entities?.length || 0;
+  toast(n ? `Accepted ${n} ${n === 1 ? 'entity' : 'entities'} into the graph` : 'Accepted into the graph');
 }
 function convergenceOn() { return !!$('#convergence-toggle')?.checked; }
 function convergenceGraphNodes() {
@@ -1407,6 +1417,11 @@ function showOsintCard(item) {
     link.rel = 'noreferrer noopener';
     link.textContent = card.link;
     box.append(link);
+  }
+  const beside = $('#osint-extract-beside');
+  if (beside && item?.layerId && item?.itemId) {
+    beside.hidden = false;
+    beside.onclick = () => extractOsintItems([{ layerId: item.layerId, itemId: item.itemId }]);
   }
 }
 async function setProjectionChoice(mode) {
