@@ -1,4 +1,4 @@
-// PR B batch 1: loopback OSINT proxy, in-repo RSS reader, and untrusted map/list layers.
+// PR B: loopback OSINT proxy, in-repo RSS/XML reader, and untrusted map/list layers (batch 1 and batch 2).
 // Upstream calls stay on a local fake server. STREAMGRAPH_OSINT=broken is proved by test/wrong-osint.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,13 +7,13 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { MapView } from '../explore/client/map.js';
 import { CATALOG_BY_ID, layerTooltip } from '../explore/shared/layers.js';
-import { parseFeed } from '../explore/shared/rss.js';
+import { parseFeed, xmlRecords } from '../explore/shared/rss.js';
 import {
   LIMITS, OSINT_USER_AGENT, assertPublicAllowlist, createOsintProxy, externalLayersEnabled,
   handleOsintRequest, isPrivateHost, productionLayers,
 } from '../explore/server/osint-proxy.js';
 import {
-  DISABLED_MESSAGE, OSINT_LAYERS, TEXT_CAP, UNTRUSTED_LABEL, assignOsintSources, batch2Absent, commitExternalRead, emptySinks,
+  BATCH2_IDS, DISABLED_MESSAGE, OSINT_BY_ID, OSINT_LAYERS, TEXT_CAP, UNTRUSTED_LABEL, assignOsintSources, batch2Catalogued, commitExternalRead, emptySinks,
   filterOsintByTime, freshnessLabel, listViewModel, normalizeLayer, openExternalCard, plainText, requestWriteFromOsint,
   runPageLoad, safeLink, sinkDigest,
 } from '../explore/shared/osint.js';
@@ -45,6 +45,14 @@ function listen(handler) {
       });
     });
   });
+}
+
+function isolationBody(layer) {
+  if (layer.format === 'rss') return '<rss><channel><item><title>One</title><link>https://example.com/a</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>';
+  if (layer.format === 'swpc') return JSON.stringify([{ time_tag: '2026-12-09T00:00:00', Kp: 3, a_running: 15, station_count: 8 }]);
+  if (layer.format === 'celestrak') return JSON.stringify([{ OBJECT_NAME: 'ISS (ZARYA)', OBJECT_ID: '1998-067A', EPOCH: '2026-12-09T21:44:06.443232', NORAD_CAT_ID: 25544 }]);
+  if (layer.format === 'ofac') return '<sdnList><publshInformation><Publish_Date>12/09/2026</Publish_Date></publshInformation><sdnEntry><uid>36</uid><lastName>EXAMPLE</lastName><sdnType>Entity</sdnType></sdnEntry></sdnList>';
+  return JSON.stringify(quake);
 }
 
 function testProxy(port, extra = {}) {
@@ -239,7 +247,7 @@ test('B-P9 global switch off shows the disabled message and makes no request', a
   } finally { await server.close(); }
 });
 
-test('B-L1 each batch-1 layer normalizes to untrusted items', () => {
+test('B-L1 each OSINT layer normalizes to untrusted items', () => {
   const longTitle = 'A'.repeat(400);
   const fixtures = {
     'osint.usgs-quakes': JSON.stringify(quake),
@@ -253,6 +261,14 @@ test('B-L1 each batch-1 layer normalizes to untrusted items', () => {
     'osint.guardian-world': `<?xml version="1.0"?><rss><channel><item><title>Guardian headline</title><link>https://www.theguardian.com/world/story</link><guid>g-1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><description>story body</description></item></channel></rss>`,
     'osint.cisa-kev': JSON.stringify({ dateReleased: '2026-12-09T00:00:00Z', vulnerabilities: [{ cveID: 'CVE-2026-0001', vulnerabilityName: 'Widget RCE', dateAdded: '2026-12-01', shortDescription: 'A bug', notes: 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog' }, { cveID: 'CVE-2026-0002', vulnerabilityName: 'Other', dateAdded: '2026-12-02', notes: 'javascript:alert(1)' }] }),
     'osint.cisa-advisories': `<?xml version="1.0"?><rss><channel><item><title>Advisory title</title><link>https://www.cisa.gov/news-events/cybersecurity-advisories/aa00-000a</link><guid>aa00</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><description>Apply the update.</description></item></channel></rss>`,
+    'osint.swpc': JSON.stringify([
+      { time_tag: '2026-12-09T18:00:00', Kp: 2.33, a_running: 9, station_count: 8 },
+      { time_tag: '2026-12-09T21:00:00', Kp: 6.33, a_running: 80, station_count: 8 },
+    ]),
+    'osint.celestrak': JSON.stringify([{ OBJECT_NAME: 'ISS (ZARYA)', OBJECT_ID: '1998-067A', EPOCH: '2026-12-09T21:44:06.443232', NORAD_CAT_ID: 25544, MEAN_MOTION: 15.49 }]),
+    'osint.ofac-sdn': '<?xml version="1.0"?><sdnList><publshInformation><Publish_Date>12/09/2026</Publish_Date><Record_Count>2</Record_Count></publshInformation><sdnEntry><uid>2674</uid><firstName>Abu</firstName><lastName><b>ABBAS</b></lastName><title>Director</title><sdnType>Individual</sdnType><programList><program>SDGT</program><program>IRAN</program></programList><akaList><aka><uid>1795</uid><lastName>ZAYDAN</lastName><firstName>Muhammad</firstName></aka></akaList></sdnEntry><sdnEntry><uid>36</uid><lastName>EXAMPLE AIR</lastName><sdnType>Entity</sdnType><programList><program>CUBA</program></programList></sdnEntry></sdnList>',
+    'osint.reliefweb': `<?xml version="1.0"?><rss><channel><item><title>${'R'.repeat(400)}</title><link>javascript:alert(1)</link><guid>rw-bad</guid><pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate><description>&lt;p&gt;Flooding&lt;/p&gt;</description></item><item><title>Flood report</title><link>https://reliefweb.int/report/flood</link><guid>rw-1</guid><pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate><description>People displaced.</description></item></channel></rss>`,
+    'osint.crisiswatch': '<?xml version="1.0"?><rss><channel><item><title>Decoding the political logic</title><link>https://www.crisisgroup.org/cmt/example</link><guid isPermaLink="false">28645</guid><pubDate>Monday, December 7, 2026 - 13:59</pubDate><description>&lt;p&gt;&lt;em&gt;Starvation&lt;/em&gt; continues.&lt;/p&gt;</description></item></channel></rss>',
   };
   for (const layer of OSINT_LAYERS) {
     const parsed = normalizeLayer(layer, fixtures[layer.id]);
@@ -283,6 +299,44 @@ test('B-L1 each batch-1 layer normalizes to untrusted items', () => {
   const kev = normalizeLayer(OSINT_LAYERS[6], fixtures['osint.cisa-kev']);
   assert.equal(kev.items[1].link, null);
   assert.match(kev.items[0].link, /^https:\/\/www\.cisa\.gov\//);
+  const swpc = normalizeLayer(OSINT_BY_ID.get('osint.swpc'), fixtures['osint.swpc']);
+  assert.equal(swpc.items[1].title, 'Kp 6.33');
+  assert.match(swpc.items[1].summary, /geomagnetic storm/);
+  assert.equal(swpc.items[1].geometry, null);
+  assert.equal(swpc.upstreamTime, '2026-12-09T21:00:00.000Z');
+  const legacy = normalizeLayer(OSINT_BY_ID.get('osint.swpc'), JSON.stringify([['time_tag', 'Kp', 'a_running', 'station_count'], ['2026-12-09 00:00:00.000', '2.33', '9', '8']]));
+  assert.equal(legacy.items.length, 1);
+  assert.equal(legacy.items[0].title, 'Kp 2.33');
+  assert.equal(legacy.items[0].time, '2026-12-09T00:00:00.000Z');
+  const sats = normalizeLayer(OSINT_BY_ID.get('osint.celestrak'), fixtures['osint.celestrak']);
+  assert.equal(sats.items[0].itemId, '25544');
+  assert.equal(sats.items[0].title, 'ISS (ZARYA)');
+  assert.equal(sats.items[0].geometry, null);
+  assert.equal(sats.items[0].time, '2026-12-09T21:44:06.443Z');
+  assert.equal(JSON.stringify(sats.items[0]).includes('MEAN_MOTION'), false);
+  const ofac = normalizeLayer(OSINT_BY_ID.get('osint.ofac-sdn'), fixtures['osint.ofac-sdn']);
+  assert.equal(ofac.items[0].itemId, '2674');
+  assert.equal(ofac.items[0].title, 'Abu ABBAS');
+  assert.doesNotMatch(ofac.items[0].title, /[<>]/);
+  assert.equal(ofac.items[0].summary, 'Individual · Director · SDGT, IRAN');
+  assert.equal(ofac.items[0].link, null);
+  assert.equal(ofac.items[0].geometry, null);
+  assert.equal(ofac.items[1].title, 'EXAMPLE AIR');
+  assert.equal(ofac.upstreamTime, '2026-12-09T00:00:00.000Z');
+  const relief = normalizeLayer(OSINT_BY_ID.get('osint.reliefweb'), fixtures['osint.reliefweb']);
+  assert.equal(relief.items[0].title.length, TEXT_CAP);
+  assert.equal(relief.items[0].link, null);
+  assert.equal(relief.items[0].summary, 'Flooding');
+  assert.equal(relief.items[1].link, 'https://reliefweb.int/report/flood');
+  const watch = normalizeLayer(OSINT_BY_ID.get('osint.crisiswatch'), fixtures['osint.crisiswatch']);
+  assert.equal(watch.items[0].itemId, '28645');
+  assert.equal(watch.items[0].time, '2026-12-07T13:59:00.000Z');
+  assert.equal(watch.items[0].summary, 'Starvation continues.');
+  assert.doesNotMatch(watch.items[0].summary, /[<>]/);
+  assert.throws(() => normalizeLayer(OSINT_BY_ID.get('osint.swpc'), '{"Kp":1}'), /bad_json/);
+  assert.throws(() => normalizeLayer(OSINT_BY_ID.get('osint.celestrak'), '{"member":[]}'), /bad_json/);
+  assert.throws(() => normalizeLayer(OSINT_BY_ID.get('osint.ofac-sdn'), '<html><body>nope</body></html>'), /bad_xml/);
+  assert.throws(() => normalizeLayer(OSINT_BY_ID.get('osint.ofac-sdn'), '<sdnList><sdnEntry><uid>1</uid>'), /bad_xml/);
 });
 
 test('B-L2 external features stay on osint sources', () => {
@@ -344,7 +398,8 @@ test('B-T1 external OSINT is not written to graph stores', () => {
   const sinks = emptySinks();
   const before = sinkDigest(sinks);
   for (const layer of OSINT_LAYERS) {
-    const parsed = normalizeLayer(layer, layer.format === 'rss' ? '<rss><channel><item><title>One</title><link>https://example.com/a</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>' : JSON.stringify(quake));
+    const parsed = normalizeLayer(layer, isolationBody(layer));
+    if (BATCH2_IDS.includes(layer.id)) assert.ok(parsed.items.length >= 1 && parsed.items.every(item => item.trust === 'UNTRUSTED' && item.geometry == null), layer.id);
     const committed = commitExternalRead({ layerId: layer.id, items: parsed.items }, sinks);
     assert.equal(committed.wrote, false);
     assert.equal(committed.after, before);
@@ -387,19 +442,24 @@ test('B-T2 a read-only card labels external data and leaves selection alone', ()
   assert.match(html, /id="osint-list"/);
 });
 
-test('B-D1 batch 1 adds no dependency and keeps the public allowlist', () => {
+test('B-D1 OSINT adds no dependency and keeps the public allowlist', () => {
   const pkg = JSON.parse(readFileSync(root + 'package.json', 'utf8'));
   const lock = readFileSync(root + 'package-lock.json', 'utf8');
   assert.equal(pkg.dependencies['fast-xml-parser'], undefined);
   assert.equal(pkg.devDependencies?.['fast-xml-parser'], undefined);
   assert.equal(lock.includes('fast-xml-parser'), false);
-  assert.equal(batch2Absent(), true);
+  assert.equal(batch2Catalogued(), true);
   const layers = productionLayers();
   assert.equal(layers.length, OSINT_LAYERS.length);
+  assert.equal(layers.length, 13);
   assert.doesNotThrow(() => assertPublicAllowlist(layers));
   const urls = new Set(layers.map(layer => layer.upstream));
   assert.equal(urls.has('https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson'), true);
-  assert.equal(urls.has('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json'), false);
+  assert.equal(urls.has('https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json'), true);
+  assert.equal(urls.has('https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json'), true);
+  assert.equal(urls.has('https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML'), true);
+  assert.equal(urls.has('https://reliefweb.int/updates/rss.xml'), true);
+  assert.equal(urls.has('https://www.crisisgroup.org/rss'), true);
   for (const layer of layers) {
     const url = new URL(layer.upstream);
     assert.equal(url.protocol, 'https:');
@@ -418,6 +478,132 @@ test('B-N1 the server still binds loopback only', () => {
   assert.doesNotMatch(explore.slice(explore.indexOf('/api/explore/osint')), /server\.listen\(/);
 });
 
+function batch2Good(id) {
+  if (id === 'osint.swpc') return JSON.stringify([{ time_tag: '2026-12-09T21:00:00', Kp: 4, a_running: 27, station_count: 8 }]);
+  if (id === 'osint.celestrak') return JSON.stringify([{ OBJECT_NAME: 'ISS (ZARYA)', OBJECT_ID: '1998-067A', EPOCH: '2026-12-09T21:44:06.443232', NORAD_CAT_ID: 25544 }]);
+  if (id === 'osint.ofac-sdn') return '<sdnList><publshInformation><Publish_Date>12/09/2026</Publish_Date></publshInformation><sdnEntry><uid>36</uid><lastName>EXAMPLE</lastName><sdnType>Entity</sdnType></sdnEntry></sdnList>';
+  if (id === 'osint.reliefweb') return '<rss><channel><item><title>Flood report</title><link>https://reliefweb.int/report/flood</link><pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate></item></channel></rss>';
+  return '<rss><channel><item><title>Crisis headline</title><link>https://www.crisisgroup.org/cmt/example</link><pubDate>Monday, December 7, 2026 - 13:59</pubDate></item></channel></rss>';
+}
+
+test('batch 2 allowlist rejects a client URL and stays disabled until a layer is on', async () => {
+  const hits = [];
+  const server = await listen((req, res) => { hits.push(req.url); res.end('{}'); });
+  try {
+    const proxy = testProxy(server.port);
+    for (const id of BATCH2_IDS) {
+      const sneaky = await handleOsintRequest(`/api/explore/osint/${id}`, new URLSearchParams('url=https://evil.example/feed'), proxy);
+      assert.equal(sneaky.status, 400);
+      assert.equal(sneaky.body.error, 'url_rejected');
+      assert.equal(sneaky.body.trust, 'UNTRUSTED');
+    }
+    const off = testProxy(server.port, { enabled: false });
+    const blocked = await off.get('osint.reliefweb');
+    assert.equal(blocked.body.freshness, 'disabled');
+    assert.equal(blocked.body.message, DISABLED_MESSAGE);
+    assert.deepEqual(hits, []);
+    const calls = [];
+    const loaded = await runPageLoad({ fetchImpl: async url => { calls.push(String(url)); }, toggled: {} });
+    assert.equal(loaded.fetched, false);
+    assert.deepEqual(calls, []);
+    for (const id of BATCH2_IDS) {
+      const entry = CATALOG_BY_ID.get(id);
+      assert.equal(entry.defaultOn, false);
+      assert.equal(entry.group, 'public-osint');
+      assert.equal(entry.origin, 'external');
+      assert.match(html, new RegExp(`id="${entry.control}"`));
+      assert.doesNotMatch(html.slice(html.indexOf(`id="${entry.control}"`), html.indexOf(`id="${entry.control}"`) + 80), /checked/);
+      assert.match(layerTooltip(entry), new RegExp(`Source: ${entry.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    }
+  } finally { await server.close(); }
+});
+
+test('batch 2 item cap and stale-while-error cover every new layer', async () => {
+  const many = {
+    'osint.swpc': JSON.stringify(Array.from({ length: 2001 }, (_, i) => ({ time_tag: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString().replace('.000Z', 'Z'), Kp: 1, a_running: 4, station_count: 8 }))),
+    'osint.celestrak': JSON.stringify(Array.from({ length: 2001 }, (_, i) => ({ OBJECT_NAME: `SAT ${i}`, OBJECT_ID: `1998-${i}`, EPOCH: '2026-12-09T00:00:00.000000', NORAD_CAT_ID: 10000 + i }))),
+    'osint.ofac-sdn': `<sdnList><publshInformation><Publish_Date>12/09/2026</Publish_Date></publshInformation>${Array.from({ length: 2001 }, (_, i) => `<sdnEntry><uid>${i}</uid><lastName>NAME ${i}</lastName><sdnType>Entity</sdnType></sdnEntry>`).join('')}</sdnList>`,
+    'osint.reliefweb': `<rss><channel>${Array.from({ length: 2001 }, (_, i) => `<item><title>Report ${i}</title><link>https://reliefweb.int/report/${i}</link><pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate></item>`).join('')}</channel></rss>`,
+    'osint.crisiswatch': `<rss><channel>${Array.from({ length: 2001 }, (_, i) => `<item><title>Note ${i}</title><link>https://www.crisisgroup.org/note/${i}</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>`).join('')}</channel></rss>`,
+  };
+  for (const id of BATCH2_IDS) {
+    const capped = normalizeLayer(OSINT_BY_ID.get(id), many[id]);
+    assert.equal(capped.truncated, true, id);
+    assert.equal(capped.dropped, 1, id);
+    assert.equal(capped.items.length, 2000, id);
+    assert.equal(capped.items[0].trust, 'UNTRUSTED', id);
+    assert.equal(capped.items[0].geometry, null, id);
+  }
+  let mode = 'good';
+  const server = await listen((req, res) => {
+    if (req.url === '/huge' || mode === 'huge') { res.end('x'.repeat(800)); return; }
+    const id = req.url.slice(1);
+    res.end(mode === 'good' ? batch2Good(id) : '{');
+  });
+  try {
+    let clock = 0;
+    const proxy = testProxy(server.port, { maxBytes: 500, now: () => clock });
+    for (const id of BATCH2_IDS) {
+      const fresh = await proxy.get(id);
+      assert.equal(fresh.body.freshness, 'fresh', id);
+      assert.equal(fresh.body.trust, 'UNTRUSTED', id);
+      assert.equal(fresh.body.items[0].trust, 'UNTRUSTED', id);
+      assert.equal(fresh.body.items[0].origin, 'external', id);
+      assert.ok(fresh.body.count >= 1, id);
+    }
+    mode = 'bad';
+    clock = 24 * 60 * 60 * 1000 + 5;
+    for (const id of BATCH2_IDS) {
+      const stale = await proxy.get(id);
+      assert.equal(stale.body.freshness, 'stale', id);
+      assert.equal(stale.body.stale, true, id);
+      assert.equal(stale.body.items[0].title, proxy.cache.get(id).items[0].title, id);
+      assert.equal(stale.body.items[0].trust, 'UNTRUSTED', id);
+    }
+    mode = 'huge';
+    const kept = await proxy.get('osint.swpc');
+    assert.equal(kept.body.error, 'too_large');
+    assert.equal(kept.body.freshness, 'stale');
+    assert.equal(kept.body.items[0].title, 'Kp 4');
+    assert.equal(proxy.cache.get('osint.swpc').items[0].title, 'Kp 4');
+    const cold = createOsintProxy({
+      layers: [{ ...OSINT_BY_ID.get('osint.swpc'), upstream: `http://127.0.0.1:${server.port}/huge`, hosts: new Set(['127.0.0.1']) }],
+      allowPrivate: true,
+      maxBytes: 40,
+      now: () => 0,
+    });
+    const empty = await cold.get('osint.swpc');
+    assert.equal(empty.body.error, 'too_large');
+    assert.equal(empty.body.freshness, 'error');
+    assert.deepEqual(empty.body.items, []);
+    assert.equal(cold.cache.has('osint.swpc'), false);
+  } finally { await server.close(); }
+});
+
+test('batch 2 list rows are not written into graph sources', () => {
+  const item = normalizeLayer(OSINT_BY_ID.get('osint.celestrak'), batch2Good('osint.celestrak')).items[0];
+  const before = { 'sg-nodes': { type: 'FeatureCollection', features: [{ type: 'Feature', id: 'graph' }] }, 'sg-links': { type: 'FeatureCollection', features: [] } };
+  const after = assignOsintSources(before, Object.fromEntries(BATCH2_IDS.map(id => [id, [item]])));
+  assert.deepEqual(after['sg-nodes'].features, before['sg-nodes'].features);
+  assert.deepEqual(after['sg-links'].features, before['sg-links'].features);
+  for (const id of BATCH2_IDS) assert.equal(after[`osint-${id.slice(6)}`].features.length, 0, id);
+  const sinks = emptySinks();
+  const digest = sinkDigest(sinks);
+  for (const id of BATCH2_IDS) {
+    const committed = commitExternalRead({ layerId: id, items: [item] }, sinks);
+    assert.equal(committed.wrote, false);
+  }
+  assert.equal(sinkDigest(sinks), digest);
+  const card = openExternalCard(item, new Set(['n1']));
+  assert.equal(card.card.label, UNTRUSTED_LABEL);
+  assert.deepEqual(card.card.actions, []);
+  assert.equal(card.selection.size, 1);
+  const view = listViewModel({ 'osint.ofac-sdn': { items: normalizeLayer(OSINT_BY_ID.get('osint.ofac-sdn'), batch2Good('osint.ofac-sdn')).items } }, { toggled: { 'osint.ofac-sdn': true } });
+  assert.equal(view.readOnly, true);
+  assert.equal(view.sections[0].items[0].textOnly, true);
+  assert.deepEqual(view.actions, []);
+});
+
 test('in-repo RSS and Atom reader stays bounded', () => {
   const rss = parseFeed('<rss><channel><lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate><item><title>One</title><link>https://example.com/1</link><guid>g1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><georss:point>14.2 40.1</georss:point></item></channel></rss>');
   assert.equal(rss.entries[0].title, 'One');
@@ -432,6 +618,10 @@ test('in-repo RSS and Atom reader stays bounded', () => {
   assert.deepEqual(gdacs.items[0].geometry.coordinates, [40.1, 14.2]);
   assert.equal(gdacs.items[0].trust, 'UNTRUSTED');
   assert.throws(() => parseFeed('<!DOCTYPE foo [<!ENTITY a "b">]><rss></rss>'), /bad_xml/);
+  const records = xmlRecords('<sdnList><sdnEntry><uid>1</uid></sdnEntry><!-- <sdnEntry>hidden</sdnEntry> --></sdnList>', ['sdnEntry']);
+  assert.equal(records.blocks.length, 1);
+  assert.match(records.blocks[0], /<uid>1<\/uid>/);
+  assert.throws(() => xmlRecords('<!DOCTYPE x [<!ENTITY a "b">]><sdnList></sdnList>', ['sdnEntry']), /bad_xml/);
 });
 
 test('a marked layer stays hidden from a viewer who cannot open it', async () => {
