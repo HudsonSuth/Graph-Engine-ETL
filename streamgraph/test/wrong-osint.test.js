@@ -1,7 +1,7 @@
-// Proof the OSINT suite fails when STREAMGRAPH_OSINT=broken:
-// external items are written into graph stores or sg-nodes (B-T1, B-L2),
-// an untrusted read writes without approval (B-T1b), a disabled layer fetches on load (B-P8),
-// and a client-supplied URL is accepted (B-P1).
+// Proof the OSINT suite fails when STREAMGRAPH_OSINT=broken.
+// The suite walks the full batch 1 and batch 2 catalog. A wrong build writes external
+// items into graph stores or sg-nodes (B-T1, B-L2), writes without approval (B-T1b),
+// fetches a disabled layer on load (B-P8), and accepts a client-supplied URL (B-P1).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';

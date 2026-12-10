@@ -1,4 +1,4 @@
-// Layer catalog, search, badges, and saved-view / URL resolution (PR A) plus batch-1 OSINT rows (PR B).
+// Layer catalog, search, badges, and saved-view / URL resolution (PR A) plus batch 1 and batch 2 OSINT rows (PR B).
 // External rows start off. The browser asks the loopback proxy by layer id; this file has no upstream URL.
 // STREAMGRAPH_LAYERS=broken is the deliberately wrong build used by test/wrong-layers.test.js:
 // globe is dropped after a style change, a disabled external row contacts the network on load,
