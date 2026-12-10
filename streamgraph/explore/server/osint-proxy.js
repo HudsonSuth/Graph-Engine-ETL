@@ -18,8 +18,12 @@ const UPSTREAM = {
   'osint.guardian-world': 'https://www.theguardian.com/world/rss',
   'osint.cisa-kev': 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json',
   'osint.cisa-advisories': 'https://www.cisa.gov/cybersecurity-advisories/all.xml',
+  'osint.swpc': 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json',
+  'osint.celestrak': 'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json',
+  // The live SDN publication is larger than the 5 MiB response cap, so a refresh reports too_large.
+  'osint.ofac-sdn': 'https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML',
   'osint.reliefweb': 'https://reliefweb.int/updates/rss.xml',
-  'osint.crisiswatch': 'https://www.crisisgroup.org/rss.xml',
+  'osint.crisiswatch': 'https://www.crisisgroup.org/rss',
 };
 
 export function externalLayersEnabled(env = globalThis.process?.env || {}) {
@@ -72,7 +76,7 @@ function codeError(code) {
 }
 
 function acceptFor(layer) {
-  if (layer.format === 'rss' || layer.format === 'gdacs') return 'application/rss+xml, application/atom+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.1';
+  if (layer.format === 'rss' || layer.format === 'gdacs' || layer.format === 'ofac') return 'application/rss+xml, application/atom+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.1';
   return 'application/geo+json, application/json;q=0.9, */*;q=0.1';
 }
 

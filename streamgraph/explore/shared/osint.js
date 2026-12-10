@@ -1,10 +1,10 @@
-// Keyless public OSINT (PR B, batch 1). Shared by the browser catalog and the loopback proxy.
+// Keyless public OSINT (PR B batch 1, plus batch 2 list layers). Shared by the browser catalog and the loopback proxy.
 // External items are UNTRUSTED. This module has no graph, wiki, search, or memory write.
 // STREAMGRAPH_OSINT=broken is the deliberately wrong build proved by test/wrong-osint.test.js:
 // items are copied into graph stores, a write runs without approval, a disabled layer is
 // fetched on load, an arbitrary client URL is accepted, and features are mixed into sg-nodes.
 import { approximateLocationLabel, matchPlace } from './place-match.js';
-import { parseFeed } from './rss.js';
+import { childText, childTexts, parseFeed, xmlRecords } from './rss.js';
 
 export const TEXT_CAP = 300;
 export const MAX_ITEMS = 2000;
@@ -20,13 +20,16 @@ export const OSINT_LAYERS = [
   { id: 'osint.guardian-world', label: 'The Guardian World', control: 'osint-guardian-world', provider: 'The Guardian', license: 'Guardian terms; headlines shown with publisher credit', attribution: 'The Guardian', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'rss', headlinesOnly: true, placeMatch: true, keywords: ['osint', 'external', 'guardian', 'news', 'headline', 'world'], marking: 'PUBLIC' },
   { id: 'osint.cisa-kev', label: 'CISA Known Exploited Vulnerabilities', control: 'osint-cisa-kev', provider: 'CISA', license: 'U.S. government public data', attribution: 'CISA Known Exploited Vulnerabilities Catalog', geometry: 'none', refreshMs: 6 * 60 * 60 * 1000, format: 'kev', keywords: ['osint', 'external', 'cisa', 'kev', 'cve', 'vulnerability'], marking: 'PUBLIC' },
   { id: 'osint.cisa-advisories', label: 'CISA advisories', control: 'osint-cisa-advisories', provider: 'CISA', license: 'U.S. government public data', attribution: 'CISA cybersecurity advisories', geometry: 'none', refreshMs: 60 * 60 * 1000, format: 'rss', keywords: ['osint', 'external', 'cisa', 'advisory', 'cyber'], marking: 'PUBLIC' },
-  { id: 'osint.reliefweb', label: 'ReliefWeb', control: 'osint-reliefweb', provider: 'ReliefWeb', license: 'ReliefWeb terms; headlines shown with publisher credit', attribution: 'ReliefWeb, UN OCHA', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'reliefweb', 'ocha', 'humanitarian', 'crisis'], marking: 'PUBLIC' },
-  { id: 'osint.crisiswatch', label: 'CrisisWatch', control: 'osint-crisiswatch', provider: 'International Crisis Group', license: 'International Crisis Group terms; headlines shown with publisher credit', attribution: 'CrisisWatch, International Crisis Group', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'crisiswatch', 'crisis', 'conflict'], marking: 'PUBLIC' },
+  { id: 'osint.swpc', label: 'NOAA Space Weather', control: 'osint-swpc', provider: 'NOAA Space Weather Prediction Center', license: 'U.S. public domain', attribution: 'NOAA Space Weather Prediction Center', geometry: 'none', refreshMs: 15 * 60 * 1000, format: 'swpc', keywords: ['osint', 'external', 'noaa', 'swpc', 'space weather', 'kp', 'geomagnetic', 'alert', 'condition'], marking: 'PUBLIC' },
+  { id: 'osint.celestrak', label: 'CelesTrak', control: 'osint-celestrak', provider: 'CelesTrak', license: 'CelesTrak terms; cite CelesTrak', attribution: 'CelesTrak', geometry: 'none', refreshMs: 2 * 60 * 60 * 1000, format: 'celestrak', keywords: ['osint', 'external', 'celestrak', 'satellite', 'tle', 'norad', 'gp', 'station'], marking: 'PUBLIC' },
+  { id: 'osint.ofac-sdn', label: 'OFAC sanctions', control: 'osint-ofac-sdn', provider: 'U.S. Treasury OFAC', license: 'U.S. government public domain', attribution: 'OFAC Specially Designated Nationals list', geometry: 'none', refreshMs: 24 * 60 * 60 * 1000, format: 'ofac', keywords: ['osint', 'external', 'ofac', 'sdn', 'sanctions', 'treasury'], marking: 'PUBLIC' },
+  { id: 'osint.reliefweb', label: 'ReliefWeb', control: 'osint-reliefweb', provider: 'ReliefWeb', license: 'ReliefWeb terms; credit UN OCHA', attribution: 'ReliefWeb (UN OCHA)', geometry: 'none', refreshMs: 30 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'reliefweb', 'humanitarian', 'disaster', 'ocha'], marking: 'PUBLIC' },
+  { id: 'osint.crisiswatch', label: 'CrisisWatch', control: 'osint-crisiswatch', provider: 'International Crisis Group', license: 'International Crisis Group terms; headline shown with publisher credit', attribution: 'International Crisis Group', geometry: 'none', refreshMs: 60 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'crisiswatch', 'crisis group', 'conflict'], marking: 'PUBLIC' },
 ];
 
 export const OSINT_BY_ID = new Map(OSINT_LAYERS.map(layer => [layer.id, layer]));
 
-const BATCH2 = ['osint.swpc', 'osint.celestrak', 'osint.ofac-sdn'];
+export const BATCH2_IDS = ['osint.swpc', 'osint.celestrak', 'osint.ofac-sdn', 'osint.reliefweb', 'osint.crisiswatch'];
 
 export function brokenOsint() {
   return globalThis.process?.env?.STREAMGRAPH_OSINT === 'broken';
@@ -85,8 +88,11 @@ export function toUtcIso(value) {
     const date = new Date(ms);
     return Number.isNaN(date.getTime()) ? null : date.toISOString();
   }
-  const text = String(value).trim();
+  let text = String(value).trim();
   if (/^\d{11,}$/.test(text)) return toUtcIso(Number(text));
+  // Drupal RSS writes "Monday, December 7, 2026 - 13:59" with no zone. Read that clock as UTC.
+  text = text.replace(/\s+-\s+(\d{1,2}:\d{2}(?::\d{2})?)\s*$/, ' $1');
+  if (/^[A-Za-z]+,\s+[A-Za-z]+\s+\d{1,2},\s+\d{4}\s+\d{1,2}:\d{2}/.test(text) && !/(?:GMT|UTC|[+-]\d{2}:?\d{2}|Z)\s*$/i.test(text)) text = `${text} GMT`;
   const parsed = Date.parse(text);
   return Number.isNaN(parsed) ? null : new Date(parsed).toISOString();
 }
@@ -269,6 +275,118 @@ function parseRss(layer, text) {
   return { items: rssItems(layer, feed.entries), upstreamTime: toUtcIso(feed.upstreamTime) };
 }
 
+function utcStamp(value) {
+  const text = String(value ?? '').trim();
+  if (!text || text === 'time_tag' || text === 'EPOCH') return null;
+  if (/[zZ]$/.test(text) || /[+-]\d{2}:?\d{2}$/.test(text)) return toUtcIso(text);
+  const iso = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d+))?$/.exec(text);
+  if (!iso) return toUtcIso(text);
+  const frac = iso[3] ? `.${iso[3].slice(0, 3).padEnd(3, '0')}` : '';
+  return toUtcIso(`${iso[1]}T${iso[2]}${frac}Z`);
+}
+
+function kpNumber(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  if (!text || text === 'Kp' || text === 'kp') return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseSwpc(layer, text) {
+  const body = readJson(text);
+  if (!Array.isArray(body)) throw fail('bad_json');
+  const items = [];
+  let latest = null;
+  for (const row of body) {
+    let timeRaw = null;
+    let kp = null;
+    let running = null;
+    let stations = null;
+    if (Array.isArray(row)) {
+      timeRaw = row[0];
+      kp = kpNumber(row[1]);
+      running = row[2];
+      stations = row[3];
+    } else if (row && typeof row === 'object') {
+      timeRaw = row.time_tag ?? row.time;
+      kp = kpNumber(row.Kp ?? row.kp);
+      running = row.a_running ?? row.aRunning;
+      stations = row.station_count ?? row.stationCount;
+    }
+    const time = utcStamp(timeRaw);
+    if (kp == null || !time) continue;
+    if (!latest || Date.parse(time) >= Date.parse(latest)) latest = time;
+    const bits = [];
+    if (running != null && running !== '' && running !== 'a_running') bits.push(`a ${running}`);
+    if (stations != null && stations !== '' && stations !== 'station_count') bits.push(`${stations} stations`);
+    if (kp >= 5) bits.push('geomagnetic storm');
+    items.push(finishItem(layer, {
+      itemId: time,
+      title: `Kp ${kp}`,
+      summary: bits.join(' · '),
+      time,
+      link: null,
+      geometry: null,
+    }));
+  }
+  return { items, upstreamTime: latest };
+}
+
+function parseCelestrak(layer, text) {
+  const body = readJson(text);
+  if (!Array.isArray(body)) throw fail('bad_json');
+  const items = [];
+  let latest = null;
+  for (const row of body) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const time = utcStamp(row.EPOCH);
+    if (time && (!latest || Date.parse(time) >= Date.parse(latest))) latest = time;
+    const norad = row.NORAD_CAT_ID == null ? '' : String(row.NORAD_CAT_ID);
+    const objectId = row.OBJECT_ID == null ? '' : String(row.OBJECT_ID);
+    items.push(finishItem(layer, {
+      itemId: norad || objectId,
+      title: row.OBJECT_NAME || objectId || norad,
+      summary: [objectId, norad ? `NORAD ${norad}` : ''].filter(Boolean).join(' · '),
+      time,
+      link: null,
+      geometry: null,
+    }));
+  }
+  return { items, upstreamTime: latest };
+}
+
+function ofacDate(value) {
+  const text = String(value ?? '').trim();
+  const mdy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!mdy) return toUtcIso(text);
+  return toUtcIso(`${mdy[3]}-${mdy[1].padStart(2, '0')}-${mdy[2].padStart(2, '0')}T00:00:00Z`);
+}
+
+function parseOfac(layer, text) {
+  const xml = String(text ?? '');
+  if (!/<(?:[\w.-]+:)?sdnList\b/i.test(xml) && !/<(?:[\w.-]+:)?sdnEntry\b/i.test(xml)) throw fail('bad_xml');
+  const { blocks } = xmlRecords(xml, ['sdnEntry']);
+  const published = ofacDate(childText(xml, ['Publish_Date']));
+  const items = blocks.map(block => {
+    const first = childText(block, ['firstName']);
+    const last = childText(block, ['lastName']);
+    const programs = childTexts(block, 'program');
+    const kind = childText(block, ['sdnType']);
+    const role = childText(block, ['title']);
+    return finishItem(layer, {
+      itemId: childText(block, ['uid']),
+      title: [first, last].filter(Boolean).join(' '),
+      summary: [kind, role, programs.join(', ')].filter(Boolean).join(' · '),
+      time: published,
+      link: null,
+      geometry: null,
+    });
+  });
+  return { items, upstreamTime: published };
+}
+
 export function capItems(items, max = MAX_ITEMS) {
   if (items.length <= max) return { items, truncated: false, dropped: 0 };
   return { items: items.slice(0, max), truncated: true, dropped: items.length - max };
@@ -284,6 +402,9 @@ export function normalizeLayer(layer, text, { maxItems = MAX_ITEMS } = {}) {
     case 'nws': parsed = parseNws(layer, text); break;
     case 'kev': parsed = parseKev(layer, text); break;
     case 'rss': parsed = parseRss(layer, text); break;
+    case 'swpc': parsed = parseSwpc(layer, text); break;
+    case 'celestrak': parsed = parseCelestrak(layer, text); break;
+    case 'ofac': parsed = parseOfac(layer, text); break;
     default: {
       const neverFormat = layer.format;
       throw new Error(`unknown osint format ${String(neverFormat)}`);
@@ -530,6 +651,6 @@ export async function runPageLoad({ fetchImpl, toggled } = {}) {
   return { fetched: true, ids };
 }
 
-export function batch2Absent() {
-  return BATCH2.every(id => !OSINT_BY_ID.has(id));
+export function batch2Catalogued() {
+  return BATCH2_IDS.every(id => OSINT_BY_ID.has(id) && OSINT_BY_ID.get(id).geometry === 'none');
 }

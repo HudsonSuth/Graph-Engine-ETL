@@ -23,6 +23,18 @@ function unwrapCdata(value) {
   return String(value ?? '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
 }
 
+function prepareXml(xml) {
+  if (typeof xml !== 'string') throw fail('bad_xml');
+  if (xml.length > RSS_MAX_CHARS) throw fail('too_large');
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw fail('bad_xml');
+  return xml.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+function namePattern(names) {
+  if (!Array.isArray(names) || names.length === 0 || names.some(name => !/^[A-Za-z_][\w.-]*$/.test(name))) throw fail('bad_xml');
+  return names.join('|');
+}
+
 /** First child element's text. `names` are local names; a namespace prefix is ignored. */
 export function childText(block, names) {
   for (const name of names) {
@@ -33,11 +45,59 @@ export function childText(block, names) {
   return '';
 }
 
+/** Every text value of the named elements, in name order. Nested markup is dropped. */
+export function childTexts(block, names) {
+  const list = Array.isArray(names) ? names : [names];
+  const out = [];
+  for (const name of list) {
+    if (!/^[A-Za-z_][\w.-]*$/.test(name)) continue;
+    const re = new RegExp(`<(?:[\\w.-]+:)?${name}\\b[^>]*>([\\s\\S]*?)</(?:[\\w.-]+:)?${name}>`, 'gi');
+    let found = re.exec(String(block ?? ''));
+    while (found) {
+      const text = decodeXml(unwrapCdata(found[1])).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (text) out.push(text);
+      found = re.exec(String(block ?? ''));
+    }
+  }
+  return out;
+}
+
+/**
+ * Inner XML of each repeating element. Used for feeds that are not RSS items
+ * (OFAC `sdnEntry`). A doctype, an entity declaration, or an unclosed element fails closed.
+ */
+export function xmlRecords(xml, names) {
+  const body = prepareXml(xml);
+  const nameAlt = namePattern(names);
+  const opens = (body.match(new RegExp(`<(?:[\\w.-]+:)?(?:${nameAlt})\\b`, 'gi')) || []).length;
+  const closes = (body.match(new RegExp(`</(?:[\\w.-]+:)?(?:${nameAlt})>`, 'gi')) || []).length;
+  if (opens !== closes) throw fail('bad_xml');
+  const re = new RegExp(`<(?:[\\w.-]+:)?(${nameAlt})\\b[^>]*>([\\s\\S]*?)</(?:[\\w.-]+:)?\\1>`, 'gi');
+  const blocks = [];
+  let match = re.exec(body);
+  while (match) {
+    if (blocks.length >= RSS_MAX_ITEMS) break;
+    blocks.push(match[2]);
+    match = re.exec(body);
+  }
+  return { blocks };
+}
+
 function childLink(block) {
   const text = childText(block, ['link']);
   if (text && !text.startsWith('<')) return text.trim();
   const href = /<(?:[\w.-]+:)?link\b[^>]*\bhref\s*=\s*("([^"]*)"|'([^']*)')/i.exec(block);
   return decodeXml(href?.[2] || href?.[3] || '').trim();
+}
+
+function numberChild(block, names) {
+  for (const name of names) {
+    const text = childText(block, [name]);
+    if (!text) continue;
+    const n = Number(text);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
 }
 
 function pointOf(block) {
@@ -46,13 +106,10 @@ function pointOf(block) {
     const [lat, lon] = pair[1].trim().split(/\s+/).map(Number);
     if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
   }
-  const latText = childText(block, ['lat']);
-  const lonText = childText(block, ['long', 'lon']);
-  if (!latText || !lonText) return null;
-  const lat = Number(latText);
-  const lon = Number(lonText);
-  if (Number.isFinite(lat) && Number.isFinite(lon)) return { lat, lon };
-  return null;
+  const lat = numberChild(block, ['lat']);
+  const lon = numberChild(block, ['long', 'lon']);
+  if (lat == null || lon == null) return null;
+  return { lat, lon };
 }
 
 /**
@@ -61,10 +118,7 @@ function pointOf(block) {
  * Throws `too_large` when the text is over the character cap.
  */
 export function parseFeed(xml) {
-  if (typeof xml !== 'string') throw fail('bad_xml');
-  if (xml.length > RSS_MAX_CHARS) throw fail('too_large');
-  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw fail('bad_xml');
-  const body = xml.replace(/<!--[\s\S]*?-->/g, '');
+  const body = prepareXml(xml);
   if (!/<(?:[\w.-]+:)?(?:rss|feed|channel|rdf)\b/i.test(body)) throw fail('bad_xml');
   const opens = (body.match(/<(?:[\w.-]+:)?(?:item|entry)\b/gi) || []).length;
   const closes = (body.match(/<\/(?:[\w.-]+:)?(?:item|entry)>/gi) || []).length;

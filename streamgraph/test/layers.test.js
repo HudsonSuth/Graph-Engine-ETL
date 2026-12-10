@@ -93,7 +93,7 @@ test('A-L1 layers panel renders three groups in order', () => {
   assert.equal(CATALOG_BY_ID.has('osint.placeholder'), false);
   const model = panelModel();
   assert.deepEqual(model.groups.map(g => g.label), ['StreamGraph', 'Public OSINT', 'Reference']);
-  assert.deepEqual(model.groups[1].rows.map(row => row.id), ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories', 'osint.reliefweb', 'osint.crisiswatch']);
+  assert.deepEqual(model.groups[1].rows.map(row => row.id), ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories', 'osint.swpc', 'osint.celestrak', 'osint.ofac-sdn', 'osint.reliefweb', 'osint.crisiswatch']);
   for (const id of model.groups[1].rows.map(row => row.id)) {
     assert.match(rowHtml(id), /<input type="checkbox"/);
     assert.doesNotMatch(rowHtml(id), /checked/);
@@ -175,7 +175,7 @@ test('A-L5 count badge equals drawn feature count', () => {
 });
 
 test('A-L6 row tooltip shows source and license', () => {
-  for (const id of ['sg.points', 'sg.links', 'sg.grid', 'ref.basemap', 'osint.usgs-quakes']) {
+  for (const id of ['sg.points', 'sg.links', 'sg.grid', 'ref.basemap', 'osint.usgs-quakes', 'osint.swpc', 'osint.celestrak', 'osint.ofac-sdn', 'osint.reliefweb', 'osint.crisiswatch']) {
     const tip = layerTooltip(CATALOG_BY_ID.get(id));
     assert.match(tip, /^Source: /);
     assert.match(tip, /License: /);
@@ -360,7 +360,7 @@ test('B-P8 disabled external layer makes no outbound request on load', async () 
   assert.deepEqual(calls, []);
   assert.deepEqual(outboundLogSnapshot(), []);
   assert.equal(CATALOG_BY_ID.has('osint.placeholder'), false);
-  for (const id of ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories', 'osint.reliefweb', 'osint.crisiswatch']) {
+  for (const id of ['osint.usgs-quakes', 'osint.eonet', 'osint.gdacs', 'osint.nws-alerts', 'osint.bbc-world', 'osint.guardian-world', 'osint.cisa-kev', 'osint.cisa-advisories', 'osint.swpc', 'osint.celestrak', 'osint.ofac-sdn', 'osint.reliefweb', 'osint.crisiswatch']) {
     assert.equal(CATALOG_BY_ID.get(id).defaultOn, false);
     assert.equal(CATALOG_BY_ID.get(id).origin, 'external');
     assert.equal(isLayerOn(CATALOG_BY_ID.get(id), defaultLayerState()), false);
@@ -378,7 +378,7 @@ test('A-D1 layer catalog adds no dependency', () => {
     const src = readFileSync(fileURLToPath(new URL('../' + file, import.meta.url)), 'utf8');
     for (const spec of [...src.matchAll(/from ['"]([^'"]+)['"]/g)].map(m => m[1])) assert.ok(spec.startsWith('.'), `${file} imports ${spec}`);
   }
-  assert.equal(LAYER_CATALOG.filter(entry => entry.origin === 'external' && entry.kind === 'toggle').length, 10);
+  assert.equal(LAYER_CATALOG.filter(entry => entry.origin === 'external' && entry.kind === 'toggle').length, 13);
   assert.equal(pkg.dependencies['fast-xml-parser'], undefined);
   assert.equal(pkg.devDependencies?.['fast-xml-parser'], undefined);
 });
