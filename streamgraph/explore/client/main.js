@@ -11,6 +11,7 @@ import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
+import { LAYER_CATALOG, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
@@ -37,7 +38,7 @@ const S = {
   styleUrl: null, currentView: null, presenting: false, present: null,
   // entity resolution (SPEC §21): 'all' | 'records' | 'entities'; recEntity = record id -> entity id (from RESOLVES_TO links)
   // map viewer (SPEC §22): mode graph | map | split; the MapLibre bundle loads on first use
-  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null },
+  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null },
   er: { enabled: false, view: params.get('er') || 'all', possible: true, recEntity: new Map(), proj: new Set(), dirty: true, token: 0 },
 };
 const graph = new Graph({ type: 'directed', multi: true, allowSelfLoops: true });
@@ -561,7 +562,7 @@ function bind() {
   $('#path').onclick = findPath;
   $('#undo').onclick = undo;
   $('#legend').onclick = e => { const el = e.target.closest('.legend-item'); if (el) { e.preventDefault(); toggleType(el.dataset.type); } };
-  $('#time').oninput = onTime; $('#live').onchange = e => { S.live = e.target.checked; if (S.live) { $('#time').value = 1000; onTime(); } };
+  $('#time').oninput = onTime; $('#live').onchange = e => { S.live = e.target.checked; if (S.live) { $('#time').value = 1000; onTime(); } refreshLayerChrome(); };
   $('#style-edit').onclick = () => { $('#style-dialog').showModal(); $('#style-json').value = JSON.stringify(S.styleConfig, null, 2); };
   $('#style-apply').onclick = e => { e.preventDefault(); let cfg; try { cfg = JSON.parse($('#style-json').value); } catch (err) { $('#style-warnings').textContent = 'Not valid JSON: ' + err.message; return; } applyStyleConfig(cfg); };
   $('#style-reset').onclick = async e => { e.preventDefault(); localStorage.removeItem('explore.style'); await loadStyle(); $('#style-json').value = JSON.stringify(S.styleConfig, null, 2); };
@@ -597,7 +598,7 @@ function captureState({ positions = false } = {}) {
     selection: [...S.selected], pinned: [...S.pinned],
     time: { live: S.live, cut: S.live ? null : Number($('#time').value) },
     processor: { size: S.pm.size, alerts: S.pm.alerts },
-    map: { mode: S.map.mode, camera: S.map.view ? S.map.view.getCamera() : S.map.camera || null, grid: { ...S.map.grid }, heat: S.map.heat, links: S.map.links, points: S.map.points, cluster: !!S.map.cluster, basemap: S.map.view ? $('#map-basemap').value : S.map.basemap || null },
+    map: captureMapBlock(layerSnapshot(), { mode: S.map.mode, camera: S.map.view ? S.map.view.getCamera() : S.map.camera || null }),
   };
   if (S.currentView?.state?.presenter) st.presenter = S.currentView.state.presenter;
   return st;
@@ -780,6 +781,7 @@ async function initViews() {
   await refreshViews().catch(e => console.warn('views', e));
   const id = params.get('view');
   if (id) await loadView(id, { animate: false }).catch(e => toast(`View "${id}": ${e.message}`));
+  await applyInitialUrlLayers();
   if (params.get('present') === '1') await enterPresenter();
 }
 
@@ -936,16 +938,18 @@ function mapHighlight() {
 function mapStatus() {
   const st = S.map.view?.stats(); if (!st) return;
   $('#map-status').textContent = `${st.points.toLocaleString()} on map · ${st.links.toLocaleString()} links${st.grid.kind !== 'none' ? ` · ${st.cells.toLocaleString()} ${st.grid.kind.toUpperCase()} cells` : ''} · basemap ${st.basemap}${st.fellBack ? ' (online style unreachable)' : ''}`;
+  refreshLayerChrome();
 }
 async function ensureMap() {
   if (S.map.view) return S.map.view;
   return (S.map.loading ||= (async () => {
     S.map.config ||= await api('/api/explore/geo/config');
     const mapUrl = '/explore/map.js'; const { createMap } = await import(/* @vite-ignore */ mapUrl);
-    const v = await createMap({ container: $('#map'), config: S.map.config, basemap: params.get('basemap') || S.map.basemap || S.map.config.basemap, colors: MAP_COLORS[S.theme] || MAP_COLORS.dark,
+    const v = await createMap({ container: $('#map'), config: S.map.config, basemap: params.get('basemap') || S.map.basemap || S.map.config.basemap, projection: S.map.projection, webgl: S.map.webgl !== false, colors: MAP_COLORS[S.theme] || MAP_COLORS.dark,
       symbolUrl: key => { const c = atlas.cache.get(key); return c?.ready ? c.dataUrl : null; },
       onSelect: (id, add) => (id ? select(id, add) : clearSelection()),
       onCellSelect: (ids, add, cell) => { if (!add) S.selected.clear(); for (const id of ids) if (graph.hasNode(id)) S.selected.add(id); S.pathIds = null; applyHighlight(); $('#map-cell').textContent = `${cell.kind.toUpperCase()} ${cell.cell}: ${cell.count} node${cell.count === 1 ? '' : 's'} selected`; },
+      onNotice: message => { S.map.projection = 'flat'; syncProjButtons(); const box = $('#layers-notice'); if (!box) return; $('#layers-notice-text').textContent = message; box.hidden = false; syncLayerQuery(); },
     });
     v.onMove = () => { document.body.dataset.mapMoved = String(Date.now()); };
     v.uiWrong = !!S.core?.config?.scaleUiWrong; v.setClustering(S.map.cluster);
@@ -956,20 +960,26 @@ async function ensureMap() {
     return v;
   })().catch(e => { S.map.loading = null; toast('Map failed to load: ' + e.message); throw e; }));
 }
-/** saved-view map state (SPEC §22.5): mode, map camera, grid kind + resolution, heat, links, basemap. No map block = graph mode. */
+/** saved-view map state (SPEC §22.5 plus layers + projection). No map block = graph mode. URL overlay is a separate step on first load. */
 async function applyMapState(m, { animate = false } = {}) {
   m = m || { mode: 'graph' }; S.map.noRevealUntil = performance.now() + 2000; // a restored camera wins over the reveal-selection pan
-  S.map.links = m.links !== false; $('#map-links').checked = S.map.links; S.map.points = m.points !== false; $('#map-points').checked = S.map.points; S.map.view?.setPoints(S.map.points); S.map.heat = !!m.heat; $('#map-heat').checked = S.map.heat; S.map.cluster = !!m.cluster; $('#map-cluster').checked = S.map.cluster; S.map.view?.setClustering(S.map.cluster);
+  const warnings = [];
+  const resolved = resolveMapPersistence({ saved: m, url: {}, webgl: S.map.webgl !== false, warnings });
+  S.map.layerWarnings = warnings;
+  const prevBasemap = $('#map-basemap')?.value;
+  adoptLayerFields(resolved);
   S.map.camera = m.camera || null;
-  if (m.grid) setGrid(m.grid.kind || 'none', m.grid.resolution);
+  setGrid(resolved.grid.kind, resolved.grid.resolution);
   if (m.mode && m.mode !== 'graph') {
     await setMapMode(m.mode);
-    if (m.basemap && m.basemap !== $('#map-basemap').value) { $('#map-basemap').value = m.basemap; await S.map.view.setBasemap(m.basemap); S.map.basemap = m.basemap; }
+    if (resolved.basemap && resolved.basemap !== prevBasemap) { await S.map.view.setBasemap(resolved.basemap); S.map.basemap = S.map.view.basemap; }
+    S.map.view.setProjectionMode(S.map.projection);
     lastMapSync = 0; mapSync();
     if (m.camera) S.map.view.setCamera(m.camera, animate); else S.map.view.fitTo(geoNodesVisible(), animate);
     if (animate) await sleep(500);
     if (S.map.heat) await pollHeat();
   } else await setMapMode('graph');
+  refreshLayerChrome();
 }
 async function setMapMode(mode, { fit = false } = {}) {
   if (!['graph', 'map', 'split'].includes(mode)) mode = 'graph';
@@ -1001,24 +1011,152 @@ async function pollHeat() {
 }
 function bindMap() {
   for (const b of document.querySelectorAll('#view-mode button')) b.onclick = () => setMapMode(b.dataset.m, { fit: !S.map.view }).catch(() => {});
-  $('#map-grid').onchange = e => setGrid(e.target.value, e.target.value === 'h3' ? 3 : e.target.value === 'mgrs' ? 0 : undefined);
-  $('#map-res').oninput = e => setGrid(S.map.grid.kind, Number(e.target.value));
-  $('#map-points').onchange = e => { S.map.points = e.target.checked; S.map.view?.setPoints(S.map.points); };
-  $('#map-cluster').checked = !!S.map.cluster; $('#map-cluster').onchange = e => { S.map.cluster = e.target.checked; S.map.view?.setClustering(S.map.cluster); };
-  $('#map-links').onchange = e => { S.map.links = e.target.checked; S.map.dirty = true; lastMapSync = 0; };
+  $('#map-grid').onchange = e => { setGrid(e.target.value, e.target.value === 'h3' ? 3 : e.target.value === 'mgrs' ? 0 : undefined); syncLayerQuery(); };
+  $('#map-res').oninput = e => { setGrid(S.map.grid.kind, Number(e.target.value)); syncLayerQuery(); };
+  $('#map-points').onchange = e => { S.map.points = e.target.checked; S.map.view?.setPoints(S.map.points); syncLayerQuery(); refreshLayerChrome(); };
+  $('#map-cluster').checked = !!S.map.cluster; $('#map-cluster').onchange = e => { S.map.cluster = e.target.checked; S.map.view?.setClustering(S.map.cluster); syncLayerQuery(); refreshLayerChrome(); };
+  $('#map-links').onchange = e => { S.map.links = e.target.checked; S.map.dirty = true; lastMapSync = 0; syncLayerQuery(); refreshLayerChrome(); };
   $('#map-fit').onclick = () => S.map.view?.fitTo(S.selected.size ? [...S.selected].map(id => graph.hasNode(id) && geoCached(id, graph.getNodeAttribute(id, 'item'))).filter(Boolean) : geoNodesVisible(), true);
-  $('#map-basemap').onchange = async e => { await ensureMap(); await S.map.view.setBasemap(e.target.value); S.map.basemap = e.target.value; S.map.dirty = true; lastMapSync = 0; mapSync(); mapStatus(); };
-  $('#map-heat').onchange = e => { S.map.heat = e.target.checked; if (S.map.heat && S.map.grid.kind !== 'h3') setGrid('h3', S.map.config?.streamGeoResolution ?? 4); pollHeat(); };
+  $('#map-basemap').onchange = async e => { await ensureMap(); await S.map.view.setBasemap(e.target.value); S.map.basemap = e.target.value; S.map.dirty = true; lastMapSync = 0; mapSync(); mapStatus(); syncLayerQuery(); };
+  $('#map-heat').onchange = e => { S.map.heat = e.target.checked; if (S.map.heat && S.map.grid.kind !== 'h3') setGrid('h3', S.map.config?.streamGeoResolution ?? 4); pollHeat(); syncLayerQuery(); refreshLayerChrome(); };
+  const ports = $('#map-ports'); if (ports) ports.onchange = e => { S.map.ports = e.target.checked; syncLayerQuery(); refreshLayerChrome(); };
   setInterval(() => { if (S.map.heat) pollHeat(); }, Number(params.get('heatEvery')) || 2000);
 }
+function layerSnapshot() {
+  return { points: S.map.points !== false, links: S.map.links !== false, cluster: !!S.map.cluster, heat: !!S.map.heat, ports: !!S.map.ports, grid: { ...S.map.grid }, basemap: $('#map-basemap')?.value || S.map.basemap || 'auto', projection: S.map.projection === 'globe' ? 'globe' : 'flat', live: !!S.live };
+}
+function layerOpts() { return { streamGeo: !!S.map.config?.streamGeo, portsLoaded: !!S.map.config?.portsDataset }; }
+function adoptLayerFields(st) {
+  S.map.links = st.links !== false; $('#map-links').checked = S.map.links;
+  S.map.points = st.points !== false; $('#map-points').checked = S.map.points; S.map.view?.setPoints(S.map.points);
+  S.map.heat = !!st.heat; $('#map-heat').checked = S.map.heat;
+  S.map.cluster = !!st.cluster; $('#map-cluster').checked = S.map.cluster; S.map.view?.setClustering(S.map.cluster);
+  S.map.ports = !!st.ports; if ($('#map-ports')) $('#map-ports').checked = S.map.ports;
+  if (st.basemap && $('#map-basemap')) { $('#map-basemap').value = st.basemap; S.map.basemap = st.basemap; }
+  S.map.projection = st.projection === 'globe' ? 'globe' : 'flat';
+  syncProjButtons();
+}
+function syncProjButtons() {
+  const globe = S.map.projection === 'globe';
+  const flatBtn = $('#proj-flat'), globeBtn = $('#proj-globe');
+  if (!flatBtn || !globeBtn) return;
+  flatBtn.setAttribute('aria-pressed', globe ? 'false' : 'true');
+  globeBtn.setAttribute('aria-pressed', globe ? 'true' : 'false');
+  flatBtn.classList.toggle('on', !globe); globeBtn.classList.toggle('on', globe);
+}
+function syncLayerQuery() {
+  if (S.presenting || !location?.href) return;
+  const next = writeLayerUrl(location.href, layerSnapshot());
+  if (next.pathname + next.search !== location.pathname + location.search) history.replaceState(null, '', next.pathname + next.search + next.hash);
+}
+function refreshLayerChrome() {
+  const stats = S.map.view?.stats();
+  const snap = layerSnapshot();
+  const opts = layerOpts();
+  for (const entry of LAYER_CATALOG) {
+    const row = document.querySelector(`#layers-panel .layer-row[data-layer="${entry.id}"]`);
+    if (row && row.dataset.available !== '0') {
+      const deco = decorateRow(entry);
+      row.dataset.search = deco.search; row.title = deco.title;
+    }
+    const fresh = document.querySelector(`[data-fresh="${entry.id}"]`);
+    const count = document.querySelector(`[data-count="${entry.id}"]`);
+    const text = freshnessBadge(entry, { live: snap.live });
+    if (fresh) { fresh.textContent = text || ''; fresh.hidden = !text; }
+    if (count) {
+      const on = isLayerOn(entry, snap);
+      const badge = countBadge({ entry, on, count: drawnCount(entry, stats) });
+      count.textContent = badge || ''; count.hidden = !badge;
+    }
+  }
+  for (const id of ['streamgraph', 'public-osint', 'reference']) {
+    const el = document.querySelector(`[data-oncount="${id}"]`);
+    if (el) el.textContent = `${groupOnCount(id, snap, opts)} on`;
+  }
+}
+function applyLayerSearch(query) {
+  const q = String(query || '').trim().toLowerCase();
+  for (const row of document.querySelectorAll('#layers-panel .layer-row')) {
+    if (row.dataset.available === '0') { row.hidden = true; continue; }
+    row.hidden = q ? !(row.dataset.search || row.textContent || '').toLowerCase().includes(q) : false;
+  }
+  for (const extra of document.querySelectorAll('#layers-panel [data-layer-extra]')) {
+    const host = document.querySelector(`#layers-panel .layer-row[data-layer="${extra.dataset.layerExtra}"]`);
+    extra.hidden = !host || host.hidden || host.dataset.available === '0';
+  }
+  for (const group of document.querySelectorAll('#layers-panel .layer-group')) {
+    const rows = [...group.querySelectorAll('.layer-row')].filter(row => row.dataset.available !== '0');
+    group.hidden = q ? !rows.some(row => !row.hidden) : false;
+  }
+}
+function bindLayerChrome() {
+  refreshLayerChrome();
+  const search = $('#layers-search');
+  if (search) search.oninput = () => applyLayerSearch(search.value);
+  for (const header of document.querySelectorAll('#layers-panel .layer-group-h')) {
+    header.onclick = () => {
+      const open = header.getAttribute('aria-expanded') === 'true';
+      header.setAttribute('aria-expanded', open ? 'false' : 'true');
+      const panel = document.getElementById(header.getAttribute('aria-controls'));
+      if (panel) panel.hidden = open;
+    };
+  }
+  const flatBtn = $('#proj-flat'), globeBtn = $('#proj-globe');
+  if (flatBtn) flatBtn.onclick = () => setProjectionChoice('flat');
+  if (globeBtn) globeBtn.onclick = () => setProjectionChoice('globe');
+  const dismiss = $('#layers-notice-dismiss');
+  if (dismiss) dismiss.onclick = () => { $('#layers-notice').hidden = true; };
+  if (globeBtn) {
+    const sw = globeSwitch({ webgl: S.map.webgl !== false, projection: S.map.projection });
+    globeBtn.disabled = sw.disabled;
+    if (sw.disabled) globeBtn.title = sw.title;
+  }
+}
+async function setProjectionChoice(mode) {
+  if (mode === 'globe' && S.map.webgl === false) return;
+  S.map.projection = mode === 'globe' ? 'globe' : 'flat';
+  syncProjButtons();
+  if (S.map.view) S.map.view.setProjectionMode(S.map.projection);
+  syncLayerQuery();
+}
+async function applyInitialUrlLayers() {
+  if (!S.map.urlPending) return;
+  S.map.urlPending = false;
+  const url = urlLayerInput(params);
+  if (!url.hasLayers && url.proj == null) return;
+  const warnings = [];
+  const resolved = resolveMapPersistence({ saved: layerSnapshot(), url, webgl: S.map.webgl !== false, warnings });
+  if (params.get('res') != null && resolved.grid.kind !== 'none' && Number.isFinite(Number(params.get('res')))) resolved.grid.resolution = Number(params.get('res'));
+  S.map.layerWarnings = warnings;
+  const prevBasemap = $('#map-basemap')?.value;
+  adoptLayerFields(resolved);
+  setGrid(resolved.grid.kind, resolved.grid.resolution);
+  if (S.map.view) {
+    if (resolved.basemap && resolved.basemap !== prevBasemap) { await S.map.view.setBasemap(resolved.basemap); S.map.basemap = S.map.view.basemap; }
+    S.map.view.setProjectionMode(resolved.projection);
+    S.map.dirty = true; lastMapSync = 0; mapSync();
+  }
+  refreshLayerChrome();
+}
 async function initMap() {
+  S.map.webgl = detectWebGL();
   bindMap();
+  bindLayerChrome();
+  loadDisabledExternalLayers().catch(() => {});
   S.map.config = await api('/api/explore/geo/config').catch(() => null);
-  if (S.map.config?.streamGeo) $('#map-heat-row').hidden = false;
-  const g = params.get('grid'); if (g && ['h3', 'mgrs', 'none'].includes(g)) S.map.grid = { kind: g, resolution: Number(params.get('res') ?? (g === 'mgrs' ? 0 : 3)) };
-  else if (S.map.config?.defaultGrid && S.map.mode !== 'graph') S.map.grid = { ...S.map.config.defaultGrid };
+  if (S.map.config?.streamGeo) { $('#map-heat-row').hidden = false; $('#map-heat-row').dataset.available = '1'; }
+  if (S.map.config?.portsDataset) { const row = $('#map-ports-row'); if (row) { row.hidden = false; row.dataset.available = '1'; } }
+  const url = urlLayerInput(params);
+  S.map.urlPending = url.hasLayers || url.proj != null;
+  if (!url.hasLayers) {
+    const g = params.get('grid'); if (g && ['h3', 'mgrs', 'none'].includes(g)) S.map.grid = { kind: g, resolution: Number(params.get('res') ?? (g === 'mgrs' ? 0 : 3)) };
+    else if (S.map.config?.defaultGrid && S.map.mode !== 'graph') S.map.grid = { ...S.map.config.defaultGrid };
+  }
   setGrid(S.map.grid.kind, S.map.grid.resolution);
+  if (!params.get('view')) await applyInitialUrlLayers();
   if (S.map.mode !== 'graph') await setMapMode(S.map.mode, { fit: true }); else document.body.dataset.mode = 'graph';
+  refreshLayerChrome();
+  applyLayerSearch($('#layers-search')?.value || '');
 }
 window.__explore.setMapMode = setMapMode; window.__explore.setGrid = setGrid; window.__explore.ensureMap = ensureMap; window.__explore.mapSync = () => { lastMapSync = 0; mapSync(); };
 Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });

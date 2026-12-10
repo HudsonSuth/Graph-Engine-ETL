@@ -3,6 +3,7 @@
 // graph-only viewer stays as before. MapLibre itself is served unbundled from /explore/vendor/maplibre/ (its worker file
 // sits next to it). All graph state (visibility, time cut, selection, styles) stays in main.js; this module only draws.
 import { aggregate, gridGeoJSON, arc, GRID_RES, clampRes } from '../shared/geo.js';
+import { GLOBE_LOSS_NOTICE, projectionTypeAfterStyleLoad } from '../shared/layers.js';
 
 const ML_URL = '/explore/vendor/maplibre/maplibre-gl.mjs';
 let mlPromise = null;
@@ -36,6 +37,9 @@ export class MapView {
     this.hl = { selected: new Set(), nodes: new Set(), links: new Set(), any: false };
     this.images = new Set(); this.pendingImages = new Map(); this.basemap = null; this.ready = null; this.showLinks = true;
     this.metrics = { setDataMs: [], gridMs: 0, symbols: 0 };
+    this.webglOk = opts.webgl !== false;
+    this.projection = opts.projection === 'globe' && this.webglOk ? 'globe' : 'flat';
+    this._basemapBusy = false;
   }
   async init(mode = this.config.basemap || 'auto') {
     const style = await this.styleFor(mode);
@@ -43,9 +47,12 @@ export class MapView {
     this.map.addControl(new this.ml.NavigationControl({ showCompass: true }), 'top-right');
     this.map.addControl(new this.ml.ScaleControl({ unit: 'metric' }), 'bottom-left');
     this.map.on('styleimagemissing', e => (String(e.id).startsWith('cnt:') ? this.countImage(e.id) : this.loadImage(e.id)));
+    this.map.on('style.load', () => { if (!this._basemapBusy) this.reapplyProjection(); });
+    this.bindContextLoss();
     this.bindEvents();
     this.ready = new Promise(r => this.map.once('load', r)).then(() => this.addOverlays());
     await this.ready;
+    this.applyChosenProjection();
     return this;
   }
   async styleFor(mode) {
@@ -57,8 +64,46 @@ export class MapView {
   }
   async setBasemap(mode) {
     const style = await this.styleFor(mode);
-    await new Promise(r => { this.map.once('style.load', r); this.map.setStyle(style, { diff: false }); });
-    this.images.clear(); this.addOverlays();
+    const cam = this.safeCamera();
+    this._basemapBusy = true;
+    try {
+      await new Promise(r => { this.map.once('style.load', r); this.map.setStyle(style, { diff: false }); });
+      this.images.clear(); this.addOverlays();
+      // MapLibre resets projection with the style. Put the active one back (flat or globe).
+      this.reapplyProjection();
+    } finally { this._basemapBusy = false; }
+    if (cam) this.setCamera(cam);
+  }
+  /** User-facing flat | globe. Flat is Mercator. Globe uses this same map's native projection. */
+  setProjectionMode(mode) {
+    if (mode === 'globe' && this.webglOk === false) return false;
+    const cam = this.map ? this.safeCamera() : null;
+    this.projection = mode === 'globe' ? 'globe' : 'flat';
+    this.applyChosenProjection();
+    if (cam) this.setCamera(cam);
+    return true;
+  }
+  applyChosenProjection() {
+    if (!this.map?.setProjection) return;
+    try { this.map.setProjection({ type: this.projection === 'globe' ? 'globe' : 'mercator' }); } catch { /* the next style load applies it again */ }
+  }
+  reapplyProjection() {
+    if (!this.map?.setProjection) return;
+    try { this.map.setProjection({ type: projectionTypeAfterStyleLoad(this.projection) }); } catch { /* style is still swapping; setBasemap applies it after overlays */ }
+  }
+  safeCamera() { try { return this.getCamera(); } catch { return null; } }
+  bindContextLoss() {
+    const fire = ev => { if (this.projection === 'globe') ev?.preventDefault?.(); this.onContextLost(); };
+    this.map?.on?.('webglcontextlost', fire);
+    try { this.map?.getCanvas?.()?.addEventListener?.('webglcontextlost', fire); } catch { /* canvas not ready */ }
+  }
+  onContextLost() {
+    if (this.projection !== 'globe') return;
+    const cam = this.safeCamera();
+    this.projection = 'flat';
+    try { this.applyChosenProjection(); } catch { /* the context is already gone; the next style load stays flat */ }
+    if (cam) try { this.setCamera(cam); } catch { /* camera is kept on the object when the map can accept it */ }
+    this.onNotice?.(GLOBE_LOSS_NOTICE);
   }
   addOverlays() {
     const m = this.map, C = this.colors;
@@ -213,6 +258,11 @@ export class MapView {
   }
   project(lon, lat) { const p = this.map.project([lon, lat]); return [p.x, p.y]; }
   resize() { this.map?.resize(); }
-  stats() { return { basemap: this.basemap, fellBack: !!this.fellBack, points: this.nodes.length, links: this.showLinks ? this.links.length : 0, cells: this.gridResult?.cells.length || 0, grid: this.grid, symbols: this.images.size, setDataMs: this.metrics.setDataMs.at(-1) ?? null, gridMs: this.metrics.gridMs, layers: LAYERS.filter(l => this.map.getLayer(l)) }; }
+  stats() {
+    let clusters = null;
+    if (this.clusterOn) { try { clusters = this.renderedClusters().length; } catch { clusters = null; } }
+    const heatCells = this.heatOn && this.heat?.counts ? Object.keys(this.heat.counts).length : (this.heatOn ? 0 : null);
+    return { basemap: this.basemap, fellBack: !!this.fellBack, projection: this.projection, points: this.nodes.length, links: this.showLinks ? this.links.length : 0, cells: this.gridResult?.cells.length || 0, clusters, heatCells, grid: this.grid, symbols: this.images.size, setDataMs: this.metrics.setDataMs.at(-1) ?? null, gridMs: this.metrics.gridMs, layers: LAYERS.filter(l => this.map.getLayer(l)) };
+  }
 }
 export async function createMap(opts) { const ml = await loadMapLibre(); return new MapView(ml, opts).init(opts.basemap); }
