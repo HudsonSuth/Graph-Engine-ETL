@@ -5,6 +5,10 @@
 import { aggregate, gridGeoJSON, arc, GRID_RES, clampRes } from '../shared/geo.js';
 import { GLOBE_LOSS_NOTICE, projectionTypeAfterStyleLoad } from '../shared/layers.js';
 import { brokenOsint, itemsToFeatures, osintGeomLayerId, osintSourceId } from '../shared/osint.js';
+import {
+  CONVERGENCE_FILL_ID, CONVERGENCE_LINE_ID, CONVERGENCE_SOURCE_ID, brokenConvergence,
+  computeConvergence, convergenceCard, convergenceGeoJSON,
+} from '../shared/convergence.js';
 
 const ML_URL = '/explore/vendor/maplibre/maplibre-gl.mjs';
 let mlPromise = null;
@@ -38,6 +42,7 @@ export class MapView {
     this.hl = { selected: new Set(), nodes: new Set(), links: new Set(), any: false };
     this.images = new Set(); this.pendingImages = new Map(); this.basemap = null; this.ready = null; this.showLinks = true;
     this.osintData = new Map(); this.osintPaintIds = [];
+    this.convergenceFlags = []; this.convergencePointer = false;
     this.metrics = { setDataMs: [], gridMs: 0, symbols: 0 };
     this.webglOk = opts.webgl !== false;
     this.projection = opts.projection === 'globe' && this.webglOk ? 'globe' : 'flat';
@@ -127,7 +132,7 @@ export class MapView {
       'circle-radius': ['step', ['get', 'point_count'], 14, 10, 18, 50, 23, 200, 28, 1000, 34, 10000, 42], 'circle-stroke-color': ['case', ['>', ['get', 'sel'], 0], C.select, 'rgba(255,255,255,0.85)'], 'circle-stroke-width': ['case', ['>', ['get', 'sel'], 0], 4, 1.5] } });
     m.addLayer({ id: 'sg-cl-count', type: 'symbol', source: 'sg-cl', filter: ['has', 'point_count'], layout: { ...vis(on), 'icon-image': ['concat', 'cnt:', ['get', 'point_count_abbreviated']], 'icon-allow-overlap': true, 'icon-ignore-placement': true } });
     m.addLayer({ id: 'sg-cl-point', type: 'circle', source: 'sg-cl', filter: ['!', ['has', 'point_count']], layout: vis(on), paint: { 'circle-radius': ['get', 'r'], 'circle-color': ['get', 'color'], 'circle-stroke-color': ['case', ['==', ['get', 's'], 1], C.select, ['get', 'border']], 'circle-stroke-width': ['case', ['==', ['get', 's'], 1], 3, 1] } });
-    this.flush(); this.applyHighlight(); this.applyDim(); this.applyClusterVisibility(); this.mountOsintLayers();
+    this.flush(); this.applyHighlight(); this.applyDim(); this.applyClusterVisibility(); this.mountOsintLayers(); this.mountConvergence();
   }
   /** Turn point clustering on or off (graph selection stays coordinated: clusters holding selected nodes are ringed). */
   setClustering(on, { radius } = {}) {
@@ -176,6 +181,11 @@ export class MapView {
     }
     const hit = m.queryRenderedFeatures(e.point, { layers: ['sg-nodes', 'sg-nodes-sym'].filter(l => m.getLayer(l)) }).find(f => this.showPoints !== false || m.getFeatureState({ source: 'sg-nodes', id: f.id }).hl); // hidden points are not clickable
       if (hit) return this.onSelect(hit.properties.id, add(e));
+      const convLayers = [CONVERGENCE_FILL_ID, CONVERGENCE_LINE_ID].filter(id => m.getLayer(id));
+      if (convLayers.length && m.queryRenderedFeatures) {
+        const conv = m.queryRenderedFeatures(e.point, { layers: convLayers })[0];
+        if (conv?.properties?.cell) { this.onConvergence?.(conv.properties.cell); return; }
+      }
       const cell = this.grid.kind !== 'none' && m.getLayer('sg-grid-fill') ? m.queryRenderedFeatures(e.point, { layers: ['sg-grid-fill'] })[0] : null;
       if (cell) return this.selectCell(cell.properties.cell, add(e));
       this.onSelect(null, false);
@@ -243,6 +253,57 @@ export class MapView {
     if (!m.getLayer(fillId)) m.addLayer({ id: fillId, type: 'fill', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.25 } });
     if (!m.getLayer(lineId)) m.addLayer({ id: lineId, type: 'line', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'line-color': '#0284c7', 'line-width': 1.2 } });
     for (const id of [pointId, fillId, lineId]) if (!this.osintPaintIds.includes(id)) this.osintPaintIds.push(id);
+  }
+  /** Read-only H3 convergence overlay. Never written into sg-nodes or sg-links unless the wrong build is on. */
+  evaluateConvergence(input) { return computeConvergence(input); }
+  describeConvergence(flag) { return convergenceCard(flag); }
+  setConvergence(flags) {
+    const m = this.map; if (!m) return;
+    this.convergenceFlags = Array.isArray(flags) ? flags : [];
+    const collection = convergenceGeoJSON(this.convergenceFlags);
+    if (brokenConvergence()) {
+      const src = m.getSource('sg-nodes');
+      const prev = src?.data?.features || [];
+      src?.setData({ type: 'FeatureCollection', features: prev.concat(collection.features) });
+      return;
+    }
+    let src = m.getSource(CONVERGENCE_SOURCE_ID);
+    if (!src) {
+      m.addSource(CONVERGENCE_SOURCE_ID, { type: 'geojson', data: collection });
+      src = m.getSource(CONVERGENCE_SOURCE_ID);
+      this.addConvergenceLayers();
+    }
+    src?.setData(collection);
+  }
+  addConvergenceLayers() {
+    const m = this.map; if (!m || brokenConvergence()) return;
+    if (!m.getLayer(CONVERGENCE_FILL_ID)) m.addLayer({
+      id: CONVERGENCE_FILL_ID, type: 'fill', source: CONVERGENCE_SOURCE_ID,
+      paint: { 'fill-color': ['match', ['get', 'priority'], 'critical', '#e11d48', '#f59e0b'], 'fill-opacity': 0.2 },
+    });
+    if (!m.getLayer(CONVERGENCE_LINE_ID)) m.addLayer({
+      id: CONVERGENCE_LINE_ID, type: 'line', source: CONVERGENCE_SOURCE_ID,
+      paint: {
+        'line-color': ['match', ['get', 'priority'], 'critical', '#be123c', '#d97706'],
+        'line-width': ['match', ['get', 'priority'], 'critical', 3, 2],
+      },
+    });
+    if (this.convergencePointer || typeof m.on !== 'function') return;
+    this.convergencePointer = true;
+    const enter = event => {
+      const props = event.features?.[0]?.properties;
+      if (!props || !m.getCanvas) return;
+      m.getCanvas().style.cursor = 'pointer';
+      this.tip(event.lngLat, `H3 ${props.cell} · ${props.priority} · score ${props.score}`);
+    };
+    const leave = () => { m.getCanvas().style.cursor = ''; this.popup?.remove(); };
+    m.on('mouseenter', CONVERGENCE_FILL_ID, enter);
+    m.on('mouseleave', CONVERGENCE_FILL_ID, leave);
+  }
+  mountConvergence() {
+    const m = this.map; if (!m) return;
+    if (!this.convergenceFlags?.length && !m.getSource(CONVERGENCE_SOURCE_ID)) return;
+    this.setConvergence(this.convergenceFlags || []);
   }
   mountOsintLayers() {
     const m = this.map; if (!m) return;

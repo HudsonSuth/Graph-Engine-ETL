@@ -95,6 +95,9 @@ body.presenting #map .maplibregl-ctrl-top-right { display: none; }
 .osint-list ul { margin: 2px 0 6px; padding-left: 16px; }
 .osint-card { font-size: 12px; border: 1px solid var(--dim); border-radius: 6px; padding: 6px; margin: 4px 0; }
 .osint-untrusted { font-weight: 700; margin: 4px 0; }
+.convergence-note { margin: 2px 0 4px; }
+.convergence-row { display: block; width: 100%; background: transparent; border: 0; color: inherit; text-align: left; cursor: pointer; font: inherit; padding: 2px 0; }
+.convergence-row:hover, .convergence-row[aria-current="true"] { text-decoration: underline; }
 .osint-approximate { font-weight: 700; margin: 4px 0; }
 .osint-extract-bar { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 .osint-title { background: none; border: 0; color: inherit; padding: 0; text-align: left; cursor: pointer; }

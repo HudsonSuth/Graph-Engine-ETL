@@ -189,8 +189,11 @@ test('A-L7 toggles are labeled checkboxes and group headers expose expanded stat
   for (const id of ['map-points', 'map-links', 'map-cluster', 'map-heat']) {
     assert.match(mapSection, new RegExp(`<label[\\s\\S]*?<input type="checkbox" id="${id}"`));
   }
-  assert.equal((mapSection.match(/aria-expanded="true"/g) || []).length, 3);
+  assert.equal((mapSection.match(/aria-expanded="true"/g) || []).length, 4);
   assert.match(mapSection, /aria-controls="layers-streamgraph"/);
+  assert.match(mapSection, /aria-controls="layers-convergence"/);
+  assert.match(mapSection, /<label[\s\S]*?<input type="checkbox" id="convergence-toggle">/);
+  assert.match(mapSection, /<label[\s\S]*?<input type="checkbox" id="convergence-graph">/);
   assert.match(mapSection, /aria-label="Filter layers"/);
   assert.match(mapSection, /role="group" aria-label="Map projection"/);
   const model = panelModel();

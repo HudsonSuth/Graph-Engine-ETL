@@ -41,7 +41,7 @@ const S = {
   styleUrl: null, currentView: null, presenting: false, present: null,
   // entity resolution (SPEC §21): 'all' | 'records' | 'entities'; recEntity = record id -> entity id (from RESOLVES_TO links)
   // map viewer (SPEC §22): mode graph | map | split; the MapLibre bundle loads on first use
-  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null, osintStatus: {}, externalEnabled: true },
+  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null, osintStatus: {}, externalEnabled: true, convergence: null, convergenceCell: null, convergenceDrawn: false },
   osintPick: new Set(),
   er: { enabled: false, view: params.get('er') || 'all', possible: true, recEntity: new Map(), proj: new Set(), dirty: true, token: 0 },
 };
@@ -936,6 +936,7 @@ function mapSync() {
   if (S.map.links) graph.forEachEdge((e, a, s, t) => { if (links.length >= 30000 || renderer.getEdgeState(e).isHidden) return; const gs = pos.get(s), gt = pos.get(t); if (gs && gt && s !== t) links.push({ id: e, a: gs, b: gt, color: a.color, width: Math.max(0.6, Math.min(4, a.size || 1)), dashed: !!a.dashed }); });
   S.map.view.showLinks = S.map.links; S.map.view.setData(nodes, links);
   mapHighlight(); mapStatus();
+  syncConvergence();
 }
 function mapHighlight() {
   S.map.hlDirty = false; if (!S.map.view) return;
@@ -967,6 +968,7 @@ async function ensureMap() {
       onCellSelect: (ids, add, cell) => { if (!add) S.selected.clear(); for (const id of ids) if (graph.hasNode(id)) S.selected.add(id); S.pathIds = null; applyHighlight(); $('#map-cell').textContent = `${cell.kind.toUpperCase()} ${cell.cell}: ${cell.count} node${cell.count === 1 ? '' : 's'} selected`; },
       onNotice: message => { S.map.projection = 'flat'; syncProjButtons(); const box = $('#layers-notice'); if (!box) return; $('#layers-notice-text').textContent = message; box.hidden = false; syncLayerQuery(); },
       onOsint: item => showOsintCard(item),
+      onConvergence: cell => showConvergenceCard(cell),
     });
     v.onMove = () => { document.body.dataset.mapMoved = String(Date.now()); };
     v.uiWrong = !!S.core?.config?.scaleUiWrong; v.setClustering(S.map.cluster);
@@ -1150,12 +1152,19 @@ function bindLayerChrome() {
     const box = document.getElementById(entry.control);
     if (box) box.onchange = () => { syncLayerQuery(); syncOsintLayers(); };
   }
+  const conv = $('#convergence-toggle');
+  const convRes = $('#convergence-res');
+  const convGraph = $('#convergence-graph');
+  const onConv = () => { onConvergenceToggle().catch(() => {}); };
+  if (conv) conv.onchange = onConv;
+  if (convRes) convRes.onchange = onConv;
+  if (convGraph) convGraph.onchange = onConv;
 }
 let osintToken = 0;
 async function syncOsintLayers() {
   const token = ++osintToken;
   const note = $('#osint-disabled');
-  if (S.map.externalEnabled === false) { if (note) note.hidden = false; return; }
+  if (S.map.externalEnabled === false) { if (note) note.hidden = false; syncConvergence(); return; }
   const toggled = osintToggles();
   for (const entry of LAYER_CATALOG) {
     if (entry.origin !== 'external' || entry.kind !== 'toggle') continue;
@@ -1177,6 +1186,7 @@ async function syncOsintLayers() {
   }
   renderOsintList();
   refreshLayerChrome();
+  syncConvergence();
 }
 function repaintOsint() {
   const toggled = osintToggles();
@@ -1186,6 +1196,7 @@ function repaintOsint() {
     if (body && S.map.view) S.map.view.setOsint(entry.id, filterOsintByTime(body.items || [], S.timeCut));
   }
   renderOsintList();
+  syncConvergence();
 }
 function osintFullItem(layerId, itemId) {
   return (S.map.osintStatus?.[layerId]?.items || []).find(item => item.itemId === itemId) || null;
@@ -1236,6 +1247,148 @@ async function refreshPromoted(result) {
   if (S.map.view) { lastMapSync = 0; mapSync(); }
   const n = result?.entities?.length || 0;
   toast(n ? `Accepted ${n} ${n === 1 ? 'entity' : 'entities'} into the graph` : 'Accepted into the graph');
+}
+function convergenceOn() { return !!$('#convergence-toggle')?.checked; }
+function convergenceGraphNodes() {
+  if (!$('#convergence-graph')?.checked || !renderer?.getNodeState) return [];
+  const nodes = [];
+  graph.forEachNode((id, attrs) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    const g = geoCached(id, attrs.item);
+    if (!g) return;
+    const t = itemTime(attrs.item);
+    nodes.push({ itemId: id, title: displayLabel(attrs.item), time: t == null ? null : new Date(t).toISOString(), lat: g.lat, lon: g.lon, origin: 'own' });
+  });
+  return nodes;
+}
+async function onConvergenceToggle() {
+  if (convergenceOn() && !S.map.view) await ensureMap();
+  syncConvergence();
+}
+function syncConvergence() {
+  const on = convergenceOn();
+  if (!on) {
+    if (!S.map.convergenceDrawn && !S.map.convergenceCell) return;
+    S.map.convergence = { flags: [], ran: false };
+    S.map.convergenceCell = null;
+    S.map.convergenceSig = null;
+    if (S.map.convergenceDrawn) { S.map.view?.setConvergence([]); S.map.convergenceDrawn = false; }
+    renderConvergence();
+    return;
+  }
+  const view = S.map.view;
+  if (!view?.evaluateConvergence) return;
+  const toggled = osintToggles();
+  const externalOn = S.map.externalEnabled !== false;
+  const enabled = {};
+  const byLayer = {};
+  for (const [id, status] of Object.entries(S.map.osintStatus || {})) byLayer[id] = status?.items || [];
+  for (const [id, checked] of Object.entries(toggled)) enabled[id] = externalOn && checked === true;
+  const result = view.evaluateConvergence({
+    on: true,
+    byLayer,
+    enabled,
+    graphNodes: convergenceGraphNodes(),
+    includeGraph: !!$('#convergence-graph')?.checked,
+    resolution: Number($('#convergence-res')?.value),
+    now: Date.now(),
+    timeCut: S.timeCut,
+    sliderStart: S.timeCut == null ? null : tMin,
+  });
+  const sig = (result.flags || []).map(flag => `${flag.cell}:${flag.priority}:${flag.score}:${flag.eventCount}:${(flag.groups || []).map(group => group.items.map(item => `${item.itemId}:${item.time}:${item.title}`).join(',')).join(';')}`).join('|');
+  S.map.convergence = result;
+  S.map.convergenceDrawn = true;
+  if (sig === S.map.convergenceSig) return;
+  S.map.convergenceSig = sig;
+  view.setConvergence(result.flags);
+  if (S.map.convergenceCell && !result.flags.some(flag => flag.cell === S.map.convergenceCell)) S.map.convergenceCell = null;
+  renderConvergence();
+  paintConvergenceCard();
+}
+function renderConvergence() {
+  const host = $('#convergence-list');
+  const badge = document.querySelector('[data-oncount="convergence"]');
+  const on = convergenceOn();
+  const flags = on ? (S.map.convergence?.flags || []) : [];
+  if (badge) badge.textContent = on ? `${flags.length} flagged` : 'off';
+  if (!host) return;
+  host.replaceChildren();
+  if (!on) { host.hidden = true; hideConvergenceCard(); return; }
+  host.hidden = false;
+  if (!flags.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No flagged cells';
+    host.append(empty);
+    return;
+  }
+  const list = document.createElement('ul');
+  for (const flag of flags) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'convergence-row';
+    btn.textContent = `${flag.priority} · score ${flag.score} · ${flag.cell}`;
+    if (S.map.convergenceCell === flag.cell) btn.setAttribute('aria-current', 'true');
+    btn.onclick = () => { S.map.convergenceCell = flag.cell; renderConvergence(); paintConvergenceCard(); };
+    li.append(btn);
+    list.append(li);
+  }
+  host.append(list);
+}
+function hideConvergenceCard() {
+  const box = $('#convergence-card');
+  if (!box) return;
+  box.hidden = true;
+  box.replaceChildren();
+}
+function showConvergenceCard(cell) {
+  S.map.convergenceCell = cell;
+  renderConvergence();
+  paintConvergenceCard();
+}
+function paintConvergenceCard() {
+  const box = $('#convergence-card');
+  const flag = (S.map.convergence?.flags || []).find(row => row.cell === S.map.convergenceCell);
+  if (!box || !flag || !S.map.view?.describeConvergence) { if (!flag) hideConvergenceCard(); return; }
+  const card = S.map.view.describeConvergence(flag);
+  box.hidden = false;
+  box.replaceChildren();
+  const title = document.createElement('strong');
+  title.textContent = `H3 ${card.cell}`;
+  const meta = document.createElement('p');
+  meta.textContent = `${card.priority} · score ${card.score}`;
+  box.append(title, meta);
+  if (card.externalLabel) {
+    const external = document.createElement('p');
+    external.className = 'osint-untrusted';
+    external.textContent = card.externalLabel;
+    box.append(external);
+  }
+  if (card.trust) {
+    const trust = document.createElement('p');
+    trust.className = 'osint-untrusted';
+    trust.textContent = card.trust;
+    box.append(trust);
+  }
+  for (const group of card.groups || []) {
+    const heading = document.createElement('p');
+    heading.textContent = group.label;
+    box.append(heading);
+    const list = document.createElement('ul');
+    for (const item of group.items || []) {
+      const li = document.createElement('li');
+      li.textContent = [item.title, item.time].filter(Boolean).join(' · ');
+      if (item.locationLabel) {
+        const where = document.createElement('div');
+        where.className = 'osint-approximate';
+        where.textContent = item.locationLabel;
+        li.append(where);
+      }
+      list.append(li);
+    }
+    box.append(list);
+  }
 }
 function showOsintCard(item) {
   const card = openExternalCard(item, S.selected).card;
