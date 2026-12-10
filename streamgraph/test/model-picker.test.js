@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHarness, createProviderModel, xaiAsOpenAI, HOSTED_PRESETS } from '../src/llm/index.js';
 import { defaultModels } from '../src/llm/config.js';
-import { discoverOllama, planFallback, presentModels, CONNECT_PRESETS } from '../src/llm/model-picker.js';
+import { discoverOllama, isEmbedModelName, planFallback, presentModels, CONNECT_PRESETS } from '../src/llm/model-picker.js';
 import { handleExploreModels } from '../explore/server/models-api.js';
 import { createExplore, loadConfig } from '../explore/server/app.js';
 import { extractArticles } from '../src/article-extract/extract.js';
@@ -299,6 +299,113 @@ test('Explore mounts GET /api/explore/models', async () => {
   const body = JSON.parse(res.body);
   assert.equal(body.backupPolicy, 'ask-first');
   assert.equal(body.ollamaLocal.defaultMissing, true);
+});
+
+test('embedding model names are detected and are not chat fallbacks', () => {
+  for (const name of ['nomic-embed-text:latest', 'NOMIC-EMBED-TEXT', 'mxbai-embed-large', 'snowflake-arctic-embed:latest', 'text-embedding-3-small', 'jina-embeddings-v2', 'all-minilm:latest', 'bge-m3:latest', 'e5-large-v2', 'intfloat/multilingual-e5-large', 'gte-large', 'embeddinggemma:latest']) {
+    assert.equal(isEmbedModelName(name), true, name);
+  }
+  for (const name of ['qwen3:8b', 'llama3.2:3b', 'grok-4', 'gpt-4.1', 'claude-sonnet-4-5', 'gemini-2.5-flash']) {
+    assert.equal(isEmbedModelName(name), false, name);
+  }
+  assert.equal(isEmbedModelName({ kind: 'embed', model: 'custom-vectors' }), true);
+  assert.equal(isEmbedModelName({ kind: 'chat', model: 'qwen3:8b' }), false);
+  for (const preset of CONNECT_PRESETS) {
+    for (const model of preset.models || []) assert.equal(isEmbedModelName(model.id), false, model.id);
+  }
+  const cfg = defaultModels();
+  cfg.models['tagged-embed'] = { provider: 'ollama', kind: 'chat', model: 'bge-m3:latest', baseURL: 'http://127.0.0.1:11434', transport: 'inproc', locality: 'local' };
+  cfg.backupPolicy = 'local-only';
+  cfg.backupModels = ['nomic-embed', 'tagged-embed'];
+  const discovery = { reachable: true, models: [{ name: 'nomic-embed-text:latest', kind: 'embed' }, { name: 'bge-m3:latest', kind: 'embed' }, { name: 'qwen3:8b', kind: 'chat' }] };
+  const plan = planFallback({ cfg, requested: 'local-llama', discovery });
+  assert.equal(plan.policy, 'local-only');
+  assert.equal(plan.action, 'ask');
+  assert.equal(plan.model, null);
+  assert.deepEqual(plan.candidates, []);
+  const shown = presentModels(cfg, { discovery });
+  const local = shown.view.groups.find(group => group.id === 'local');
+  assert.equal(local.models.some(model => model.name === 'nomic-embed' || model.name === 'tagged-embed' || model.model === 'bge-m3:latest'), false);
+  assert.equal(shown.models.find(model => model.name === 'tagged-embed').kind, 'embed');
+  assert.equal(shown.ollamaLocal.models.find(model => model.name === 'nomic-embed-text:latest').kind, 'embed');
+  assert.ok(local.models.some(model => model.name === 'installed:qwen3:8b'));
+});
+
+test('embedding tags are left out of the chat picker and cannot become the chat default', async () => {
+  const tags = ['nomic-embed-text:latest', 'bge-m3:latest', 'all-minilm:latest', 'mxbai-embed-large', 'qwen3:8b', 'llama3.2:3b'];
+  const { dataDir, ex } = boot({ tags });
+  const before = readFileSync(join(dataDir, 'models.json'), 'utf8');
+  const call = await listen(ex);
+  const res = await call('GET', '/api/explore/models');
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.body.ollamaLocal.models.filter(model => model.kind === 'chat').map(model => model.name), ['qwen3:8b', 'llama3.2:3b']);
+  assert.equal(res.body.ollamaLocal.models[0].name, 'nomic-embed-text:latest');
+  assert.equal(res.body.ollamaLocal.models[0].kind, 'embed');
+  const local = res.body.view.groups.find(group => group.id === 'local');
+  const offered = local.models.map(model => model.model || model.name);
+  for (const embed of ['nomic-embed-text:latest', 'nomic-embed-text', 'bge-m3:latest', 'all-minilm:latest', 'mxbai-embed-large']) {
+    assert.equal(offered.includes(embed), false, embed);
+  }
+  assert.ok(local.models.some(model => model.name === 'installed:qwen3:8b'));
+  assert.equal(res.body.models.some(model => model.name === 'nomic-embed' && model.kind === 'embed'), true);
+  const refused = await call('POST', '/api/explore/models', { action: 'use-installed', model: 'nomic-embed-text:latest', saveDefault: true });
+  assert.equal(refused.status, 400);
+  assert.equal(refused.body.error, 'nomic-embed-text:latest is an embedding model and cannot be used for chat or entity extraction. Pick a chat model such as qwen3:8b or llama3.2:3b.');
+  const also = await call('POST', '/api/explore/models', { action: 'use-installed', model: 'bge-m3:latest' });
+  assert.equal(also.status, 400);
+  assert.match(also.body.error, /bge-m3:latest is an embedding model/);
+  const asDefault = await call('PUT', '/api/explore/models/default', { chat: 'nomic-embed' });
+  assert.equal(asDefault.status, 400);
+  assert.match(asDefault.body.error, /nomic-embed-text is an embedding model and cannot be used for chat or entity extraction/);
+  const added = await call('POST', '/api/explore/models', { action: 'upsert', preset: 'openai', model: 'text-embedding-3-small', name: 'embed-chat', saveDefault: true });
+  assert.equal(added.status, 400);
+  assert.match(added.body.error, /text-embedding-3-small is an embedding model/);
+  assert.equal(readFileSync(join(dataDir, 'models.json'), 'utf8'), before);
+  const chat = await call('POST', '/api/explore/models', { action: 'use-installed', model: 'qwen3:8b', saveDefault: true });
+  assert.equal(chat.status, 200);
+  assert.equal(chat.body.models.find(model => model.model === 'qwen3:8b').kind, 'chat');
+  assert.equal(chat.body.defaults.chat, chat.body.models.find(model => model.model === 'qwen3:8b').name);
+});
+
+test('paid and hosted presets offer curated model ids, and a picked Grok model stays remote', async () => {
+  const env = { XAI_API_KEY: 'configured-for-status' };
+  const { dataDir, ex } = boot({ env });
+  const call = await listen(ex);
+  const listed = await call('GET', '/api/explore/models');
+  assert.equal(listed.status, 200);
+  const expectIds = {
+    xai: ['grok-4', 'grok-4-fast-non-reasoning', 'grok-4-fast-reasoning', 'grok-3', 'grok-3-mini'],
+    openai: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano', 'gpt-4o', 'gpt-4o-mini', 'o4-mini'],
+    anthropic: ['claude-sonnet-4-5', 'claude-haiku-4-5', 'claude-opus-4-1', 'claude-3-7-sonnet-latest'],
+    'google-genai': ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite'],
+    mistralai: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest'],
+  };
+  for (const [id, models] of Object.entries(expectIds)) {
+    const preset = listed.body.presets.find(item => item.id === id);
+    assert.ok(preset, id);
+    assert.deepEqual(preset.models.map(model => model.id), models);
+    assert.ok(preset.models.every(model => model.label));
+  }
+  for (const id of ['openrouter', 'nvidia', 'together', 'fireworks', 'deepinfra', 'inference', 'groq']) {
+    const preset = listed.body.presets.find(item => item.id === id);
+    assert.ok(preset.models.length >= 2, id);
+    assert.ok(preset.models.every(model => model.id && model.label), id);
+  }
+  assert.deepEqual(listed.body.presets.find(item => item.id === 'ollama').models, []);
+  assert.deepEqual(listed.body.presets.find(item => item.id === 'custom-hosted').models, []);
+  const xai = listed.body.presets.find(item => item.id === 'xai');
+  const saved = await call('POST', '/api/explore/models', { action: 'upsert', preset: 'xai', model: xai.models[0].id, name: 'grok', saveDefault: true });
+  assert.equal(saved.status, 200);
+  const paid = saved.body.models.find(model => model.name === 'grok');
+  assert.equal(paid.model, 'grok-4');
+  assert.equal(paid.keyRef, 'env:XAI_API_KEY');
+  assert.equal(paid.locality, 'remote');
+  assert.equal(paid.tier, 'paid');
+  assert.equal(saved.body.defaults.chat, 'grok');
+  const file = readFileSync(join(dataDir, 'models.json'), 'utf8');
+  assert.equal(file.includes('configured-for-status'), false);
+  assert.equal(JSON.stringify(saved.body).includes('configured-for-status'), false);
+  assert.equal(JSON.stringify(saved.body).includes('apiKey'), false);
 });
 
 test('xAI Grok uses ChatOpenAI at api.x.ai and the xai provider stays ChatXAI when that package is installed', async () => {

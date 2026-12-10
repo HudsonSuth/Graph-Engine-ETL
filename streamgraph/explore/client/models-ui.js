@@ -1,4 +1,12 @@
 // Models / Brain picker. Plain text only: model names and presets go through textContent.
+// Embedding-only names mirror isEmbedModelName in src/llm/model-picker.js. This file stays free of Node imports.
+const EMBED_NAME = /embed(?:ding)?|bge-|e5-|all-minilm|snowflake-arctic-embed|mxbai-embed|nomic-embed|text-embedding|jina-embeddings|gte-/i;
+const CUSTOM_MODEL = '__custom__';
+
+function embedListed(model) {
+  if (!model || model.kind === 'embed') return true;
+  return EMBED_NAME.test(`${model.model || ''}\n${model.name || ''}\n${model.id || ''}`);
+}
 function el(tag, text, className) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -26,6 +34,7 @@ function addOptions(select, state) {
     const block = document.createElement('optgroup');
     block.label = group.label || group.id;
     for (const model of group.models || []) {
+      if (embedListed(model)) continue;
       const option = el('option', model.label || model.name);
       option.value = model.name;
       if (model.name === current) option.selected = true;
@@ -74,13 +83,26 @@ export function renderModelStrip(host, state, handlers = {}) {
 }
 
 function fillPresetSelect(select, presets, tier) {
+  const current = select.value;
   select.replaceChildren();
+  const ids = [];
   for (const preset of presets || []) {
     if (preset.tier !== tier) continue;
     const option = el('option', preset.label);
     option.value = preset.id;
     select.append(option);
+    ids.push(preset.id);
   }
+  select.value = ids.includes(current) ? current : (ids[0] || '');
+}
+
+function setShown(node, shown) {
+  node.hidden = shown !== true;
+  node.disabled = shown !== true;
+}
+
+function typedModel(preset) {
+  return !preset || preset.tier === 'local' || preset.customURL || !(preset.models || []).length;
 }
 
 function keyLine(preset, keyRef) {
@@ -122,7 +144,7 @@ export function renderModelsPanel(host, state, handlers = {}) {
   if (ollama?.defaultMissing) {
     host.append(el('p', `${ollama.defaultModel} is not installed. Pick an installed model below. Nothing is downloaded.`));
   }
-  const unsaved = (ollama?.models || []).filter(item => !item.saved);
+  const unsaved = (ollama?.models || []).filter(item => !item.saved && !embedListed(item));
   if (unsaved.length) {
     host.append(el('p', 'Installed on this computer', 'model-group'));
     for (const item of unsaved) {
@@ -156,7 +178,7 @@ export function renderModelsPanel(host, state, handlers = {}) {
   multi.size = 4;
   multi.setAttribute('aria-label', 'Backup model list');
   for (const item of state?.models || []) {
-    if (item.kind && item.kind !== 'chat') continue;
+    if (embedListed(item) || (item.kind && item.kind !== 'chat')) continue;
     const option = el('option', `${item.label || item.name} · ${item.locality === 'remote' ? 'Remote' : 'Local'}`);
     option.value = item.name;
     option.selected = picked.includes(item.name);
@@ -174,6 +196,8 @@ export function renderModelsPanel(host, state, handlers = {}) {
   }
   const preset = document.createElement('select');
   preset.setAttribute('aria-label', 'Provider');
+  const modelPick = document.createElement('select');
+  modelPick.setAttribute('aria-label', 'Model choice');
   const modelId = document.createElement('input');
   modelId.type = 'text';
   modelId.placeholder = 'model id';
@@ -188,33 +212,71 @@ export function renderModelsPanel(host, state, handlers = {}) {
   keyRef.setAttribute('aria-label', 'keyRef');
   keyRef.autocomplete = 'off';
   const status = el('p', '', 'muted');
+  let shownPreset = '';
+  const fillModelChoices = chosen => {
+    modelPick.replaceChildren();
+    if (typedModel(chosen)) {
+      setShown(modelPick, false);
+      setShown(modelId, true);
+      modelId.value = '';
+      modelId.placeholder = chosen?.id === 'ollama' ? 'Ollama tag, such as qwen3:8b' : 'model id';
+      return;
+    }
+    for (const model of chosen.models) {
+      if (embedListed(model)) continue;
+      const option = el('option', model.label || model.id);
+      option.value = model.id;
+      modelPick.append(option);
+    }
+    const custom = el('option', 'Custom model id…');
+    custom.value = CUSTOM_MODEL;
+    modelPick.append(custom);
+    const first = chosen.models.find(model => !embedListed(model));
+    modelPick.value = first?.id || CUSTOM_MODEL;
+    setShown(modelPick, true);
+    setShown(modelId, modelPick.value === CUSTOM_MODEL);
+    modelId.value = '';
+  };
   const sync = () => {
     fillPresetSelect(preset, state?.presets, tier.value);
-    const chosen = (state?.presets || []).find(item => item.id === preset.value);
+    const chosen = (state?.presets || []).find(item => item.id === preset.value) || null;
+    const presetChanged = (chosen?.id || '') !== shownPreset;
+    shownPreset = chosen?.id || '';
     base.hidden = !chosen?.customURL;
     if (chosen?.baseURL && chosen.customURL) base.placeholder = chosen.baseURL;
     if (chosen?.keyRef && !keyRef.value) keyRef.value = chosen.keyRef;
+    if (presetChanged) fillModelChoices(chosen);
     const line = keyLine(chosen, keyRef.value.trim());
     status.textContent = line.text;
     status.className = line.className;
   };
   tier.onchange = () => { keyRef.value = ''; sync(); };
   preset.onchange = () => { keyRef.value = ''; sync(); };
+  modelPick.onchange = () => {
+    const custom = modelPick.value === CUSTOM_MODEL;
+    setShown(modelId, custom);
+    if (custom) {
+      modelId.value = '';
+      modelId.placeholder = 'model id';
+    }
+  };
   keyRef.oninput = () => sync();
   sync();
   const save = el('button', 'Save connection');
   save.type = 'button';
   save.onclick = () => {
     const chosen = (state?.presets || []).find(item => item.id === preset.value);
+    const custom = !modelPick.disabled && modelPick.value === CUSTOM_MODEL;
+    const typed = modelPick.disabled || modelPick.hidden || custom;
     handlers.onConnect?.({
       preset: preset.value,
-      model: modelId.value.trim(),
+      model: typed ? modelId.value.trim() : modelPick.value,
       baseURL: chosen?.customURL ? base.value.trim() : undefined,
       keyRef: keyRef.value.trim(),
       tier: tier.value,
     });
   };
-  settings.append(tier, preset, modelId, base, keyRef, status, save);
+  settings.append(tier, preset, modelPick, modelId, base, keyRef, status, save);
   const test = el('button', 'Test');
   test.type = 'button';
   test.onclick = () => handlers.onTest?.(model?.name);
