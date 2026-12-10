@@ -14,7 +14,7 @@ import {
 } from '../explore/server/osint-proxy.js';
 import {
   BATCH2_IDS, DISABLED_MESSAGE, OSINT_BY_ID, OSINT_LAYERS, TEXT_CAP, UNTRUSTED_LABEL, assignOsintSources, batch2Catalogued, commitExternalRead, emptySinks,
-  filterOsintByTime, freshnessLabel, listViewModel, normalizeLayer, openExternalCard, plainText, requestWriteFromOsint,
+  filterOsintByTime, freshnessLabel, itemsToFeatures, listViewModel, normalizeLayer, openExternalCard, plainText, requestWriteFromOsint,
   runPageLoad, safeLink, sinkDigest,
 } from '../explore/shared/osint.js';
 
@@ -605,10 +605,12 @@ test('batch 2 list rows are not written into graph sources', () => {
 });
 
 test('in-repo RSS and Atom reader stays bounded', () => {
-  const rss = parseFeed('<rss><channel><lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate><item><title>One</title><link>https://example.com/1</link><guid>g1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><georss:point>14.2 40.1</georss:point></item></channel></rss>');
+  const rss = parseFeed('<rss><channel><lastBuildDate>Wed, 09 Dec 2026 12:00:00 GMT</lastBuildDate><item><title>One</title><link>https://example.com/1</link><guid>g1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><georss:point>14.2 40.1</georss:point></item><item><title>No place</title><link>https://example.com/2</link><guid>g2</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>');
   assert.equal(rss.entries[0].title, 'One');
   assert.equal(rss.entries[0].lat, 14.2);
   assert.equal(rss.entries[0].lon, 40.1);
+  assert.equal(rss.entries[1].lat, null);
+  assert.equal(rss.entries[1].lon, null);
   const atom = parseFeed('<feed><entry><title>Atom title</title><link rel="alternate" href="https://example.com/a"/><id>tag:a</id><updated>2026-12-09T12:00:00Z</updated><summary>Short</summary></entry></feed>');
   assert.equal(atom.entries[0].title, 'Atom title');
   assert.equal(atom.entries[0].link, 'https://example.com/a');
@@ -639,14 +641,129 @@ test('a marked layer stays hidden from a viewer who cannot open it', async () =>
   } finally { await server.close(); }
 });
 
+test('local place match plots coordinate-less RSS and leaves explicit GeoRSS exact', () => {
+  const bbcLayer = OSINT_LAYERS.find(layer => layer.id === 'osint.bbc-world');
+  const feed = `<?xml version="1.0"?><rss><channel>
+    <item><title>Floods in Paris, France</title><link>https://www.bbc.co.uk/news/paris</link><guid>p1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><description>The Seine rose.</description></item>
+    <item><title>They may tell us about reading the turkey briefing</title><link>https://www.bbc.co.uk/news/none</link><guid>n1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><description>No dateline.</description></item>
+    <item><title>Markets rally on earnings</title><link>https://www.bbc.co.uk/news/earn</link><guid>e1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Ceasefire talks in Turkey</title><link>https://www.bbc.co.uk/news/tr</link><guid>t1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>A turkey escaped the yard</title><link>https://www.bbc.co.uk/news/bird</link><guid>b1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Floods in Reading</title><link>https://www.bbc.co.uk/news/rd</link><guid>r1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Aid reaches Gaza after talks</title><link>https://www.bbc.co.uk/news/gz</link><guid>gaza</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>US envoy meets officials in Paris</title><link>https://www.bbc.co.uk/news/envoy</link><guid>env</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Election in France</title><link>https://www.bbc.co.uk/news/fr1</link><guid>f1</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+    <item><title>Protests in France</title><link>https://www.bbc.co.uk/news/fr2</link><guid>f2</guid><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item>
+  </channel></rss>`;
+  const items = normalizeLayer(bbcLayer, feed).items;
+  const byTitle = Object.fromEntries(items.map(item => [item.title, item]));
+  assert.equal(byTitle['Floods in Paris, France'].matchedPlace, 'Paris');
+  assert.equal(byTitle['Floods in Paris, France'].geoPrecision, 'approximate');
+  assert.equal(byTitle['Floods in Paris, France'].summary, undefined);
+  assert.equal(byTitle['Floods in Paris, France'].trust, 'UNTRUSTED');
+  assert.ok(byTitle['Floods in Paris, France'].geometry.coordinates[1] > 48);
+  assert.equal(byTitle['They may tell us about reading the turkey briefing'].geometry, null);
+  assert.equal(byTitle['They may tell us about reading the turkey briefing'].matchedPlace, undefined);
+  assert.equal(byTitle['Markets rally on earnings'].geometry, null);
+  assert.equal(byTitle['A turkey escaped the yard'].geometry, null);
+  assert.equal(byTitle['Ceasefire talks in Turkey'].matchedPlace, 'Turkey');
+  assert.equal(byTitle['Ceasefire talks in Turkey'].geoPrecision, 'approximate');
+  assert.equal(byTitle['Floods in Reading'].matchedPlace, 'Reading');
+  assert.equal(byTitle['Aid reaches Gaza after talks'].matchedPlace, 'Gaza City');
+  assert.equal(byTitle['US envoy meets officials in Paris'].matchedPlace, 'Paris');
+  assert.equal(byTitle['Election in France'].matchedPlace, 'France');
+  assert.equal(byTitle['Protests in France'].matchedPlace, 'France');
+  assert.deepEqual(byTitle['Election in France'].geometry.coordinates, byTitle['Protests in France'].geometry.coordinates);
+
+  const features = itemsToFeatures(items);
+  assert.equal(features.some(feature => feature.geometry.type === 'Point' && feature.geometry.coordinates[0] === 0 && feature.geometry.coordinates[1] === 0), false);
+  assert.equal(features.length, items.filter(item => item.geometry).length);
+  const france = features.filter(feature => feature.properties.matchedPlace === 'France');
+  assert.equal(france.length, 2);
+  assert.notDeepEqual(france[0].geometry.coordinates, france[1].geometry.coordinates);
+  assert.equal(france[0].properties.geoPrecision, 'approximate');
+  assert.equal(france[0].properties.locationLabel, 'Approximate location: France');
+  assert.equal(france[0].properties.trust, 'UNTRUSTED');
+  assert.equal(france[0].properties.origin, 'external');
+
+  const view = listViewModel({ 'osint.bbc-world': { items } }, { toggled: { 'osint.bbc-world': true } });
+  assert.equal(view.readOnly, true);
+  assert.equal(view.sections[0].items.length, items.length);
+  assert.equal(view.sections[0].items.find(row => row.title === 'Markets rally on earnings').locationLabel, undefined);
+  assert.equal(view.sections[0].items.find(row => row.title === 'Floods in Paris, France').locationLabel, 'Approximate location: Paris');
+  const card = openExternalCard(byTitle['Floods in Paris, France'], new Set()).card;
+  assert.equal(card.locationLabel, 'Approximate location: Paris');
+  assert.equal(card.matchedPlace, 'Paris');
+  assert.equal(card.trust, 'UNTRUSTED');
+  assert.deepEqual(card.actions, []);
+
+  const before = { 'sg-nodes': { type: 'FeatureCollection', features: [{ type: 'Feature', id: 'graph', geometry: { type: 'Point', coordinates: [1, 2] }, properties: { id: 'n1' } }] }, 'sg-links': { type: 'FeatureCollection', features: [] } };
+  const sources = assignOsintSources(before, { 'osint.bbc-world': items, 'osint.reliefweb': [byTitle['Aid reaches Gaza after talks']] });
+  assert.deepEqual(sources['sg-nodes'].features, before['sg-nodes'].features);
+  assert.equal(sources['osint-bbc-world'].features.length, features.length);
+  assert.equal(sources['osint-reliefweb'].features.length, 1);
+  assert.equal(sources['osint-reliefweb'].features[0].properties.trust, 'UNTRUSTED');
+  assert.equal(sources['osint-reliefweb'].features[0].properties.locationLabel, 'Approximate location: Gaza City');
+  const sinks = emptySinks();
+  const committed = commitExternalRead({ layerId: 'osint.bbc-world', items }, sinks);
+  assert.equal(committed.wrote, false);
+  assert.equal(sinks.graph.rows.length, 0);
+  assert.equal(sinks.neo4j.rows.length, 0);
+  assert.equal(sinks.opensearch.rows.length, 0);
+  assert.equal(sinks.wiki.rows.length, 0);
+  assert.equal(sinks.memory.rows.length, 0);
+
+  const relief = normalizeLayer(OSINT_LAYERS.find(layer => layer.id === 'osint.reliefweb'), '<rss><channel><item><title>Clinic opens in Khartoum</title><description>Staff returned to Khartoum.</description><link>https://reliefweb.int/updates/k</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item><item><title>Supply note</title><link>https://reliefweb.int/updates/s</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>');
+  assert.equal(relief.items[0].matchedPlace, 'Khartoum');
+  assert.equal(relief.items[0].geoPrecision, 'approximate');
+  assert.equal(relief.items[0].trust, 'UNTRUSTED');
+  assert.equal(relief.items[1].geometry, null);
+  const crisis = normalizeLayer(OSINT_LAYERS.find(layer => layer.id === 'osint.crisiswatch'), '<rss><channel><item><title>Clashes near Donbas</title><link>https://www.crisisgroup.org/crisiswatch/d</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>');
+  assert.equal(crisis.items[0].matchedPlace, 'Donbas');
+  assert.equal(crisis.items[0].geoPrecision, 'approximate');
+  const guardian = normalizeLayer(OSINT_LAYERS.find(layer => layer.id === 'osint.guardian-world'), '<rss><channel><item><title>Storm hits London</title><link>https://www.theguardian.com/world/london</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><description>body</description></item></channel></rss>');
+  assert.equal(guardian.items[0].matchedPlace, 'London');
+  assert.equal(guardian.items[0].summary, undefined);
+
+  const pinned = normalizeLayer(OSINT_LAYERS.find(layer => layer.id === 'osint.gdacs'), '<rss><channel><item><title>Reported from France</title><link>https://www.gdacs.org/report.aspx?eventid=3</link><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate><georss:point>14.2 40.1</georss:point><description>France sent a team.</description></item></channel></rss>');
+  assert.equal(pinned.items[0].geoPrecision, 'exact');
+  assert.equal(pinned.items[0].matchedPlace, undefined);
+  assert.deepEqual(pinned.items[0].geometry.coordinates, [40.1, 14.2]);
+  assert.equal(pinned.items[0].trust, 'UNTRUSTED');
+  const nullIsland = normalizeLayer(bbcLayer, '<rss><channel><item><title>Floods in Paris</title><link>https://www.bbc.co.uk/news/zero</link><georss:point>0 0</georss:point><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item><item><title>Markets rally on earnings</title><link>https://www.bbc.co.uk/news/zero2</link><georss:point>0 0</georss:point><pubDate>Wed, 09 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>');
+  assert.equal(nullIsland.items[0].matchedPlace, 'Paris');
+  assert.equal(nullIsland.items[0].geoPrecision, 'approximate');
+  assert.notDeepEqual(nullIsland.items[0].geometry.coordinates, [0, 0]);
+  assert.equal(nullIsland.items[1].geometry, null);
+  assert.equal(itemsToFeatures(nullIsland.items).some(feature => feature.geometry.coordinates[0] === 0 && feature.geometry.coordinates[1] === 0), false);
+  const pinnedFeatures = itemsToFeatures(pinned.items);
+  assert.deepEqual(pinnedFeatures[0].geometry.coordinates, [40.1, 14.2]);
+  assert.equal(pinnedFeatures[0].properties.geoPrecision, 'exact');
+  assert.equal(pinnedFeatures[0].properties.locationLabel, '');
+
+  const mv = new MapView({}, { container: {}, config: {}, colors: {}, onOsint() {} });
+  mv.map = stubMap();
+  mv.showLinks = true;
+  mv.setData([{ id: 'n1', lon: 1, lat: 2, color: '#fff', size: 4, label: 'n1' }], []);
+  const graphCount = mv.map.getSource('sg-nodes').data.features.length;
+  mv.setOsint('osint.bbc-world', items);
+  mv.setOsint('osint.reliefweb', relief.items);
+  assert.equal(mv.map.getSource('sg-nodes').data.features.length, graphCount);
+  assert.equal(mv.map.getSource('osint-bbc-world').data.features[0].properties.origin, 'external');
+  assert.equal(mv.map.getLayer('osint-bbc-world-point').id, 'osint-bbc-world-point');
+  assert.equal(mv.map.getSource('osint-reliefweb').data.features.length, 1);
+  assert.equal(mv.map.getSource('osint-reliefweb').data.features[0].properties.matchedPlace, 'Khartoum');
+  assert.equal(mv.map.getLayer('osint-reliefweb-point').paint['circle-color'][2], '#c4b5fd');
+});
+
 function stubMap() {
   const sources = new Map();
-  const layers = new Set();
+  const layers = new Map();
   const map = {
     getSource(id) { return sources.get(id) || null; },
     addSource(id) { sources.set(id, { data: null, setData(data) { this.data = data; } }); },
-    getLayer(id) { return layers.has(id) ? { id } : undefined; },
-    addLayer(layer) { layers.add(layer.id); },
+    getLayer(id) { return layers.get(id); },
+    addLayer(layer) { layers.set(layer.id, layer); },
     setLayoutProperty() {},
     setPaintProperty() {},
     removeFeatureState() {},

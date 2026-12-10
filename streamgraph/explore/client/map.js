@@ -170,7 +170,7 @@ export class MapView {
       const ext = m.queryRenderedFeatures(e.point, { layers: osintLayers })[0];
       if (ext) {
         const props = ext.properties || {};
-        this.onOsint?.({ layerId: props.layerId, itemId: props.itemId, title: props.title, time: props.time || null, link: props.link || null, provider: props.provider, license: props.license, attribution: props.attribution, trust: 'UNTRUSTED', origin: 'external' });
+        this.onOsint?.({ layerId: props.layerId, itemId: props.itemId, title: props.title, time: props.time || null, link: props.link || null, provider: props.provider, license: props.license, attribution: props.attribution, trust: 'UNTRUSTED', origin: 'external', geoPrecision: props.geoPrecision || null, matchedPlace: props.matchedPlace || null });
         return;
       }
     }
@@ -223,7 +223,23 @@ export class MapView {
     const pointId = osintGeomLayerId(layerId, 'point');
     const fillId = osintGeomLayerId(layerId, 'fill');
     const lineId = osintGeomLayerId(layerId, 'line');
-    if (!m.getLayer(pointId)) m.addLayer({ id: pointId, type: 'circle', source: sourceId, filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#f59e0b', 'circle-stroke-color': '#111', 'circle-stroke-width': 1 } });
+    if (!m.getLayer(pointId)) {
+      m.addLayer({ id: pointId, type: 'circle', source: sourceId, filter: ['==', ['geometry-type'], 'Point'], paint: {
+        'circle-radius': ['case', ['==', ['get', 'geoPrecision'], 'approximate'], 6.5, 5],
+        'circle-color': ['case', ['==', ['get', 'geoPrecision'], 'approximate'], '#c4b5fd', '#f59e0b'],
+        'circle-stroke-color': ['case', ['==', ['get', 'geoPrecision'], 'approximate'], '#6d28d9', '#111827'],
+        'circle-stroke-width': ['case', ['==', ['get', 'geoPrecision'], 'approximate'], 2, 1],
+      } });
+      if (typeof m.on === 'function') {
+        m.on('mouseenter', pointId, event => {
+          m.getCanvas().style.cursor = 'pointer';
+          const props = event.features?.[0]?.properties;
+          const text = props?.locationLabel || props?.title || '';
+          if (text) this.tip(event.lngLat, text);
+        });
+        m.on('mouseleave', pointId, () => { m.getCanvas().style.cursor = ''; this.popup?.remove(); });
+      }
+    }
     if (!m.getLayer(fillId)) m.addLayer({ id: fillId, type: 'fill', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'fill-color': '#38bdf8', 'fill-opacity': 0.25 } });
     if (!m.getLayer(lineId)) m.addLayer({ id: lineId, type: 'line', source: sourceId, filter: ['any', ['==', ['geometry-type'], 'Polygon'], ['==', ['geometry-type'], 'MultiPolygon']], paint: { 'line-color': '#0284c7', 'line-width': 1.2 } });
     for (const id of [pointId, fillId, lineId]) if (!this.osintPaintIds.includes(id)) this.osintPaintIds.push(id);

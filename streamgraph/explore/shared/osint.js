@@ -3,6 +3,7 @@
 // STREAMGRAPH_OSINT=broken is the deliberately wrong build proved by test/wrong-osint.test.js:
 // items are copied into graph stores, a write runs without approval, a disabled layer is
 // fetched on load, an arbitrary client URL is accepted, and features are mixed into sg-nodes.
+import { approximateLocationLabel, matchPlace } from './place-match.js';
 import { childText, childTexts, parseFeed, xmlRecords } from './rss.js';
 
 export const TEXT_CAP = 300;
@@ -15,15 +16,15 @@ export const OSINT_LAYERS = [
   { id: 'osint.eonet', label: 'NASA EONET', control: 'osint-eonet', provider: 'NASA EONET', license: 'NASA open data', attribution: 'NASA Earth Observatory Natural Event Tracker', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'eonet', keywords: ['osint', 'external', 'nasa', 'eonet', 'wildfire', 'volcano', 'storm'], marking: 'PUBLIC' },
   { id: 'osint.gdacs', label: 'GDACS', control: 'osint-gdacs', provider: 'GDACS', license: 'GDACS terms; credit GDACS (United Nations and European Commission)', attribution: 'GDACS', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'gdacs', keywords: ['osint', 'external', 'gdacs', 'disaster', 'alert'], marking: 'PUBLIC' },
   { id: 'osint.nws-alerts', label: 'US National Weather Service alerts', control: 'osint-nws-alerts', provider: 'U.S. National Weather Service', license: 'U.S. public domain', attribution: 'U.S. National Weather Service', geometry: 'polygon', refreshMs: 5 * 60 * 1000, format: 'nws', keywords: ['osint', 'external', 'nws', 'weather', 'warning'], marking: 'PUBLIC' },
-  { id: 'osint.bbc-world', label: 'BBC World', control: 'osint-bbc-world', provider: 'BBC World', license: 'BBC terms; headlines shown with publisher credit', attribution: 'BBC', geometry: 'none', refreshMs: 15 * 60 * 1000, format: 'rss', headlinesOnly: true, keywords: ['osint', 'external', 'bbc', 'news', 'headline', 'world'], marking: 'PUBLIC' },
-  { id: 'osint.guardian-world', label: 'The Guardian World', control: 'osint-guardian-world', provider: 'The Guardian', license: 'Guardian terms; headlines shown with publisher credit', attribution: 'The Guardian', geometry: 'none', refreshMs: 15 * 60 * 1000, format: 'rss', headlinesOnly: true, keywords: ['osint', 'external', 'guardian', 'news', 'headline', 'world'], marking: 'PUBLIC' },
+  { id: 'osint.bbc-world', label: 'BBC World', control: 'osint-bbc-world', provider: 'BBC World', license: 'BBC terms; headlines shown with publisher credit', attribution: 'BBC', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'rss', headlinesOnly: true, placeMatch: true, keywords: ['osint', 'external', 'bbc', 'news', 'headline', 'world'], marking: 'PUBLIC' },
+  { id: 'osint.guardian-world', label: 'The Guardian World', control: 'osint-guardian-world', provider: 'The Guardian', license: 'Guardian terms; headlines shown with publisher credit', attribution: 'The Guardian', geometry: 'point', refreshMs: 15 * 60 * 1000, format: 'rss', headlinesOnly: true, placeMatch: true, keywords: ['osint', 'external', 'guardian', 'news', 'headline', 'world'], marking: 'PUBLIC' },
   { id: 'osint.cisa-kev', label: 'CISA Known Exploited Vulnerabilities', control: 'osint-cisa-kev', provider: 'CISA', license: 'U.S. government public data', attribution: 'CISA Known Exploited Vulnerabilities Catalog', geometry: 'none', refreshMs: 6 * 60 * 60 * 1000, format: 'kev', keywords: ['osint', 'external', 'cisa', 'kev', 'cve', 'vulnerability'], marking: 'PUBLIC' },
   { id: 'osint.cisa-advisories', label: 'CISA advisories', control: 'osint-cisa-advisories', provider: 'CISA', license: 'U.S. government public data', attribution: 'CISA cybersecurity advisories', geometry: 'none', refreshMs: 60 * 60 * 1000, format: 'rss', keywords: ['osint', 'external', 'cisa', 'advisory', 'cyber'], marking: 'PUBLIC' },
   { id: 'osint.swpc', label: 'NOAA Space Weather', control: 'osint-swpc', provider: 'NOAA Space Weather Prediction Center', license: 'U.S. public domain', attribution: 'NOAA Space Weather Prediction Center', geometry: 'none', refreshMs: 15 * 60 * 1000, format: 'swpc', keywords: ['osint', 'external', 'noaa', 'swpc', 'space weather', 'kp', 'geomagnetic', 'alert', 'condition'], marking: 'PUBLIC' },
   { id: 'osint.celestrak', label: 'CelesTrak', control: 'osint-celestrak', provider: 'CelesTrak', license: 'CelesTrak terms; cite CelesTrak', attribution: 'CelesTrak', geometry: 'none', refreshMs: 2 * 60 * 60 * 1000, format: 'celestrak', keywords: ['osint', 'external', 'celestrak', 'satellite', 'tle', 'norad', 'gp', 'station'], marking: 'PUBLIC' },
   { id: 'osint.ofac-sdn', label: 'OFAC sanctions', control: 'osint-ofac-sdn', provider: 'U.S. Treasury OFAC', license: 'U.S. government public domain', attribution: 'OFAC Specially Designated Nationals list', geometry: 'none', refreshMs: 24 * 60 * 60 * 1000, format: 'ofac', keywords: ['osint', 'external', 'ofac', 'sdn', 'sanctions', 'treasury'], marking: 'PUBLIC' },
-  { id: 'osint.reliefweb', label: 'ReliefWeb', control: 'osint-reliefweb', provider: 'ReliefWeb', license: 'ReliefWeb terms; credit UN OCHA', attribution: 'ReliefWeb (UN OCHA)', geometry: 'none', refreshMs: 30 * 60 * 1000, format: 'rss', keywords: ['osint', 'external', 'reliefweb', 'humanitarian', 'disaster', 'ocha'], marking: 'PUBLIC' },
-  { id: 'osint.crisiswatch', label: 'CrisisWatch', control: 'osint-crisiswatch', provider: 'International Crisis Group', license: 'International Crisis Group terms; headline shown with publisher credit', attribution: 'International Crisis Group', geometry: 'none', refreshMs: 60 * 60 * 1000, format: 'rss', keywords: ['osint', 'external', 'crisiswatch', 'crisis group', 'conflict'], marking: 'PUBLIC' },
+  { id: 'osint.reliefweb', label: 'ReliefWeb', control: 'osint-reliefweb', provider: 'ReliefWeb', license: 'ReliefWeb terms; credit UN OCHA', attribution: 'ReliefWeb (UN OCHA)', geometry: 'none', refreshMs: 30 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'reliefweb', 'humanitarian', 'disaster', 'ocha'], marking: 'PUBLIC' },
+  { id: 'osint.crisiswatch', label: 'CrisisWatch', control: 'osint-crisiswatch', provider: 'International Crisis Group', license: 'International Crisis Group terms; headline shown with publisher credit', attribution: 'International Crisis Group', geometry: 'none', refreshMs: 60 * 60 * 1000, format: 'rss', placeMatch: true, keywords: ['osint', 'external', 'crisiswatch', 'crisis group', 'conflict'], marking: 'PUBLIC' },
 ];
 
 export const OSINT_BY_ID = new Map(OSINT_LAYERS.map(layer => [layer.id, layer]));
@@ -138,6 +139,7 @@ function finishItem(layer, raw) {
     origin: 'external',
   };
   if (summary) item.summary = summary;
+  if (item.geometry) item.geoPrecision = 'exact';
   return item;
 }
 
@@ -241,14 +243,31 @@ function parseKev(layer, text) {
 }
 
 function rssItems(layer, entries) {
-  return entries.map(entry => finishItem(layer, {
-    itemId: entry.id,
-    title: entry.title,
-    summary: entry.summary,
-    time: entry.time,
-    link: entry.link,
-    geometry: entry.lat != null && entry.lon != null ? { type: 'Point', coordinates: [entry.lon, entry.lat] } : null,
-  }));
+  return entries.map(entry => {
+    const explicit = entry.lat != null && entry.lon != null;
+    const item = finishItem(layer, {
+      itemId: entry.id,
+      title: entry.title,
+      summary: entry.summary,
+      time: entry.time,
+      link: entry.link,
+      geometry: explicit ? { type: 'Point', coordinates: [entry.lon, entry.lat] } : null,
+    });
+    const pointCoords = item.geometry?.type === 'Point' ? item.geometry.coordinates : null;
+    if (pointCoords && pointCoords[0] === 0 && pointCoords[1] === 0) {
+      item.geometry = null;
+      delete item.geoPrecision;
+    }
+    if (item.geometry) return item;
+    const hit = matchPlace(`${plainText(entry.title, 2000)} ${plainText(entry.summary, 2000)}`);
+    if (!hit) return item;
+    const point = cleanPoint(hit.lon, hit.lat);
+    if (!point || (point.coordinates[0] === 0 && point.coordinates[1] === 0)) return item;
+    item.geometry = point;
+    item.geoPrecision = 'approximate';
+    item.matchedPlace = hit.name;
+    return item;
+  });
 }
 
 function parseRss(layer, text) {
@@ -410,14 +429,60 @@ export function osintGeomLayerId(layerId, geom) {
   return `${osintSourceId(layerId)}-${geom}`;
 }
 
+function round5(value) {
+  return Math.round(value * 1e5) / 1e5;
+}
+
+/** Same-centroid approximate points fan out on a stable ring so stacked headlines stay clickable. */
+function spreadApproximate(features) {
+  const groups = new Map();
+  for (const feature of features) {
+    if (feature.properties?.geoPrecision !== 'approximate' || feature.geometry?.type !== 'Point') continue;
+    const [lon, lat] = feature.geometry.coordinates;
+    const key = `${lon.toFixed(5)},${lat.toFixed(5)}`;
+    const list = groups.get(key);
+    if (list) list.push(feature);
+    else groups.set(key, [feature]);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => String(a.properties.itemId).localeCompare(String(b.properties.itemId)));
+    const [lon, lat] = group[0].geometry.coordinates;
+    const perRing = 8;
+    for (let i = 0; i < group.length; i++) {
+      const ring = 1 + Math.floor(i / perRing);
+      const slot = i % perRing;
+      const onRing = Math.min(perRing, group.length - (ring - 1) * perRing);
+      const angle = (2 * Math.PI * slot) / onRing - Math.PI / 2;
+      const radius = 0.18 * ring;
+      let x = lon + Math.cos(angle) * radius;
+      let y = lat + Math.sin(angle) * radius * 0.72;
+      if (x > 180) x -= 360;
+      if (x < -180) x += 360;
+      if (y > 85) y = 85;
+      if (y < -85) y = -85;
+      if (x === 0 && y === 0) x = 0.05;
+      group[i].geometry = { type: 'Point', coordinates: [round5(x), round5(y)] };
+    }
+  }
+}
+
 export function itemsToFeatures(items) {
   const features = [];
   for (const item of items || []) {
     if (!item?.geometry) continue;
+    if (item.geometry.type === 'Point') {
+      const [x, y] = item.geometry.coordinates || [];
+      if (x === 0 && y === 0 && item.geoPrecision !== 'exact') continue;
+    }
+    const approximate = item.geoPrecision === 'approximate' && item.matchedPlace;
+    const geometry = item.geometry.type === 'Point'
+      ? { type: 'Point', coordinates: item.geometry.coordinates.slice(0, 2) }
+      : item.geometry;
     features.push({
       type: 'Feature',
       id: item.itemId,
-      geometry: item.geometry,
+      geometry,
       properties: {
         layerId: item.layerId,
         itemId: item.itemId,
@@ -429,9 +494,13 @@ export function itemsToFeatures(items) {
         attribution: item.attribution,
         trust: 'UNTRUSTED',
         origin: 'external',
+        geoPrecision: item.geoPrecision || '',
+        matchedPlace: item.matchedPlace || '',
+        locationLabel: approximate ? approximateLocationLabel(item.matchedPlace) : '',
       },
     });
   }
+  spreadApproximate(features);
   return features;
 }
 
@@ -490,6 +559,9 @@ export function readOnlyCard(item) {
     link: safeLink(item?.link),
     license: item?.license || '',
     attribution: item?.attribution || '',
+    geoPrecision: item?.geoPrecision === 'approximate' ? 'approximate' : (item?.geoPrecision === 'exact' ? 'exact' : null),
+    matchedPlace: item?.geoPrecision === 'approximate' ? (item.matchedPlace || null) : null,
+    locationLabel: item?.geoPrecision === 'approximate' ? approximateLocationLabel(item.matchedPlace) : '',
     label: UNTRUSTED_LABEL,
     actions: [],
     trust: 'UNTRUSTED',
@@ -504,15 +576,24 @@ export function openExternalCard(item, selection) {
 export function listViewModel(statusById, { toggled = {}, timeCut = null } = {}) {
   const sections = [];
   for (const layer of OSINT_LAYERS) {
-    if (layer.geometry !== 'none' || !toggled[layer.id]) continue;
-    const items = filterOsintByTime(statusById?.[layer.id]?.items || [], timeCut).map(item => ({
-      itemId: item.itemId,
-      title: item.title,
-      link: item.link,
-      time: item.time,
-      trust: item.trust,
-      textOnly: typeof item.title === 'string' && !/[<>]/.test(item.title),
-    }));
+    const listed = layer.geometry === 'none' || layer.placeMatch === true;
+    if (!listed || !toggled[layer.id]) continue;
+    const items = filterOsintByTime(statusById?.[layer.id]?.items || [], timeCut).map(item => {
+      const row = {
+        itemId: item.itemId,
+        title: item.title,
+        link: item.link,
+        time: item.time,
+        trust: item.trust,
+        textOnly: typeof item.title === 'string' && !/[<>]/.test(item.title),
+      };
+      if (item.geoPrecision === 'approximate' && item.matchedPlace) {
+        row.geoPrecision = 'approximate';
+        row.matchedPlace = item.matchedPlace;
+        row.locationLabel = approximateLocationLabel(item.matchedPlace);
+      }
+      return row;
+    });
     sections.push({ id: layer.id, label: layer.label, items });
   }
   return { sections, readOnly: true, actions: [] };
