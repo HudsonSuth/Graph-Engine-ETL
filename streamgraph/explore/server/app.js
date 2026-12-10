@@ -10,6 +10,7 @@ import { ChangeFeed } from './changefeed.js';
 import { rng } from '../shared/layouts.js';
 import { SavedViewStore } from './views-impl.js';
 import { filterExploreItems, policyFor } from '../../src/markings.js';
+import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './osint-proxy.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -69,6 +70,12 @@ export async function createExplore({ graph = null, studio = null, config = load
   // geo (SPEC §22): read queries for the map viewer HTTP API and the MCP tools nodes_in_bbox / grid_counts
   const { geoQueries } = await import('./geo-queries.js');
   ex.geoQueries = geoQueries(ex);
+  // Public OSINT is a loopback read. It does not open a port and it does not write the graph.
+  ex.osint = createOsintProxy({
+    enabled: config.osint?.enabled !== false && externalLayersEnabled(),
+    markings: config.osint?.markings || {},
+    clearance: config.markings?.clearance || process.env.STREAMGRAPH_CLEARANCE || 'PUBLIC',
+  });
   // Phase 1 core loop (SPEC §23): streamed k-hop neighbourhoods, paths, live growth, algorithms mapped to visual encoding
   const { core, CORE_IMPLEMENTATION } = await import('./core-loop-impl.js');
   ex.core = core; ex.coreImpl = CORE_IMPLEMENTATION; service.growWrong = !!core.growWrong;
@@ -209,6 +216,10 @@ export async function createExplore({ graph = null, studio = null, config = load
         if (p === '/api/explore/er/why') { const r = await ex.erQueries.whyMatched(q.get('a') || '', q.get('b') || undefined, who); return json(res, r.error ? 404 : 200, r); }
         if (p === '/api/explore/er/possible') return json(res, 200, await ex.erQueries.listPossibleMatches({ entityId: q.get('entityId') || null, minScore: Number(q.get('minScore') || 0), limit: Math.min(1000, Number(q.get('limit') || 100)), ...who }));
         return json(res, 404, { error: 'not found' });
+      }
+      if (p === '/api/explore/osint' || p.startsWith('/api/explore/osint/')) {
+        const out = await handleOsintRequest(p, url.searchParams, ex.osint);
+        return json(res, out.status, out.body);
       }
       if (p.startsWith('/api/explore/geo/')) { // map viewer (SPEC §22): config + access-filtered geo queries (same as the MCP tools)
         const q = url.searchParams, who = { principal: config.principal, actAs: config.uiActAs || null };

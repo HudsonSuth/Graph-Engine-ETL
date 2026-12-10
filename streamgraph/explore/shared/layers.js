@@ -1,8 +1,10 @@
-// Layer catalog, search, badges, and saved-view / URL resolution (PR A).
-// The catalog is data that ships with StreamGraph. It does not load external feeds.
+// Layer catalog, search, badges, and saved-view / URL resolution (PR A) plus batch-1 OSINT rows (PR B).
+// External rows start off. The browser asks the loopback proxy by layer id; this file has no upstream URL.
 // STREAMGRAPH_LAYERS=broken is the deliberately wrong build used by test/wrong-layers.test.js:
 // globe is dropped after a style change, a disabled external row contacts the network on load,
 // and the projection choice is dropped from saved views and the URL.
+import { OSINT_LAYERS, blankOsintState, freshnessLabel, runPageLoad } from './osint.js';
+
 export const GROUP_ORDER = ['streamgraph', 'public-osint', 'reference'];
 export const GROUP_LABEL = { streamgraph: 'StreamGraph', 'public-osint': 'Public OSINT', reference: 'Reference' };
 export const GLOBE_LOSS_NOTICE = '3D globe was turned off because the graphics context was lost. Using the flat map.';
@@ -19,7 +21,11 @@ export const LAYER_CATALOG = [
   { id: 'sg.grid', group: 'streamgraph', label: 'Grid', keywords: ['h3', 'mgrs', 'hex', 'cell', 'resolution'], kind: 'choice', control: 'map-grid', choices: [{ value: 'none', label: 'none' }, { value: 'h3', label: 'H3 hexagons' }, { value: 'mgrs', label: 'MGRS squares' }], mapLayers: ['sg-grid-fill', 'sg-grid-line'], defaultOn: 'none', source: 'StreamGraph graph', license: 'H3 (Apache-2.0); MGRS (MIT)', attribution: '', origin: 'own', stateKey: 'grid' },
   { id: 'sg.heat', group: 'streamgraph', label: 'Stream heat (Flink, H3)', keywords: ['heat', 'flink', 'stream'], kind: 'toggle', control: 'map-heat', mapLayers: ['sg-grid-fill', 'sg-grid-line'], defaultOn: false, source: 'Flink stream geo', license: 'StreamGraph stream', attribution: '', origin: 'own', stateKey: 'heat', requires: 'streamGeo' },
   { id: 'sg.fit', group: 'streamgraph', label: 'Fit', keywords: ['fit', 'zoom', 'bounds'], kind: 'action', control: 'map-fit', mapLayers: [], defaultOn: false, source: 'StreamGraph graph', license: 'StreamGraph graph data', attribution: '', origin: 'own' },
-  { id: 'osint.placeholder', group: 'public-osint', label: 'External public layers arrive in a later update.', keywords: ['osint', 'external', 'feed', 'public'], kind: 'note', control: null, mapLayers: [], defaultOn: false, source: 'Public OSINT', license: 'External feeds are not loaded in this version', attribution: '', origin: 'external', placeholder: true },
+  ...OSINT_LAYERS.map(layer => ({
+    id: layer.id, group: 'public-osint', label: layer.label, keywords: layer.keywords, kind: 'toggle', control: layer.control,
+    mapLayers: layer.geometry === 'polygon' ? [`osint-${layer.id.slice(6)}-fill`, `osint-${layer.id.slice(6)}-line`] : (layer.geometry === 'point' ? [`osint-${layer.id.slice(6)}-point`] : []),
+    defaultOn: false, source: layer.provider, license: layer.license, attribution: layer.attribution, origin: 'external', geometry: layer.geometry, refreshMs: layer.refreshMs, marking: layer.marking,
+  })),
   { id: 'ref.basemap', group: 'reference', label: 'Basemap', keywords: ['basemap', 'style', 'offline', 'online', 'natural earth', 'osm'], kind: 'choice', control: 'map-basemap', choices: [{ value: 'auto', label: 'auto (online, offline fallback)' }, { value: 'online', label: 'online (OpenFreeMap / OSM)' }, { value: 'offline', label: 'offline (Natural Earth)' }], mapLayers: [], defaultOn: 'auto', source: 'OpenFreeMap / OpenStreetMap, or Natural Earth', license: 'Online: OpenStreetMap contributors. Offline: Natural Earth, public domain.', attribution: 'Natural Earth; OpenStreetMap', origin: 'own', stateKey: 'basemap' },
   { id: 'ref.ports', group: 'reference', label: 'Ports (NGA World Port Index)', keywords: ['port', 'nga', 'harbor', 'harbour'], kind: 'toggle', control: 'map-ports', mapLayers: [], defaultOn: false, source: 'NGA World Port Index', license: 'U.S. government public data', attribution: 'NGA World Port Index', origin: 'own', stateKey: 'ports', requires: 'portsDataset' },
 ];
@@ -66,6 +72,7 @@ export function decorateRow(entry) {
 }
 
 export function isLayerOn(entry, state) {
+  if (entry?.origin === 'external' && entry.kind === 'toggle') return state?.osint?.[entry.id] === true;
   switch (entry.kind) {
     case 'toggle': return !!state?.[entry.stateKey];
     case 'choice':
@@ -86,17 +93,27 @@ export function groupOnCount(groupId, state, opts = {}) {
   return LAYER_CATALOG.filter(entry => entry.group === groupId && entryAvailable(entry, opts) && isLayerOn(entry, state)).length;
 }
 
-export function freshnessBadge(entry, { live = false } = {}) {
-  if (!entry || entry.origin !== 'own' || entry.kind === 'note' || entry.kind === 'action') return null;
-  return live ? 'live' : null;
+export function freshnessBadge(entry, opts = {}) {
+  if (!entry || entry.kind === 'note' || entry.kind === 'action') return null;
+  if (entry.origin === 'own') return opts.live ? 'live' : null;
+  if (entry.origin !== 'external') return null;
+  return freshnessLabel({
+    on: opts.on === true,
+    enabled: opts.enabled !== false,
+    fetchedAt: opts.fetchedAt ?? null,
+    ttlMs: opts.ttlMs ?? entry.refreshMs ?? 0,
+    stale: !!opts.stale,
+    error: opts.error || null,
+    now: opts.now ?? Date.now(),
+  });
 }
 
 /** Count text for a row. Hidden (null) when the layer is off or the count is unknown. */
-export function countBadge({ entry, on, count }) {
+export function countBadge({ entry, on, count, truncated = false }) {
   if (!entry || entry.kind === 'note' || entry.kind === 'action') return null;
   if (!on) return null;
   if (count == null || !Number.isFinite(Number(count))) return null;
-  return String(count);
+  return truncated ? `${count} truncated` : String(count);
 }
 
 export function drawnCount(entry, stats) {
@@ -110,7 +127,7 @@ export function drawnCount(entry, stats) {
 }
 
 export function defaultLayerState() {
-  return { points: true, links: true, cluster: false, heat: false, ports: false, grid: { kind: 'none', resolution: 3 }, basemap: 'auto', projection: 'flat', live: false };
+  return { points: true, links: true, cluster: false, heat: false, ports: false, grid: { kind: 'none', resolution: 3 }, basemap: 'auto', projection: 'flat', live: false, externalEnabled: true, osint: blankOsintState() };
 }
 
 /** Panel model used by the Layers block. Search hides rows; it does not change collapse. */
@@ -118,7 +135,9 @@ export function panelModel({ query = '', collapsed = {}, state = defaultLayerSta
   const opts = { streamGeo, portsLoaded };
   const rows = LAYER_CATALOG.filter(entry => entryAvailable(entry, opts)).map(entry => {
     const on = isLayerOn(entry, state);
-    return { ...entry, hidden: !rowMatches(entry, query), on, tooltip: layerTooltip(entry), controlType: controlKind(entry), external: entry.origin === 'external', freshness: freshnessBadge(entry, { live: !!state.live }), countText: countBadge({ entry, on, count: entry.id === 'sg.points' ? state.drawnPoints : entry.id === 'sg.links' ? state.drawnLinks : entry.id === 'sg.grid' ? state.drawnCells : entry.id === 'sg.cluster' ? state.drawnClusters : entry.id === 'sg.heat' ? state.drawnHeat : null }) };
+    const externalStatus = entry.origin === 'external' ? state.osintStatus?.[entry.id] : null;
+    const ownCount = entry.id === 'sg.points' ? state.drawnPoints : entry.id === 'sg.links' ? state.drawnLinks : entry.id === 'sg.grid' ? state.drawnCells : entry.id === 'sg.cluster' ? state.drawnClusters : entry.id === 'sg.heat' ? state.drawnHeat : null;
+    return { ...entry, hidden: !rowMatches(entry, query), on, tooltip: layerTooltip(entry), controlType: controlKind(entry), external: entry.origin === 'external', freshness: freshnessBadge(entry, { live: !!state.live, on, enabled: state.externalEnabled !== false, fetchedAt: externalStatus?.fetchedAt ?? null, ttlMs: entry.refreshMs, stale: !!externalStatus?.stale, error: externalStatus?.error || null, now: state.now }), countText: countBadge({ entry, on, count: entry.origin === 'external' ? externalStatus?.count : ownCount, truncated: !!externalStatus?.truncated }) };
   });
   const filtering = String(query || '').trim() !== '';
   const groups = GROUP_ORDER.map(id => {
@@ -132,6 +151,7 @@ export function panelModel({ query = '', collapsed = {}, state = defaultLayerSta
 export function toggleLayer(state, id, on) {
   const entry = CATALOG_BY_ID.get(id);
   if (!entry || entry.kind !== 'toggle') return { ...state };
+  if (entry.origin === 'external') return { ...state, osint: { ...blankOsintState(), ...state.osint, [entry.id]: !!on } };
   return { ...state, [entry.stateKey]: !!on };
 }
 
@@ -170,6 +190,7 @@ export function sanitizeSavedLayers(layers, warnings = []) {
 
 function applyLayerTokens(state, tokens) {
   state.points = false; state.links = false; state.cluster = false; state.heat = false; state.ports = false;
+  state.osint = blankOsintState();
   state.grid = { ...state.grid, kind: 'none' };
   state.basemap = 'auto';
   for (const token of tokens) {
@@ -183,6 +204,7 @@ function applyLayerTokens(state, tokens) {
     else if (id === 'ref.ports') state.ports = true;
     else if (id === 'sg.grid' && value) state.grid = { ...state.grid, kind: value };
     else if (id === 'ref.basemap' && value) state.basemap = value;
+    else if (Object.prototype.hasOwnProperty.call(state.osint, id)) state.osint[id] = true;
   }
   return state;
 }
@@ -194,6 +216,7 @@ export function encodeLayers(state) {
   if (state.cluster) parts.push('sg.cluster');
   if (state.heat) parts.push('sg.heat');
   if (state.ports) parts.push('ref.ports');
+  for (const layer of OSINT_LAYERS) if (state.osint?.[layer.id]) parts.push(layer.id);
   parts.push(`sg.grid=${state.grid?.kind || 'none'}`);
   parts.push(`ref.basemap=${state.basemap || 'auto'}`);
   return parts.join(',');
@@ -305,13 +328,10 @@ export function outboundLogSnapshot() { return outboundAttempts.slice(); }
  * Page-load hook for external rows. PR A has only a placeholder, which is off.
  * The correct build makes no request. The broken build fetches anyway.
  */
-export async function loadDisabledExternalLayers({ fetchImpl } = {}) {
-  if (!brokenLayers()) return { fetched: false };
-  const url = 'https://example.invalid/osint/disabled-placeholder';
-  outboundAttempts.push(url);
-  const fn = fetchImpl || globalThis.fetch;
-  if (typeof fn === 'function') {
-    try { await fn(url, { method: 'GET' }); } catch { /* the attempt is what the proof records */ }
+export async function loadDisabledExternalLayers({ fetchImpl, toggled } = {}) {
+  const result = await runPageLoad({ fetchImpl, toggled });
+  if (result.fetched) {
+    for (const id of result.ids) outboundAttempts.push(`/api/explore/osint/${id}`);
   }
-  return { fetched: true, url };
+  return result;
 }
