@@ -8,6 +8,7 @@
 //  3. If OpenSearch is unreachable or errors, the built-in search runs instead, over viewGraph() output (already filtered and
 //     masked), and the reply says index: 'offline'. The search is never answered unfiltered.
 import { MASK } from '../abac/engine.js';
+import { openRecord, policyFor, REDACTED } from '../markings.js';
 import { OpenSearchClient, indexName, safeField, geoOf, timeOf } from './opensearch.js';
 
 const BROKEN = () => process.env.STREAMGRAPH_SEARCH === 'broken'; // DELIBERATELY WRONG search for the proof run: no access filter, no re-check
@@ -90,6 +91,12 @@ export function createSearch({ graph, engine, syncout, sinks, secret, fetchImpl 
     if (!pseudo.has(label)) pseudo.set(label, new Map(graph.nodes(label).map(x => [engine.pseudonym(label, x.key), x.id])));
     const id = pseudo.get(label).get(key); return id ? graph.getNode(id) : null;
   }
+  function markedNode(n) {
+    const opened = openRecord(n, policyFor(graph), { path: 'search' });
+    if (!opened) return null;
+    if (opened.props === n.props) return n;
+    return { ...n, props: opened.props };
+  }
   function present(subject, n, a, extra = {}) {
     const v = engine.viewNode(subject, n), props = v.props;
     const nf = ['name', 'title', 'vessel_name', 'heading', 'label'].map(w => Object.keys(props).find(k => k.toLowerCase() === w)).find(k => k && props[k] !== MASK && props[k] !== '' && Number.isNaN(Number(props[k]))); // first readable, non-numeric name-like field
@@ -101,13 +108,14 @@ export function createSearch({ graph, engine, syncout, sinks, secret, fetchImpl 
     for (const h of hits) {
       const s = h._source || {};
       if (BROKEN()) { const n = resolve(s.node_id || ''); if (n && !out.has(n.id)) out.set(n.id, { id: `${n.label}:${n.key}`, exploreId: `sg:node:${n.label}:${n.key}`, type: n.label, key: n.key, name: s.name || n.key, props: n.props, score: h._score, highlights: Object.entries(h.highlight || {}).map(([f, fr]) => ({ field: f.replace(/^p\./, ''), fragments: fr })) }); continue; }
-      const n = resolve(s.node_id || ''); if (!n) continue; // deleted since it was indexed
+      const resolved = resolve(s.node_id || ''); if (!resolved) continue; // deleted since it was indexed
+      const n = markedNode(resolved); if (!n) continue;
       const a = acc.get(n.label); if (!a) continue; // type not readable now (or filtered out)
       if (!(await engine.decide({ subject, action: 'read', entity: n.label, env: { via: 'ui' } })).allow) continue;
       const hl = [];
       for (const [f, fr] of Object.entries(h.highlight || {})) {
         const field = f === 'name' ? s.name_field : f === 'text' ? s.field : f === 'key' ? null : (a.vis.find(x => `p.${safeField(x)}` === f) ?? null);
-        if (f === 'key' ? !a.keyVisible : !field || !engine.visible(subject, n.label, field)) continue; // never return a fragment of a hidden field
+        if (f === 'key' ? !a.keyVisible : !field || !engine.visible(subject, n.label, field) || n.props[field] === REDACTED) continue; // never return a fragment of a hidden field
         const fname = f === 'key' ? 'key' : field; if (!hl.some(x => x.field === fname)) hl.push({ field: fname, fragments: fr });
       }
       if (o.geo) { const g = geoOf(Object.fromEntries(Object.entries(n.props).filter(([k]) => engine.visible(subject, n.label, k)))); if (!g) continue; if (o.geo.bbox ? !(g.lon >= o.geo.bbox[0] && g.lon <= o.geo.bbox[2] && g.lat >= o.geo.bbox[1] && g.lat <= o.geo.bbox[3]) : haversine(o.geo, g) > o.geo.radius * 1.001) continue; }
@@ -131,7 +139,8 @@ export function createSearch({ graph, engine, syncout, sinks, secret, fetchImpl 
   };
   async function builtin(subject, o, acc) {
     const out = [], words = o.q.toLowerCase().split(/\s+/).filter(Boolean);
-    for (const n of graph.nodes()) {
+    for (const raw of graph.nodes()) {
+      const n = markedNode(raw); if (!n) continue;
       const a = acc.get(n.label); if (!a) continue;
       const vis = Object.fromEntries(Object.entries(n.props).filter(([k, v]) => !k.startsWith('_') && v != null && engine.visible(subject, n.label, k)));
       if (o.geo) { const g = geoOf(vis); if (!g || (o.geo.bbox ? !(g.lon >= o.geo.bbox[0] && g.lon <= o.geo.bbox[2] && g.lat >= o.geo.bbox[1] && g.lat <= o.geo.bbox[3]) : haversine(o.geo, g) > o.geo.radius)) continue; }

@@ -80,7 +80,7 @@ test('A0.4 ETL flows keep the DAG rule: a cycle is still rejected', () => {
 
 test('L0 ABAC knows the agent actions; admins have them, analysts do not by default', async () => {
   const store = new PolicyStore(), engine = new AbacEngine(store);
-  assert.deepEqual(AGENT_ACTIONS, ['agent.run', 'agent.approve', 'llm.invoke', 'models.admin']);
+  assert.deepEqual(AGENT_ACTIONS, ['agent.run', 'agent.approve', 'agent.exec', 'llm.invoke', 'models.admin']);
   for (const a of AGENT_ACTIONS) {
     assert.equal((await engine.decide({ subjectId: 'owner', action: a, entity: 'Project' })).allow, true, a);
     assert.equal((await engine.decide({ subjectId: 'analyst', action: a, entity: 'Project' })).allow, false, a);
@@ -423,9 +423,13 @@ test('A1.5 Models API: admins can edit; a non-admin cannot change baseURL or key
 
 // ------------------------------------------------------------------ hosted aggregators: openai-compatible-hosted
 test('hosted presets: Inference.net (+ US region, Anthropic format) and unverified OpenRouter/Together/Fireworks/DeepInfra/Groq; always remote', async () => {
-  assert.deepEqual(Object.keys(HOSTED_PRESETS).sort(), ['deepinfra', 'fireworks', 'groq', 'inference', 'openrouter', 'together']);
+  assert.deepEqual(Object.keys(HOSTED_PRESETS).sort(), ['deepinfra', 'fireworks', 'groq', 'inference', 'nvidia', 'openrouter', 'together', 'xai']);
   assert.equal(HOSTED_PRESETS.inference.verified, true);
-  for (const p of ['openrouter', 'together', 'fireworks', 'deepinfra', 'groq']) assert.equal(HOSTED_PRESETS[p].verified, false, `${p} is a preset only`);
+  assert.equal(HOSTED_PRESETS.xai.baseURL, 'https://api.x.ai/v1');
+  assert.equal(HOSTED_PRESETS.xai.keyEnv, 'XAI_API_KEY');
+  assert.equal(HOSTED_PRESETS.nvidia.baseURL, 'https://integrate.api.nvidia.com/v1');
+  assert.equal(HOSTED_PRESETS.nvidia.keyEnv, 'NVIDIA_API_KEY');
+  for (const p of ['openrouter', 'together', 'fireworks', 'deepinfra', 'groq', 'nvidia', 'xai']) assert.equal(HOSTED_PRESETS[p].verified, false, `${p} is a preset only`);
   for (const [preset, p] of Object.entries(HOSTED_PRESETS)) {
     const m = await createProviderModel({ provider: 'openai-compatible-hosted', preset, model: 'x' }, { apiKey: 'k' });
     assert.equal(m.constructor.name, 'ChatOpenAI'); assert.equal(m.clientConfig.baseURL, p.baseURL, preset);

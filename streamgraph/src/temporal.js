@@ -5,6 +5,7 @@
 // STREAMGRAPH_TEMPORAL=wrong: DELIBERATELY WRONG (valid time is copied from ingest time, and a changed
 // upsert drops the previous version). test/wrong-temporal.test.js requires the temporal suite to fail.
 import { checkSyntax, evaluate } from './expr.js';
+import { policyFor, screenAsOf } from './markings.js';
 
 export const TEMPORAL_WRONG = () => process.env.STREAMGRAPH_TEMPORAL === 'wrong';
 
@@ -179,7 +180,7 @@ function neighborhood(graph, focus, txAt, validAt) {
  * One node or edge, plus its neighborhood, as of a valid time and/or a transaction time.
  * `valid` filters the fact. `tx` selects the version this store knew then. Either may be omitted.
  */
-export function asOf(graph, { id, valid = null, tx = null } = {}) {
+export function asOf(graph, { id, valid = null, tx = null, policy = null } = {}) {
   const empty = { valid: null, tx: null, focus: null, nodes: [], edges: [] };
   if (!id) return { ...empty, error: 'id is required' };
   let validAt = null;
@@ -195,5 +196,5 @@ export function asOf(graph, { id, valid = null, tx = null } = {}) {
   const focus = selectVersion(graph, id, txAt);
   if (!focus || !coversValid(focus, validAt)) return { valid: validAt, tx: txAt, focus: null, nodes: [], edges: [] };
   const around = neighborhood(graph, focus, txAt, validAt);
-  return { valid: validAt, tx: txAt, focus, nodes: around.nodes, edges: around.edges };
+  return screenAsOf({ valid: validAt, tx: txAt, focus, nodes: around.nodes, edges: around.edges }, policyFor(graph, policy));
 }

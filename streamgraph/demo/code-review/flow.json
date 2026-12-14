@@ -1,0 +1,69 @@
+{
+  "name": "code-review",
+  "kind": "agent",
+  "state": {
+    "type": "object",
+    "properties": {
+      "lenses": {
+        "type": "array"
+      },
+      "results": {
+        "type": "array",
+        "x-reducer": "append"
+      }
+    }
+  },
+  "nodes": [
+    {
+      "id": "load",
+      "type": "transform",
+      "config": {
+        "set": {
+          "lenses": "['correctness', 'security', 'style']"
+        }
+      }
+    },
+    {
+      "id": "split",
+      "type": "send_map",
+      "config": {
+        "over": "lenses",
+        "to": "reviewer",
+        "into": "results"
+      }
+    },
+    {
+      "id": "reviewer",
+      "type": "model",
+      "config": {
+        "instructions": "Review the pull request diff for the assigned lens (correctness, security, or style). List each BUG- id you see and a short note. Return a confidence from 0 to 1."
+      }
+    },
+    {
+      "id": "gate",
+      "type": "approve",
+      "config": {
+        "prompt": "Approve, edit or reject this review draft. Posting to GitHub is a separate action and stays off until human:whsutherland approves it."
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "load",
+      "to": "split"
+    },
+    {
+      "from": "split",
+      "to": "reviewer"
+    },
+    {
+      "from": "reviewer",
+      "to": "gate"
+    }
+  ],
+  "limits": {
+    "maxSteps": 16,
+    "maxToolCalls": 8,
+    "maxWallSeconds": 60
+  }
+}

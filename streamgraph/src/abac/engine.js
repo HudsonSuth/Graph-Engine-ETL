@@ -6,8 +6,8 @@ import { askOpa } from './opa.js';
 export const ACTIONS = ['read', 'query', 'export', 'sync-out', 'write', 'admin']; // write = edit in the graph explorer (integration)
 // LLM / agent actions. Kept out of ACTIONS so the data matrix stays the read/query/export columns.
 // The Agents screen and the rule builder grant these by name. Admins get them through admins-all ('*').
-// agent.approve gates human review; models.admin gates models.json edits.
-export const AGENT_ACTIONS = ['agent.run', 'agent.approve', 'llm.invoke', 'models.admin'];
+// agent.approve gates human review; agent.exec gates sandboxed code execution; models.admin gates models.json edits.
+export const AGENT_ACTIONS = ['agent.run', 'agent.approve', 'agent.exec', 'llm.invoke', 'models.admin'];
 export const MASK = '[hidden]';
 export const NEEDS = { low: 0, medium: 2, high: 3, unclassified: 3 }; // clearance needed to see a field; unlisted = 3
 const BROKEN = () => process.env.STREAMGRAPH_ABAC === 'broken'; // DELIBERATELY WRONG engine for tests: default-allow and unknown fields pass

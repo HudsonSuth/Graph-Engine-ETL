@@ -1,0 +1,4 @@
+{"id":"seeded-sql-injection","diff":"seeded/BUG-SQL-1.diff","expect":{"bugs":["BUG-SQL-1"]}}
+{"id":"seeded-off-by-one","diff":"seeded/BUG-OFFBY-2.diff","expect":{"bugs":["BUG-OFFBY-2"]}}
+{"id":"seeded-missing-authz","diff":"seeded/BUG-AUTHZ-3.diff","expect":{"bugs":["BUG-AUTHZ-3"]}}
+{"id":"seeded-all-three","diff":"seeded/all.diff","expect":{"bugs":["BUG-SQL-1","BUG-OFFBY-2","BUG-AUTHZ-3"]}}

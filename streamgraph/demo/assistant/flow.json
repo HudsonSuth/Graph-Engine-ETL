@@ -1,0 +1,14 @@
+{
+  "kind": "agent",
+  "name": "assistant",
+  "nodes": [
+    { "id": "recall", "type": "memory_read", "config": { "query": "\"\"", "limit": 20 } },
+    { "id": "model", "type": "model", "config": { "instructions": "You are a long-running personal assistant. Use any memories in context. Answer briefly." } },
+    { "id": "remember", "type": "memory_write", "config": { "key": "\"note\"", "value": "$last" } }
+  ],
+  "edges": [
+    { "from": "recall", "to": "model" },
+    { "from": "model", "to": "remember" }
+  ],
+  "limits": { "maxSteps": 8, "maxToolCalls": 4, "maxWallSeconds": 60 }
+}

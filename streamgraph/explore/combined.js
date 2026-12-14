@@ -8,7 +8,7 @@ import { readNeo4jConfig, WikiNeo4jSync, TARGET_VERSION } from '../src/wiki/neo4
 import { createExplore, loadConfig } from './server/app.js';
 import { mcpHttpHandler } from './server/mcp-server.js';
 
-export async function startCombined({ port = 8080, flowPath, graphFile, dataDir, demo = false, runAtBoot = false, synthetic = 0, log = console.log, config = loadConfig(), wikiDirs = [] } = {}) {
+export async function startCombined({ port = 8080, flowPath, graphFile, dataDir, demo = false, runAtBoot = false, synthetic = 0, log = console.log, config = loadConfig(), wikiDirs = [], holdReady = false } = {}) {
   const sg = await startServer({ port, flowPath, graphFile, dataDir, demo, runAtBoot, log });
   const p = sg.app.port, dir = sg.app.dataDir || dataDir;
   // Integration: built-in stream processing (local Kafka + Flink) and entity matching (Duke/Splink) are switched on and off
@@ -49,20 +49,41 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
   ctl.rebuild = async () => { const old = ex; ex = null; await old?.close().catch(e => log?.(`[explore] close: ${e.message}`)); ex = await build(await ctl.effectiveConfig()); return ex; };
   try { ex = await build(await ctl.effectiveConfig()); }
   catch (e) { log?.(`[explore] built-in processing did not start (${e.message}); starting without it`); ctl.lastError = e.message; await ctl.broker?.stop().catch(() => {}); ex = await build(config); }
-  // route /explore, /api/explore/* and /mcp to the explore layer; everything else goes to StreamGraph untouched
+  // route /explore, /api/explore/* and /mcp to the explore layer; everything else goes to StreamGraph untouched.
+  // Demos that ingest after listen pass holdReady so a browser that connects early waits for the full graph
+  // instead of snapshotting a half-loaded working set (deltas emitted before the SSE subscribe are lost).
+  let ready = !holdReady;
+  const readyWaiters = [];
+  const markReady = () => {
+    if (ready) return;
+    ready = true;
+    const waiting = readyWaiters.splice(0);
+    for (const fn of waiting) fn();
+  };
+  const waitReady = () => new Promise(resolve => {
+    if (ready) return resolve(true);
+    const t = setTimeout(() => { const i = readyWaiters.indexOf(done); if (i >= 0) readyWaiters.splice(i, 1); resolve(false); }, 120000);
+    function done() { clearTimeout(t); resolve(true); }
+    readyWaiters.push(done);
+  });
   const orig = sg.server.listeners('request');
   sg.server.removeAllListeners('request');
   sg.server.on('request', async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (url.pathname.startsWith('/api/explore/') && !ex) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'The explore layer is restarting. Try again in a few seconds.' })); }
+    if (!ready && ex?.claims(url.pathname)) {
+      const opened = await waitReady();
+      if (!opened || !ex) { res.writeHead(503, { 'content-type': 'application/json', 'retry-after': '1' }); return res.end(JSON.stringify({ error: 'Explore is still loading the initial graph.', ready: false })); }
+    }
     if (ex && ex.claims(url.pathname)) return ex.handle(req, res, url);
     for (const f of orig) f.call(sg.server, req, res);
   });
   wiki.attachLlm({ harness: sg.app.llmContext?.()?.harness || sg.studio?.llm, engine: sg.studio?.engine });
   if (wiki.vaults.size) { try { wiki.start(); } catch (e) { log?.(`[wiki] import failed: ${e.message}`); } }
   if (synthetic > 0) { const r = await ex.synthetic(synthetic, synthetic * 2); log?.(`[explore] synthetic graph: ${r.nodes} nodes / ${r.links} links via the stream contract in ${Math.round(r.ms)} ms`); }
-  log?.(`Explore UI on http://127.0.0.1:${p}/explore   Studio graph explorer on http://127.0.0.1:${p}/#explore-graph   MCP (Streamable HTTP) on http://127.0.0.1:${p}/mcp`);
-  return { sg, get ex() { return ex; }, ctl, port: p, wiki, close: async () => { await wiki.close(); await ex?.close(); await ctl.close(); history.close(); await sg.close(); } };
+  if (holdReady) log?.('[explore] holding /explore until the initial graph is loaded');
+  else log?.(`Explore UI on http://127.0.0.1:${p}/explore   Studio graph explorer on http://127.0.0.1:${p}/#explore-graph   MCP (Streamable HTTP) on http://127.0.0.1:${p}/mcp`);
+  return { sg, get ex() { return ex; }, ctl, port: p, wiki, markReady, get ready() { return ready; }, close: async () => { await wiki.close(); await ex?.close(); await ctl.close(); history.close(); await sg.close(); } };
 }
 
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('combined.js')) {

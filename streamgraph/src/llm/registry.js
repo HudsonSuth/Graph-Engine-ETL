@@ -41,6 +41,9 @@ export const HOSTED_PRESETS = {
   fireworks: { label: 'Fireworks AI', baseURL: 'https://api.fireworks.ai/inference/v1', keyEnv: 'FIREWORKS_API_KEY', catalog: true, catalogNeedsKey: true, verified: false },
   deepinfra: { label: 'DeepInfra', baseURL: 'https://api.deepinfra.com/v1/openai', keyEnv: 'DEEPINFRA_API_KEY', catalog: true, catalogNeedsKey: true, verified: false },
   groq: { label: 'Groq (OpenAI-compatible)', baseURL: 'https://api.groq.com/openai/v1', keyEnv: 'GROQ_API_KEY', catalog: true, catalogNeedsKey: true, verified: false },
+  nvidia: { label: 'NVIDIA NIM', baseURL: 'https://integrate.api.nvidia.com/v1', keyEnv: 'NVIDIA_API_KEY', catalog: true, catalogNeedsKey: true, verified: false, docs: 'https://docs.api.nvidia.com' },
+  // xAI Grok through ChatOpenAI. Provider "xai" still uses @langchain/xai when that package is installed.
+  xai: { label: 'xAI Grok', baseURL: 'https://api.x.ai/v1', keyEnv: 'XAI_API_KEY', catalog: true, catalogNeedsKey: true, verified: false, docs: 'https://docs.x.ai' },
 };
 const custom = new Map(); // provider id -> { chat(entry, { apiKey }), embed?(entry, { apiKey }), cloud? }  (tests register "fake")
 export function registerProvider(id, impl) { custom.set(id, impl); if (impl.cloud) CLOUD.add(id); }
@@ -80,13 +83,21 @@ export function buildOptions(entry, { apiKey, kind = entry.kind || 'chat', heade
   return { pkg: p.pkg, className, options: o };
 }
 
+/** Grok via the OpenAI-compatible endpoint, used when @langchain/xai is not installed. */
+export function xaiAsOpenAI(entry) {
+  return { ...entry, provider: 'openai-compatible-hosted', preset: 'xai', baseURL: entry.baseURL || HOSTED_PRESETS.xai.baseURL, format: entry.format === 'anthropic' ? undefined : entry.format };
+}
 /** Build the LangChain class instance in this process (transport "direct", or inside the Model Bridge). */
 export async function createProviderModel(entry, { apiKey, kind = entry.kind || 'chat', headers } = {}) {
   const c = custom.get(entry.provider);
   if (c) { const f = kind === 'embed' ? c.embed : c.chat; if (!f) throw Object.assign(new Error(`provider "${entry.provider}" has no ${kind} class`), { code: 'unsupported' }); return f(entry, { apiKey }); }
   const { pkg, className, options } = buildOptions(entry, { apiKey, kind, headers });
   let mod;
-  try { mod = await import(pkg); } catch { throw Object.assign(new Error(`the provider package ${pkg} is not installed (npm install ${pkg})`), { code: 'unsupported' }); }
+  try { mod = await import(pkg); }
+  catch {
+    if (entry.provider === 'xai' && kind !== 'embed') return createProviderModel(xaiAsOpenAI(entry), { apiKey, kind, headers });
+    throw Object.assign(new Error(`the provider package ${pkg} is not installed (npm install ${pkg})`), { code: 'unsupported' });
+  }
   return new mod[className](options);
 }
 /** Request headers for an entry: literal non-secret `headers` plus `headerRefs` (header -> keyRef), resolved at call time. */

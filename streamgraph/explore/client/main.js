@@ -9,14 +9,26 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
+import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
+import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
+import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
+import { renderExtractDrawer, renderOsintRows, selectedOsintItems } from './article-extract-ui.js';
+import { renderModelStrip, renderModelsPanel } from './models-ui.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
 
 const $ = s => document.querySelector(s);
 const api = async (path, body) => { const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); };
+const sendJson = async (path, method, body) => {
+  const init = method === 'GET' ? { method } : { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) };
+  const r = await fetch(path, init);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || r.statusText);
+  return data;
+};
 const params = new URLSearchParams(location.search);
 
 // ---------------------------------------------------------------- state
@@ -28,7 +40,7 @@ const S = {
   pinned: new Set(), selected: new Set(), hovered: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
-  metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, worker: true, degraded: false },
+  metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
   undo: [], lag: {},
   // optional Flink processor overlay (SPEC §18): per-node metrics + alerts, polled from /api/explore/processor/metrics
   pm: { enabled: false, size: true, alerts: true, metrics: {}, alertIds: new Set(), polls: 0 },
@@ -37,7 +49,9 @@ const S = {
   styleUrl: null, currentView: null, presenting: false, present: null,
   // entity resolution (SPEC §21): 'all' | 'records' | 'entities'; recEntity = record id -> entity id (from RESOLVES_TO links)
   // map viewer (SPEC §22): mode graph | map | split; the MapLibre bundle loads on first use
-  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null },
+  map: { mode: ['map', 'split'].includes(params.get('mode')) ? params.get('mode') : 'graph', view: null, loading: null, config: null, grid: { kind: 'none', resolution: 3 }, heat: false, links: true, points: true, cluster: params.get('mapcluster') === '1', projection: 'flat', ports: false, webgl: true, urlPending: false, dirty: true, hlDirty: true, geo: new Map(), heatData: null, timer: null, osintStatus: {}, externalEnabled: true, convergence: null, convergenceCell: null, convergenceDrawn: false },
+  osintPick: new Set(),
+  models: { catalog: null, activeName: null, exportOptIn: false, settingsOpen: false },
   er: { enabled: false, view: params.get('er') || 'all', possible: true, recEntity: new Map(), proj: new Set(), dirty: true, token: 0 },
 };
 const graph = new Graph({ type: 'directed', multi: true, allowSelfLoops: true });
@@ -316,9 +330,13 @@ worker.onmessage = ({ data: m }) => {
   animateTo(target, m.done ? S.layout.durationMs : Math.min(S.layout.durationMs, 180));
   setStatus('layout', m.done ? `${S.layout.kind} ${Math.round(m.ms)} ms${m.watchdog ? ' (watchdog stop)' : ''}` : `${S.layout.kind} ${Math.round(m.progress * 100)}%`);
   if (S.scale) { SC.progress('layout', m.done ? false : m.progress, `Layout (${S.layout.kind})`); if (m.done) { S.scale.lastLayout = { kind: S.layout.kind, ms: m.ms, nodes: runNodes.length }; setTimeout(() => SC.onLayoutDone(), (S.layout.animate ? S.layout.durationMs : 0) + 30); } }
-  if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
+  if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; S.metrics.layoutDone = true; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
 };
 function runLayout({ full = false } = {}) {
+  // Map mode draws from lat/lon. Starting the force worker here only steals CPU from the first map paint.
+  if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; return; }
+  S.metrics.layoutDeferred = false;
+  S.metrics.layoutDone = false;
   const visible = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
   if (!visible.length) return;
   const vis = new Set(visible);
@@ -341,7 +359,11 @@ function runLayout({ full = false } = {}) {
   S.newNodes.clear();
 }
 let incTimer = null;
-function scheduleIncremental() { if (incTimer) return; incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120); }
+function scheduleIncremental() {
+  if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutDeferred = true; return; }
+  if (incTimer) return;
+  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120);
+}
 
 // animation: blend from current to latest target (§9.5)
 let anim = null;
@@ -410,7 +432,10 @@ function loadSnapshot(snap) {
   // provisional positions so the first frame is useful immediately, then a full layout in the worker
   const cols = Math.ceil(Math.sqrt(unplaced.length || 1)); unplaced.forEach((id, i) => graph.mergeNodeAttributes(id, { x: (i % cols) * 10, y: Math.floor(i / cols) * 10, placed: false }));
   S.dirtyStyle.clear(); restyleAll(); ph.style = performance.now() - ph.t0; applyVisibility(); ph.visibility = performance.now() - ph.t0;
-  runLayout({ full: true }); ph.layoutPosted = performance.now() - ph.t0;
+  const plan = initialLayoutPlan(S.map.mode, { view: params.get('view'), present: params.get('present') === '1' });
+  if (plan.run) runLayout({ full: true });
+  else { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; }
+  ph.layoutPosted = performance.now() - ph.t0;
   updateTimeRange(); // the time slider works on snapshot data too (it used to need a first delta)
 }
 async function resync() { const snap = await api(`/api/explore/session/${S.sessionId}/resync`, {}); loadSnapshot(snap); toast('Resynced after a delta gap'); }
@@ -499,6 +524,7 @@ function onTime() {
   S.timeCut = S.live || tMin == null ? null : tMin + (tMax - tMin) * (v / 1000);
   $('#time-label').textContent = S.timeCut == null ? 'live' : new Date(S.timeCut).toLocaleTimeString();
   applyVisibility();
+  repaintOsint();
 }
 
 // ---------------------------------------------------------------- details / status / perf
@@ -561,7 +587,7 @@ function bind() {
   $('#path').onclick = findPath;
   $('#undo').onclick = undo;
   $('#legend').onclick = e => { const el = e.target.closest('.legend-item'); if (el) { e.preventDefault(); toggleType(el.dataset.type); } };
-  $('#time').oninput = onTime; $('#live').onchange = e => { S.live = e.target.checked; if (S.live) { $('#time').value = 1000; onTime(); } };
+  $('#time').oninput = onTime; $('#live').onchange = e => { S.live = e.target.checked; if (S.live) { $('#time').value = 1000; onTime(); } refreshLayerChrome(); };
   $('#style-edit').onclick = () => { $('#style-dialog').showModal(); $('#style-json').value = JSON.stringify(S.styleConfig, null, 2); };
   $('#style-apply').onclick = e => { e.preventDefault(); let cfg; try { cfg = JSON.parse($('#style-json').value); } catch (err) { $('#style-warnings').textContent = 'Not valid JSON: ' + err.message; return; } applyStyleConfig(cfg); };
   $('#style-reset').onclick = async e => { e.preventDefault(); localStorage.removeItem('explore.style'); await loadStyle(); $('#style-json').value = JSON.stringify(S.styleConfig, null, 2); };
@@ -597,7 +623,7 @@ function captureState({ positions = false } = {}) {
     selection: [...S.selected], pinned: [...S.pinned],
     time: { live: S.live, cut: S.live ? null : Number($('#time').value) },
     processor: { size: S.pm.size, alerts: S.pm.alerts },
-    map: { mode: S.map.mode, camera: S.map.view ? S.map.view.getCamera() : S.map.camera || null, grid: { ...S.map.grid }, heat: S.map.heat, links: S.map.links, points: S.map.points, cluster: !!S.map.cluster, basemap: S.map.view ? $('#map-basemap').value : S.map.basemap || null },
+    map: captureMapBlock(layerSnapshot(), { mode: S.map.mode, camera: S.map.view ? S.map.view.getCamera() : S.map.camera || null }),
   };
   if (S.currentView?.state?.presenter) st.presenter = S.currentView.state.presenter;
   return st;
@@ -634,7 +660,7 @@ async function applyViewState(st, { animate = true } = {}) {
   applyVisibility(); applyHighlight();
   await applyMapState(st.map, { animate });
   const pos = st.positions && Object.keys(st.positions).length ? st.positions : null;
-  if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; }
+  if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; S.metrics.layoutDeferred = false; S.metrics.layoutDone = true; }
   else { const w = waitLayout(); runLayout({ full: true }); await w; if (S.layout.animate) await sleep((S.layout.durationMs || 400) + 60); }
   renderer.refresh();
   if (st.camera) { if (animate) await renderer.getCamera().animate(st.camera, { duration: 450 }); else renderer.getCamera().setState(st.camera); }
@@ -779,7 +805,8 @@ async function initViews() {
   bindViews();
   await refreshViews().catch(e => console.warn('views', e));
   const id = params.get('view');
-  if (id) await loadView(id, { animate: false }).catch(e => toast(`View "${id}": ${e.message}`));
+  if (id) await loadView(id, { animate: false }).catch(e => { toast(`View "${id}": ${e.message}`); if (S.metrics.layoutDeferred && initialLayoutPlan(S.map.mode).run) runLayout({ full: true }); });
+  await applyInitialUrlLayers();
   if (params.get('present') === '1') await enterPresenter();
 }
 
@@ -918,6 +945,7 @@ function mapSync() {
   if (S.map.links) graph.forEachEdge((e, a, s, t) => { if (links.length >= 30000 || renderer.getEdgeState(e).isHidden) return; const gs = pos.get(s), gt = pos.get(t); if (gs && gt && s !== t) links.push({ id: e, a: gs, b: gt, color: a.color, width: Math.max(0.6, Math.min(4, a.size || 1)), dashed: !!a.dashed }); });
   S.map.view.showLinks = S.map.links; S.map.view.setData(nodes, links);
   mapHighlight(); mapStatus();
+  syncConvergence();
 }
 function mapHighlight() {
   S.map.hlDirty = false; if (!S.map.view) return;
@@ -936,16 +964,20 @@ function mapHighlight() {
 function mapStatus() {
   const st = S.map.view?.stats(); if (!st) return;
   $('#map-status').textContent = `${st.points.toLocaleString()} on map · ${st.links.toLocaleString()} links${st.grid.kind !== 'none' ? ` · ${st.cells.toLocaleString()} ${st.grid.kind.toUpperCase()} cells` : ''} · basemap ${st.basemap}${st.fellBack ? ' (online style unreachable)' : ''}`;
+  refreshLayerChrome();
 }
 async function ensureMap() {
   if (S.map.view) return S.map.view;
   return (S.map.loading ||= (async () => {
     S.map.config ||= await api('/api/explore/geo/config');
     const mapUrl = '/explore/map.js'; const { createMap } = await import(/* @vite-ignore */ mapUrl);
-    const v = await createMap({ container: $('#map'), config: S.map.config, basemap: params.get('basemap') || S.map.basemap || S.map.config.basemap, colors: MAP_COLORS[S.theme] || MAP_COLORS.dark,
+    const v = await createMap({ container: $('#map'), config: S.map.config, basemap: params.get('basemap') || S.map.basemap || S.map.config.basemap, projection: S.map.projection, webgl: S.map.webgl !== false, colors: MAP_COLORS[S.theme] || MAP_COLORS.dark,
       symbolUrl: key => { const c = atlas.cache.get(key); return c?.ready ? c.dataUrl : null; },
       onSelect: (id, add) => (id ? select(id, add) : clearSelection()),
       onCellSelect: (ids, add, cell) => { if (!add) S.selected.clear(); for (const id of ids) if (graph.hasNode(id)) S.selected.add(id); S.pathIds = null; applyHighlight(); $('#map-cell').textContent = `${cell.kind.toUpperCase()} ${cell.cell}: ${cell.count} node${cell.count === 1 ? '' : 's'} selected`; },
+      onNotice: message => { S.map.projection = 'flat'; syncProjButtons(); const box = $('#layers-notice'); if (!box) return; $('#layers-notice-text').textContent = message; box.hidden = false; syncLayerQuery(); },
+      onOsint: item => showOsintCard(item),
+      onConvergence: cell => showConvergenceCard(cell),
     });
     v.onMove = () => { document.body.dataset.mapMoved = String(Date.now()); };
     v.uiWrong = !!S.core?.config?.scaleUiWrong; v.setClustering(S.map.cluster);
@@ -953,27 +985,35 @@ async function ensureMap() {
     v.setGrid(S.map.grid); S.map.dirty = true; lastMapSync = 0; mapSync();
     if (!S.map.camera) v.fitTo(geoNodesVisible()); else v.setCamera(S.map.camera);
     document.body.dataset.mapReady = '1';
+    repaintOsint();
     return v;
   })().catch(e => { S.map.loading = null; toast('Map failed to load: ' + e.message); throw e; }));
 }
-/** saved-view map state (SPEC §22.5): mode, map camera, grid kind + resolution, heat, links, basemap. No map block = graph mode. */
+/** saved-view map state (SPEC §22.5 plus layers + projection). No map block = graph mode. URL overlay is a separate step on first load. */
 async function applyMapState(m, { animate = false } = {}) {
   m = m || { mode: 'graph' }; S.map.noRevealUntil = performance.now() + 2000; // a restored camera wins over the reveal-selection pan
-  S.map.links = m.links !== false; $('#map-links').checked = S.map.links; S.map.points = m.points !== false; $('#map-points').checked = S.map.points; S.map.view?.setPoints(S.map.points); S.map.heat = !!m.heat; $('#map-heat').checked = S.map.heat; S.map.cluster = !!m.cluster; $('#map-cluster').checked = S.map.cluster; S.map.view?.setClustering(S.map.cluster);
+  const warnings = [];
+  const resolved = resolveMapPersistence({ saved: m, url: {}, webgl: S.map.webgl !== false, warnings });
+  S.map.layerWarnings = warnings;
+  const prevBasemap = $('#map-basemap')?.value;
+  adoptLayerFields(resolved);
   S.map.camera = m.camera || null;
-  if (m.grid) setGrid(m.grid.kind || 'none', m.grid.resolution);
+  setGrid(resolved.grid.kind, resolved.grid.resolution);
   if (m.mode && m.mode !== 'graph') {
     await setMapMode(m.mode);
-    if (m.basemap && m.basemap !== $('#map-basemap').value) { $('#map-basemap').value = m.basemap; await S.map.view.setBasemap(m.basemap); S.map.basemap = m.basemap; }
+    if (resolved.basemap && resolved.basemap !== prevBasemap) { await S.map.view.setBasemap(resolved.basemap); S.map.basemap = S.map.view.basemap; }
+    S.map.view.setProjectionMode(S.map.projection);
     lastMapSync = 0; mapSync();
     if (m.camera) S.map.view.setCamera(m.camera, animate); else S.map.view.fitTo(geoNodesVisible(), animate);
     if (animate) await sleep(500);
     if (S.map.heat) await pollHeat();
   } else await setMapMode('graph');
+  refreshLayerChrome();
 }
 async function setMapMode(mode, { fit = false } = {}) {
   if (!['graph', 'map', 'split'].includes(mode)) mode = 'graph';
   S.map.mode = mode; document.body.dataset.mode = mode;
+  if (mode !== 'map' && S.metrics.layoutDeferred && !S.metrics.layoutDone) runLayout({ full: true });
   if (S.scale) SC.refresh(); // auto aggregation is off while the map is shown (§24.1)
   for (const b of document.querySelectorAll('#view-mode button')) b.classList.toggle('on', b.dataset.m === mode);
   $('#map').hidden = mode === 'graph'; $('#map-section').hidden = mode === 'graph';
@@ -1001,24 +1041,538 @@ async function pollHeat() {
 }
 function bindMap() {
   for (const b of document.querySelectorAll('#view-mode button')) b.onclick = () => setMapMode(b.dataset.m, { fit: !S.map.view }).catch(() => {});
-  $('#map-grid').onchange = e => setGrid(e.target.value, e.target.value === 'h3' ? 3 : e.target.value === 'mgrs' ? 0 : undefined);
-  $('#map-res').oninput = e => setGrid(S.map.grid.kind, Number(e.target.value));
-  $('#map-points').onchange = e => { S.map.points = e.target.checked; S.map.view?.setPoints(S.map.points); };
-  $('#map-cluster').checked = !!S.map.cluster; $('#map-cluster').onchange = e => { S.map.cluster = e.target.checked; S.map.view?.setClustering(S.map.cluster); };
-  $('#map-links').onchange = e => { S.map.links = e.target.checked; S.map.dirty = true; lastMapSync = 0; };
+  $('#map-grid').onchange = e => { setGrid(e.target.value, e.target.value === 'h3' ? 3 : e.target.value === 'mgrs' ? 0 : undefined); syncLayerQuery(); };
+  $('#map-res').oninput = e => { setGrid(S.map.grid.kind, Number(e.target.value)); syncLayerQuery(); };
+  $('#map-points').onchange = e => { S.map.points = e.target.checked; S.map.view?.setPoints(S.map.points); syncLayerQuery(); refreshLayerChrome(); };
+  $('#map-cluster').checked = !!S.map.cluster; $('#map-cluster').onchange = e => { S.map.cluster = e.target.checked; S.map.view?.setClustering(S.map.cluster); syncLayerQuery(); refreshLayerChrome(); };
+  $('#map-links').onchange = e => { S.map.links = e.target.checked; S.map.dirty = true; lastMapSync = 0; syncLayerQuery(); refreshLayerChrome(); };
   $('#map-fit').onclick = () => S.map.view?.fitTo(S.selected.size ? [...S.selected].map(id => graph.hasNode(id) && geoCached(id, graph.getNodeAttribute(id, 'item'))).filter(Boolean) : geoNodesVisible(), true);
-  $('#map-basemap').onchange = async e => { await ensureMap(); await S.map.view.setBasemap(e.target.value); S.map.basemap = e.target.value; S.map.dirty = true; lastMapSync = 0; mapSync(); mapStatus(); };
-  $('#map-heat').onchange = e => { S.map.heat = e.target.checked; if (S.map.heat && S.map.grid.kind !== 'h3') setGrid('h3', S.map.config?.streamGeoResolution ?? 4); pollHeat(); };
+  $('#map-basemap').onchange = async e => { await ensureMap(); await S.map.view.setBasemap(e.target.value); S.map.basemap = e.target.value; S.map.dirty = true; lastMapSync = 0; mapSync(); mapStatus(); syncLayerQuery(); };
+  $('#map-heat').onchange = e => { S.map.heat = e.target.checked; if (S.map.heat && S.map.grid.kind !== 'h3') setGrid('h3', S.map.config?.streamGeoResolution ?? 4); pollHeat(); syncLayerQuery(); refreshLayerChrome(); };
+  const ports = $('#map-ports'); if (ports) ports.onchange = e => { S.map.ports = e.target.checked; syncLayerQuery(); refreshLayerChrome(); };
   setInterval(() => { if (S.map.heat) pollHeat(); }, Number(params.get('heatEvery')) || 2000);
 }
+function osintToggles() {
+  const osint = {};
+  for (const entry of LAYER_CATALOG) if (entry.origin === 'external' && entry.kind === 'toggle') osint[entry.id] = !!document.getElementById(entry.control)?.checked;
+  return osint;
+}
+function layerSnapshot() {
+  return { points: S.map.points !== false, links: S.map.links !== false, cluster: !!S.map.cluster, heat: !!S.map.heat, ports: !!S.map.ports, grid: { ...S.map.grid }, basemap: $('#map-basemap')?.value || S.map.basemap || 'auto', projection: S.map.projection === 'globe' ? 'globe' : 'flat', live: !!S.live, externalEnabled: S.map.externalEnabled !== false, osint: osintToggles(), osintStatus: S.map.osintStatus };
+}
+function layerOpts() { return { streamGeo: !!S.map.config?.streamGeo, portsLoaded: !!S.map.config?.portsDataset }; }
+function adoptLayerFields(st) {
+  S.map.links = st.links !== false; $('#map-links').checked = S.map.links;
+  S.map.points = st.points !== false; $('#map-points').checked = S.map.points; S.map.view?.setPoints(S.map.points);
+  S.map.heat = !!st.heat; $('#map-heat').checked = S.map.heat;
+  S.map.cluster = !!st.cluster; $('#map-cluster').checked = S.map.cluster; S.map.view?.setClustering(S.map.cluster);
+  S.map.ports = !!st.ports; if ($('#map-ports')) $('#map-ports').checked = S.map.ports;
+  if (st.osint) { for (const [id, on] of Object.entries(st.osint)) { const entry = CATALOG_BY_ID.get(id); const box = entry && document.getElementById(entry.control); if (box) box.checked = !!on; } }
+  if (st.basemap && $('#map-basemap')) { $('#map-basemap').value = st.basemap; S.map.basemap = st.basemap; }
+  S.map.projection = st.projection === 'globe' ? 'globe' : 'flat';
+  syncProjButtons();
+  syncOsintLayers();
+}
+function syncProjButtons() {
+  const globe = S.map.projection === 'globe';
+  const flatBtn = $('#proj-flat'), globeBtn = $('#proj-globe');
+  if (!flatBtn || !globeBtn) return;
+  flatBtn.setAttribute('aria-pressed', globe ? 'false' : 'true');
+  globeBtn.setAttribute('aria-pressed', globe ? 'true' : 'false');
+  flatBtn.classList.toggle('on', !globe); globeBtn.classList.toggle('on', globe);
+}
+function syncLayerQuery() {
+  if (S.presenting || !location?.href) return;
+  const next = writeLayerUrl(location.href, layerSnapshot());
+  if (next.pathname + next.search !== location.pathname + location.search) history.replaceState(null, '', next.pathname + next.search + next.hash);
+}
+function refreshLayerChrome() {
+  const stats = S.map.view?.stats();
+  const snap = layerSnapshot();
+  const opts = layerOpts();
+  for (const entry of LAYER_CATALOG) {
+    const row = document.querySelector(`#layers-panel .layer-row[data-layer="${entry.id}"]`);
+    if (row && row.dataset.available !== '0') {
+      const deco = decorateRow(entry);
+      row.dataset.search = deco.search; row.title = deco.title;
+    }
+    const fresh = document.querySelector(`[data-fresh="${entry.id}"]`);
+    const count = document.querySelector(`[data-count="${entry.id}"]`);
+    const status = entry.origin === 'external' ? S.map.osintStatus?.[entry.id] : null;
+    const on = isLayerOn(entry, snap);
+    const text = freshnessBadge(entry, { live: snap.live, on, enabled: S.map.externalEnabled !== false, fetchedAt: status?.fetchedAt ?? null, ttlMs: entry.refreshMs, stale: !!status?.stale, error: status?.error || null });
+    if (fresh) { fresh.textContent = text || ''; fresh.hidden = !text; }
+    if (row && status) {
+      const extra = [];
+      if (status.upstream) extra.push(`Upstream: ${status.upstream}`);
+      if (status.fetchedAt) extra.push(`Last fetch: ${status.fetchedAt}`);
+      if (status.error) extra.push(`Last error: ${status.error}`);
+      if (extra.length) row.title = `${row.title.replace(/\.$/, '')}. ${extra.join('. ')}.`;
+    }
+    if (count) {
+      const badge = entry.origin === 'external' ? countBadge({ entry, on, count: status?.count, truncated: !!status?.truncated }) : countBadge({ entry, on, count: drawnCount(entry, stats) });
+      count.textContent = badge || ''; count.hidden = !badge;
+    }
+  }
+  for (const id of ['streamgraph', 'public-osint', 'reference']) {
+    const el = document.querySelector(`[data-oncount="${id}"]`);
+    if (el) el.textContent = `${groupOnCount(id, snap, opts)} on`;
+  }
+}
+function applyLayerSearch(query) {
+  const q = String(query || '').trim().toLowerCase();
+  for (const row of document.querySelectorAll('#layers-panel .layer-row')) {
+    if (row.dataset.available === '0') { row.hidden = true; continue; }
+    row.hidden = q ? !(row.dataset.search || row.textContent || '').toLowerCase().includes(q) : false;
+  }
+  for (const extra of document.querySelectorAll('#layers-panel [data-layer-extra]')) {
+    const host = document.querySelector(`#layers-panel .layer-row[data-layer="${extra.dataset.layerExtra}"]`);
+    extra.hidden = !host || host.hidden || host.dataset.available === '0';
+  }
+  for (const group of document.querySelectorAll('#layers-panel .layer-group')) {
+    const rows = [...group.querySelectorAll('.layer-row')].filter(row => row.dataset.available !== '0');
+    group.hidden = q ? !rows.some(row => !row.hidden) : false;
+  }
+}
+function bindLayerChrome() {
+  refreshLayerChrome();
+  const search = $('#layers-search');
+  if (search) search.oninput = () => applyLayerSearch(search.value);
+  for (const header of document.querySelectorAll('#layers-panel .layer-group-h')) {
+    header.onclick = () => {
+      const open = header.getAttribute('aria-expanded') === 'true';
+      header.setAttribute('aria-expanded', open ? 'false' : 'true');
+      const panel = document.getElementById(header.getAttribute('aria-controls'));
+      if (panel) panel.hidden = open;
+    };
+  }
+  const flatBtn = $('#proj-flat'), globeBtn = $('#proj-globe');
+  if (flatBtn) flatBtn.onclick = () => setProjectionChoice('flat');
+  if (globeBtn) globeBtn.onclick = () => setProjectionChoice('globe');
+  const dismiss = $('#layers-notice-dismiss');
+  if (dismiss) dismiss.onclick = () => { $('#layers-notice').hidden = true; };
+  if (globeBtn) {
+    const sw = globeSwitch({ webgl: S.map.webgl !== false, projection: S.map.projection });
+    globeBtn.disabled = sw.disabled;
+    if (sw.disabled) globeBtn.title = sw.title;
+  }
+  for (const entry of LAYER_CATALOG) {
+    if (entry.origin !== 'external' || entry.kind !== 'toggle') continue;
+    const box = document.getElementById(entry.control);
+    if (box) box.onchange = () => { syncLayerQuery(); syncOsintLayers(); };
+  }
+  const conv = $('#convergence-toggle');
+  const convRes = $('#convergence-res');
+  const convGraph = $('#convergence-graph');
+  const onConv = () => { onConvergenceToggle().catch(() => {}); };
+  if (conv) conv.onchange = onConv;
+  if (convRes) convRes.onchange = onConv;
+  if (convGraph) convGraph.onchange = onConv;
+}
+let osintToken = 0;
+async function syncOsintLayers() {
+  const token = ++osintToken;
+  const note = $('#osint-disabled');
+  if (S.map.externalEnabled === false) { if (note) note.hidden = false; syncConvergence(); return; }
+  const toggled = osintToggles();
+  for (const entry of LAYER_CATALOG) {
+    if (entry.origin !== 'external' || entry.kind !== 'toggle') continue;
+    if (!toggled[entry.id]) { S.map.view?.setOsint(entry.id, []); continue; }
+    try {
+      const res = await fetch(`/api/explore/osint/${entry.id}`);
+      const body = await res.json();
+      if (token !== osintToken) return;
+      if (body.freshness === 'disabled' || body.error === 'disabled') {
+        S.map.externalEnabled = false;
+        if (note) { note.hidden = false; note.textContent = body.message || DISABLED_MESSAGE; }
+        return;
+      }
+      S.map.osintStatus[entry.id] = body;
+      if (S.map.view) S.map.view.setOsint(entry.id, filterOsintByTime(body.items || [], S.timeCut));
+    } catch (err) {
+      S.map.osintStatus[entry.id] = { freshness: 'error', error: err.message, count: 0, items: [], stale: false };
+    }
+  }
+  renderOsintList();
+  refreshLayerChrome();
+  syncConvergence();
+}
+function repaintOsint() {
+  const toggled = osintToggles();
+  for (const entry of LAYER_CATALOG) {
+    if (entry.origin !== 'external' || !toggled[entry.id]) continue;
+    const body = S.map.osintStatus?.[entry.id];
+    if (body && S.map.view) S.map.view.setOsint(entry.id, filterOsintByTime(body.items || [], S.timeCut));
+  }
+  renderOsintList();
+  syncConvergence();
+}
+function osintFullItem(layerId, itemId) {
+  return (S.map.osintStatus?.[layerId]?.items || []).find(item => item.itemId === itemId) || null;
+}
+function renderOsintList() {
+  const host = $('#osint-list');
+  if (!host) return;
+  const model = listViewModel(S.map.osintStatus, { toggled: osintToggles(), timeCut: S.timeCut });
+  if (!model.sections.length) { host.hidden = true; host.replaceChildren(); return; }
+  host.hidden = false;
+  renderOsintRows(host, {
+    sections: model.sections.map(section => ({
+      ...section,
+      items: section.items.map(item => ({ ...item, full: osintFullItem(section.id, item.itemId) || { ...item, layerId: section.id } })),
+    })),
+    picked: S.osintPick,
+    onToggle: (key, on) => { if (on) S.osintPick.add(key); else S.osintPick.delete(key); renderOsintList(); },
+    onOpen: item => showOsintCard(item),
+    onExtract: items => extractOsintItems(items),
+    model: { state: modelState(), handlers: modelHandlers },
+  });
+}
+function modelState() {
+  const catalog = S.models.catalog || { models: [], defaults: { chat: null }, backupPolicy: 'ask-first', backupLabel: 'Ask first', view: { groups: [] } };
+  return { ...catalog, activeName: S.models.activeName || catalog.defaults?.chat || null, exportOptIn: S.models.exportOptIn === true, settingsOpen: S.models.settingsOpen === true };
+}
+function currentModel() {
+  const state = modelState();
+  const name = state.activeName;
+  for (const group of state.view?.groups || []) {
+    const found = (group.models || []).find(model => model.name === name);
+    if (found) return found;
+  }
+  return (state.models || []).find(model => model.name === name) || null;
+}
+function refreshModelChrome() {
+  const strip = $('#osint-model-strip');
+  if (strip) renderModelStrip(strip, modelState(), modelHandlers);
+  const panel = $('#models-panel');
+  if (panel && $('#models-dialog')?.open) renderModelsPanel(panel, modelState(), modelHandlers);
+  renderOsintList();
+}
+async function loadModelCatalog() {
+  try {
+    const catalog = await sendJson('/api/explore/models', 'GET', null);
+    S.models.catalog = catalog;
+    if (!S.models.activeName) S.models.activeName = catalog.defaults?.chat || null;
+    refreshModelChrome();
+  } catch { /* Explore still opens when the model registry is unavailable. */ }
+}
+function openModels(settings) {
+  if (settings) S.models.settingsOpen = true;
+  const dialog = $('#models-dialog');
+  const panel = $('#models-panel');
+  if (panel) renderModelsPanel(panel, modelState(), modelHandlers);
+  dialog?.showModal?.();
+}
+const modelHandlers = {
+  onSelect: value => { selectExploreModel(value); },
+  onExport: checked => { S.models.exportOptIn = checked === true; refreshModelChrome(); },
+  onOpen: () => openModels(true),
+  onToggleSettings: () => { S.models.settingsOpen = !S.models.settingsOpen; refreshModelChrome(); },
+  onBackup: policy => { saveBackup(policy, modelState().backupModels || []); },
+  onBackupModels: names => { saveBackup(modelState().backupPolicy || 'ask-first', names); },
+  onUseInstalled: tag => { useInstalledModel(tag); },
+  onConnect: body => { connectModel(body); },
+  onTest: name => { testModel(name); },
+};
+async function selectExploreModel(value) {
+  S.models.exportOptIn = false;
+  if (!value) { refreshModelChrome(); return; }
+  if (value.startsWith('installed:')) { await useInstalledModel(value.slice('installed:'.length)); return; }
+  S.models.activeName = value;
+  try {
+    S.models.catalog = await sendJson('/api/explore/models/default', 'PUT', { chat: value });
+    S.models.activeName = S.models.catalog.defaults?.chat || value;
+  } catch (err) { toast(err.message); }
+  refreshModelChrome();
+}
+async function saveBackup(policy, names) {
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'backup', backupPolicy: policy || 'ask-first', backupModels: names || [] });
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function useInstalledModel(tag) {
+  S.models.exportOptIn = false;
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'use-installed', model: tag, saveDefault: true });
+    S.models.activeName = S.models.catalog.defaults?.chat || null;
+    toast(`Using Ollama / ${tag}`);
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function connectModel(body) {
+  try {
+    S.models.catalog = await api('/api/explore/models', { action: 'upsert', ...body, saveDefault: true });
+    S.models.activeName = S.models.catalog.defaults?.chat || S.models.activeName;
+    S.models.exportOptIn = false;
+    toast('Model saved. A key stays in the environment or the secret store.');
+    refreshModelChrome();
+  } catch (err) { toast(err.message); }
+}
+async function testModel(name) {
+  try {
+    const result = await api('/api/explore/models/test', { name: name || S.models.activeName });
+    toast(result.message || (result.keyConfigured ? 'Key detected' : 'Checked'));
+  } catch (err) { toast(err.message); }
+}
+async function extractOsintItems(items) {
+  const picked = items?.length ? items : selectedOsintItems(S.osintPick);
+  if (!picked.length || picked.length > 10) { toast('Select 1 to 10 OSINT items'); return; }
+  const active = currentModel();
+  if (active?.locality === 'remote' && S.models.exportOptIn !== true) {
+    toast('This model is remote. Tick Allow sending cached article text to this remote model.');
+    return;
+  }
+  const payload = { items: picked, exportOptIn: active?.locality === 'remote' && S.models.exportOptIn === true };
+  if (active?.name && !String(active.name).startsWith('installed:')) payload.model = active.name;
+  try {
+    await api('/api/explore/osint/extract', payload);
+    await openExtractDrawer();
+    toast(`Staged ${picked.length} OSINT item${picked.length === 1 ? '' : 's'} for review`);
+  } catch (err) { toast(err.message); }
+}
+async function openExtractDrawer() {
+  const host = $('#osint-extract-drawer');
+  if (!host) return;
+  const payload = await api('/api/explore/osint/extracts');
+  host.hidden = false;
+  renderExtractDrawer(host, payload, async (body) => {
+    try {
+      const result = await api('/api/explore/osint/extracts/review', body);
+      if (body.decision === 'accept') await refreshPromoted(result);
+      await openExtractDrawer();
+    } catch (err) { toast(err.message); }
+  });
+}
+async function refreshPromoted(result) {
+  if (S.sessionId) {
+    try { loadSnapshot(await api(`/api/explore/session/${S.sessionId}/resync`, {})); } catch { /* live deltas still apply */ }
+  }
+  if (S.map.view) { lastMapSync = 0; mapSync(); }
+  const n = result?.entities?.length || 0;
+  toast(n ? `Accepted ${n} ${n === 1 ? 'entity' : 'entities'} into the graph` : 'Accepted into the graph');
+}
+function convergenceOn() { return !!$('#convergence-toggle')?.checked; }
+function convergenceGraphNodes() {
+  if (!$('#convergence-graph')?.checked || !renderer?.getNodeState) return [];
+  const nodes = [];
+  graph.forEachNode((id, attrs) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    const g = geoCached(id, attrs.item);
+    if (!g) return;
+    const t = itemTime(attrs.item);
+    nodes.push({ itemId: id, title: displayLabel(attrs.item), time: t == null ? null : new Date(t).toISOString(), lat: g.lat, lon: g.lon, origin: 'own' });
+  });
+  return nodes;
+}
+async function onConvergenceToggle() {
+  if (convergenceOn() && !S.map.view) await ensureMap();
+  syncConvergence();
+}
+function syncConvergence() {
+  const on = convergenceOn();
+  if (!on) {
+    if (!S.map.convergenceDrawn && !S.map.convergenceCell) return;
+    S.map.convergence = { flags: [], ran: false };
+    S.map.convergenceCell = null;
+    S.map.convergenceSig = null;
+    if (S.map.convergenceDrawn) { S.map.view?.setConvergence([]); S.map.convergenceDrawn = false; }
+    renderConvergence();
+    return;
+  }
+  const view = S.map.view;
+  if (!view?.evaluateConvergence) return;
+  const toggled = osintToggles();
+  const externalOn = S.map.externalEnabled !== false;
+  const enabled = {};
+  const byLayer = {};
+  for (const [id, status] of Object.entries(S.map.osintStatus || {})) byLayer[id] = status?.items || [];
+  for (const [id, checked] of Object.entries(toggled)) enabled[id] = externalOn && checked === true;
+  const result = view.evaluateConvergence({
+    on: true,
+    byLayer,
+    enabled,
+    graphNodes: convergenceGraphNodes(),
+    includeGraph: !!$('#convergence-graph')?.checked,
+    resolution: Number($('#convergence-res')?.value),
+    now: Date.now(),
+    timeCut: S.timeCut,
+    sliderStart: S.timeCut == null ? null : tMin,
+  });
+  const sig = (result.flags || []).map(flag => `${flag.cell}:${flag.priority}:${flag.score}:${flag.eventCount}:${(flag.groups || []).map(group => group.items.map(item => `${item.itemId}:${item.time}:${item.title}`).join(',')).join(';')}`).join('|');
+  S.map.convergence = result;
+  S.map.convergenceDrawn = true;
+  if (sig === S.map.convergenceSig) return;
+  S.map.convergenceSig = sig;
+  view.setConvergence(result.flags);
+  if (S.map.convergenceCell && !result.flags.some(flag => flag.cell === S.map.convergenceCell)) S.map.convergenceCell = null;
+  renderConvergence();
+  paintConvergenceCard();
+}
+function renderConvergence() {
+  const host = $('#convergence-list');
+  const badge = document.querySelector('[data-oncount="convergence"]');
+  const on = convergenceOn();
+  const flags = on ? (S.map.convergence?.flags || []) : [];
+  if (badge) badge.textContent = on ? `${flags.length} flagged` : 'off';
+  if (!host) return;
+  host.replaceChildren();
+  if (!on) { host.hidden = true; hideConvergenceCard(); return; }
+  host.hidden = false;
+  if (!flags.length) {
+    const empty = document.createElement('p');
+    empty.className = 'muted';
+    empty.textContent = 'No flagged cells';
+    host.append(empty);
+    return;
+  }
+  const list = document.createElement('ul');
+  for (const flag of flags) {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'convergence-row';
+    btn.textContent = `${flag.priority} · score ${flag.score} · ${flag.cell}`;
+    if (S.map.convergenceCell === flag.cell) btn.setAttribute('aria-current', 'true');
+    btn.onclick = () => { S.map.convergenceCell = flag.cell; renderConvergence(); paintConvergenceCard(); };
+    li.append(btn);
+    list.append(li);
+  }
+  host.append(list);
+}
+function hideConvergenceCard() {
+  const box = $('#convergence-card');
+  if (!box) return;
+  box.hidden = true;
+  box.replaceChildren();
+}
+function showConvergenceCard(cell) {
+  S.map.convergenceCell = cell;
+  renderConvergence();
+  paintConvergenceCard();
+}
+function paintConvergenceCard() {
+  const box = $('#convergence-card');
+  const flag = (S.map.convergence?.flags || []).find(row => row.cell === S.map.convergenceCell);
+  if (!box || !flag || !S.map.view?.describeConvergence) { if (!flag) hideConvergenceCard(); return; }
+  const card = S.map.view.describeConvergence(flag);
+  box.hidden = false;
+  box.replaceChildren();
+  const title = document.createElement('strong');
+  title.textContent = `H3 ${card.cell}`;
+  const meta = document.createElement('p');
+  meta.textContent = `${card.priority} · score ${card.score}`;
+  box.append(title, meta);
+  if (card.externalLabel) {
+    const external = document.createElement('p');
+    external.className = 'osint-untrusted';
+    external.textContent = card.externalLabel;
+    box.append(external);
+  }
+  if (card.trust) {
+    const trust = document.createElement('p');
+    trust.className = 'osint-untrusted';
+    trust.textContent = card.trust;
+    box.append(trust);
+  }
+  for (const group of card.groups || []) {
+    const heading = document.createElement('p');
+    heading.textContent = group.label;
+    box.append(heading);
+    const list = document.createElement('ul');
+    for (const item of group.items || []) {
+      const li = document.createElement('li');
+      li.textContent = [item.title, item.time].filter(Boolean).join(' · ');
+      if (item.locationLabel) {
+        const where = document.createElement('div');
+        where.className = 'osint-approximate';
+        where.textContent = item.locationLabel;
+        li.append(where);
+      }
+      list.append(li);
+    }
+    box.append(list);
+  }
+}
+function showOsintCard(item) {
+  const card = openExternalCard(item, S.selected).card;
+  const box = $('#osint-card');
+  if (!box) return;
+  box.hidden = false;
+  box.replaceChildren();
+  const title = document.createElement('strong');
+  title.textContent = card.title;
+  const meta = document.createElement('p');
+  meta.textContent = [card.provider, card.time, card.license, card.attribution].filter(Boolean).join(' · ');
+  const tag = document.createElement('p');
+  tag.className = 'osint-untrusted';
+  tag.textContent = card.label;
+  box.append(title, meta, tag);
+  if (card.locationLabel) {
+    const where = document.createElement('p');
+    where.className = 'osint-approximate';
+    where.textContent = card.locationLabel;
+    box.append(where);
+  }
+  if (card.link) {
+    const link = document.createElement('a');
+    link.href = card.link;
+    link.target = '_blank';
+    link.rel = 'noreferrer noopener';
+    link.textContent = card.link;
+    box.append(link);
+  }
+  const beside = $('#osint-extract-beside');
+  if (beside && item?.layerId && item?.itemId) {
+    beside.hidden = false;
+    beside.onclick = () => extractOsintItems([{ layerId: item.layerId, itemId: item.itemId }]);
+  }
+}
+async function setProjectionChoice(mode) {
+  if (mode === 'globe' && S.map.webgl === false) return;
+  S.map.projection = mode === 'globe' ? 'globe' : 'flat';
+  syncProjButtons();
+  if (S.map.view) S.map.view.setProjectionMode(S.map.projection);
+  syncLayerQuery();
+}
+async function applyInitialUrlLayers() {
+  if (!S.map.urlPending) return;
+  S.map.urlPending = false;
+  const url = urlLayerInput(params);
+  if (!url.hasLayers && url.proj == null) return;
+  const warnings = [];
+  const resolved = resolveMapPersistence({ saved: layerSnapshot(), url, webgl: S.map.webgl !== false, warnings });
+  if (params.get('res') != null && resolved.grid.kind !== 'none' && Number.isFinite(Number(params.get('res')))) resolved.grid.resolution = Number(params.get('res'));
+  S.map.layerWarnings = warnings;
+  const prevBasemap = $('#map-basemap')?.value;
+  adoptLayerFields(resolved);
+  setGrid(resolved.grid.kind, resolved.grid.resolution);
+  if (S.map.view) {
+    if (resolved.basemap && resolved.basemap !== prevBasemap) { await S.map.view.setBasemap(resolved.basemap); S.map.basemap = S.map.view.basemap; }
+    S.map.view.setProjectionMode(resolved.projection);
+    S.map.dirty = true; lastMapSync = 0; mapSync();
+  }
+  refreshLayerChrome();
+}
 async function initMap() {
+  S.map.webgl = detectWebGL();
   bindMap();
+  bindLayerChrome();
+  loadDisabledExternalLayers().catch(() => {});
   S.map.config = await api('/api/explore/geo/config').catch(() => null);
-  if (S.map.config?.streamGeo) $('#map-heat-row').hidden = false;
-  const g = params.get('grid'); if (g && ['h3', 'mgrs', 'none'].includes(g)) S.map.grid = { kind: g, resolution: Number(params.get('res') ?? (g === 'mgrs' ? 0 : 3)) };
-  else if (S.map.config?.defaultGrid && S.map.mode !== 'graph') S.map.grid = { ...S.map.config.defaultGrid };
+  if (S.map.config?.streamGeo) { $('#map-heat-row').hidden = false; $('#map-heat-row').dataset.available = '1'; }
+  if (S.map.config?.portsDataset) { const row = $('#map-ports-row'); if (row) { row.hidden = false; row.dataset.available = '1'; } }
+  const url = urlLayerInput(params);
+  S.map.urlPending = url.hasLayers || url.proj != null;
+  if (!url.hasLayers) {
+    const g = params.get('grid'); if (g && ['h3', 'mgrs', 'none'].includes(g)) S.map.grid = { kind: g, resolution: Number(params.get('res') ?? (g === 'mgrs' ? 0 : 3)) };
+    else if (S.map.config?.defaultGrid && S.map.mode !== 'graph') S.map.grid = { ...S.map.config.defaultGrid };
+  }
   setGrid(S.map.grid.kind, S.map.grid.resolution);
+  if (!params.get('view')) await applyInitialUrlLayers();
   if (S.map.mode !== 'graph') await setMapMode(S.map.mode, { fit: true }); else document.body.dataset.mode = 'graph';
+  refreshLayerChrome();
+  applyLayerSearch($('#layers-search')?.value || '');
 }
 window.__explore.setMapMode = setMapMode; window.__explore.setGrid = setGrid; window.__explore.ensureMap = ensureMap; window.__explore.mapSync = () => { lastMapSync = 0; mapSync(); };
 Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
@@ -1053,5 +1607,10 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
   await initMap().catch(e => console.warn('map', e)); document.body.dataset.mapInit = '1';
+  const openModelsClick = () => openModels(false);
+  const brain = $('#models-brain'); if (brain) brain.onclick = openModelsClick;
+  const layersModels = $('#models-layers'); if (layersModels) layersModels.onclick = openModelsClick;
+  const modelsClose = $('#models-close'); if (modelsClose) modelsClose.onclick = () => $('#models-dialog')?.close?.();
+  loadModelCatalog();
   await initViews(); document.body.dataset.viewsReady = '1';
 })().catch(e => { console.error(e); toast('Failed to start: ' + e.message); });

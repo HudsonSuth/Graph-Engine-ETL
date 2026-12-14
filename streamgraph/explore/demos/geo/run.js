@@ -19,10 +19,13 @@ export async function startGeoDemo({ port = Number(process.env.PORT || 8080), da
   const config = { ...base, ...over, savedViews: { seedFile: join(GEO_DIR, 'views.json') }, geo: { ...base.geo, ...(offline ? { basemap: 'offline' } : {}), ...(over.geo || {}) } };
   if (flink) Object.assign(config, { mode: 'kafka', processor: { enabled: true, delivery: 'at-least-once', geo: { enabled: true, resolution: 3, windowMs: 86400e3, windows: 31 }, ...(over.processor || {}) } });
   const dir = dataDir || join(APP_ROOT, 'data/geo-demo'); mkdirSync(dir, { recursive: true });
-  const app = await startCombined({ port, dataDir: dir, graphFile: ':memory:', demo: false, runAtBoot: false, log, config });
+  // holdReady: the port is open inside startCombined, but /explore waits until this returns the graph.
+  // Without that, the URL was printed (and the first session could snapshot) while ingest was still flushing.
+  const app = await startCombined({ port, dataDir: dir, graphFile: ':memory:', demo: false, runAtBoot: false, log, config, holdReady: true });
   const g = buildGeoGraph(loadGeoFixture(), { since });
   const loading = ingestGeo(app.ex, g, stream ? { batch: Math.ceil(g.nodes.length / 40), pauseMs: 1000 } : {});
-  if (!stream) await loading;
+  try { if (!stream) await loading; }
+  finally { app.markReady(); }
   const b = `http://127.0.0.1:${app.port}`;
   const urls = { map: `${b}/explore?style=/explore/geo-style.json&mode=map`, split: `${b}/explore?view=geo-split`, tour: `${b}/explore?present=1&deck=geo-tour`, mcp: `${b}/mcp` };
   log?.(`[geo-demo] ${g.nodes.length} nodes, ${g.links.length} links (USGS ComCat + Natural Earth, public domain)\nMap: ${urls.map}\nSplit view: ${urls.split}\nPresenter tour: ${urls.tour}\nMCP: ${urls.mcp} (tools nodes_in_bbox, grid_counts)`);

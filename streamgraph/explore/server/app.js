@@ -4,6 +4,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { validateBenchResult, benchFileName } from '../shared/bench-schema.js';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, deflateSync, gzipSync, constants as zlibConstants } from 'node:zlib';
 import { GraphService, StreamIngest } from './impl.js';
 import { StreamGraphAdapter, SG_SOURCE } from './streamgraph-adapter.js';
 import { StreamProducer } from './producer.js';
@@ -11,11 +12,51 @@ import { ChangeFeed } from './changefeed.js';
 import { rng } from '../shared/layouts.js';
 import { SavedViewStore } from './views-impl.js';
 import { createAccess, als, DROP, SG } from './access.js';
+import { filterExploreItems, policyFor } from '../../src/markings.js';
+import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './osint-proxy.js';
+import { handleArticleExtract } from './article-extract-api.js';
+import { handleExploreModels } from './models-api.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.map': 'application/json', '.svg': 'image/svg+xml', '.mjs': 'text/javascript', '.geojson': 'application/geo+json', '.png': 'image/png' };
-const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+// Large JSON (a 2,717-node geo session is 2.17 MB; 10k synthetic is 9.9 MB) repeats the same keys on every
+// item. Browsers send Accept-Encoding. br quality 1 was the fast choice on that payload (4.6 ms, 236 KB vs
+// 22 ms / 203 KB for gzip level 6). Static files are compressed once and cached, so they can spend a bit more.
+const COMPRESS_MIN = 1024;
+const ENC_PREF = { br: 3, gzip: 2, deflate: 1, identity: 0, '*': 0 };
+function pickEncoding(header, size) {
+  if (!header || size < COMPRESS_MIN) return null;
+  let best = null, bestQ = -1, bestPref = -1;
+  for (const part of String(header).split(',')) {
+    const bits = part.trim().split(';').map(s => s.trim()).filter(Boolean);
+    if (!bits.length) continue;
+    const name = bits[0].toLowerCase();
+    if (!Object.hasOwn(ENC_PREF, name)) continue;
+    let q = 1;
+    for (const b of bits.slice(1)) if (b.startsWith('q=')) q = Number(b.slice(2));
+    if (!Number.isFinite(q) || q <= 0) continue;
+    const pref = ENC_PREF[name];
+    if (q > bestQ || (q === bestQ && pref > bestPref)) { best = name; bestQ = q; bestPref = pref; }
+  }
+  if (!best || best === 'identity') return null;
+  return best === '*' ? 'gzip' : best;
+}
+function compressBuffer(buf, enc, fast) {
+  if (enc === 'br') return brotliCompressSync(buf, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: fast ? 1 : 4 } });
+  if (enc === 'gzip') return gzipSync(buf, { level: fast ? 1 : 6 });
+  if (enc === 'deflate') return deflateSync(buf, { level: fast ? 1 : 6 });
+  throw new Error(`unsupported content-encoding ${enc}`);
+}
+const staticCompressed = new Map();
+function json(res, code, obj) {
+  const raw = Buffer.from(JSON.stringify(obj));
+  const enc = pickEncoding(res.req?.headers?.['accept-encoding'], raw.length);
+  if (!enc) { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(raw); }
+  const body = compressBuffer(raw, enc, true);
+  res.writeHead(code, { 'content-type': 'application/json', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': body.length });
+  res.end(body);
+}
 const readBody = req => new Promise((r, j) => { const c = []; let n = 0; req.on('data', x => { n += x.length; if (n > 16e6) { j(new Error('body too large')); req.destroy(); } else c.push(x); }); req.on('end', () => r(Buffer.concat(c))); req.on('error', j); });
 
 export function loadConfig(file = process.env.EXPLORE_CONFIG || join(EXPLORE_ROOT, 'explore.config.json')) {
@@ -70,6 +111,12 @@ export async function createExplore({ graph = null, studio = null, config = load
   // geo (SPEC §22): read queries for the map viewer HTTP API and the MCP tools nodes_in_bbox / grid_counts
   const { geoQueries } = await import('./geo-queries.js');
   ex.geoQueries = geoQueries(ex);
+  // Public OSINT is a loopback read. It does not open a port and it does not write the graph.
+  ex.osint = createOsintProxy({
+    enabled: config.osint?.enabled !== false && externalLayersEnabled(),
+    markings: config.osint?.markings || {},
+    clearance: config.markings?.clearance || process.env.STREAMGRAPH_CLEARANCE || 'PUBLIC',
+  });
   // Phase 1 core loop (SPEC §23): streamed k-hop neighbourhoods, paths, live growth, algorithms mapped to visual encoding
   const { core, CORE_IMPLEMENTATION } = await import('./core-loop-impl.js');
   ex.core = core; ex.coreImpl = CORE_IMPLEMENTATION; service.growWrong = !!core.growWrong;
@@ -98,9 +145,11 @@ export async function createExplore({ graph = null, studio = null, config = load
    *  UI user is the one making the request (owner, or the "Test as" user), see explore/server/access.js. */
   ex.access = createAccess({ engine: studio?.engine || null, service, derivedTypes: () => (ex.er && studio?.engine ? Object.keys(ex.er.config.types) : null) });
   ex.guard = async (items, subjectId) => {
-    if (!studio?.engine) return items.filter(it => !ex.access.fromSG(it) || (process.env.EXPLORE_ABAC === 'broken'));
-    if (process.env.EXPLORE_ABAC === 'broken') return items;
-    return ex.access.guard(items, subjectId);
+    // markings run first (object/property markings from the flow or the graph), then the ABAC guard for StreamGraph items
+    const marked = filterExploreItems(items, policyFor(ex.app?.graph, ex.config?.markings ? { flow: { markings: ex.config.markings }, clearance: ex.config.markings.clearance } : null), { path: 'explore' });
+    if (!studio?.engine || !subjectId) return marked;
+    if (process.env.EXPLORE_ABAC === 'broken') return marked;
+    return ex.access.guard(marked, subjectId);
   };
   { const base = config.uiActAs; Object.defineProperty(config, 'uiActAs', { configurable: true, enumerable: true, get: () => als.getStore()?.subjectId ?? base ?? (studio?.ownerId ? studio.ownerId() : null), set: v => { /* fixed per request */ } }); }
   // search must not match on fields the user cannot see (otherwise it is an oracle for hidden values)
@@ -140,6 +189,7 @@ export async function createExplore({ graph = null, studio = null, config = load
   const sessions = new Map(); // sessionId -> Set(res) for SSE
   ex.claims = p => p === '/explore' || p.startsWith('/explore/') || p.startsWith('/api/explore/') || p === '/mcp';
   ex.handle = async (req, res, url) => {
+    res.req = req; // json() / sendFile() negotiate Accept-Encoding from the request that owns this response
     const p = url.pathname;
     const body = async () => { if (req.sgBody !== undefined) return req.sgBody; const b = await readBody(req); return b.length ? JSON.parse(b) : {}; };
     try {
@@ -228,6 +278,20 @@ export async function createExplore({ graph = null, studio = null, config = load
         if (p === '/api/explore/er/why') { const r = await ex.erQueries.whyMatched(q.get('a') || '', q.get('b') || undefined, who); return json(res, r.error ? 404 : 200, r); }
         if (p === '/api/explore/er/possible') return json(res, 200, await ex.erQueries.listPossibleMatches({ entityId: q.get('entityId') || null, minScore: Number(q.get('minScore') || 0), limit: Math.min(1000, Number(q.get('limit') || 100)), ...who }));
         return json(res, 404, { error: 'not found' });
+      }
+      if (p === '/api/explore/models' || p === '/api/explore/models/default' || p === '/api/explore/models/test') {
+        const posted = req.method === 'GET' ? null : await body();
+        const out = await handleExploreModels(ex, req, url, posted);
+        return json(res, out.status, out.body);
+      }
+      if (p === '/api/explore/osint/extract' || p === '/api/explore/osint/extracts' || p === '/api/explore/osint/extracts/review') {
+        const posted = req.method === 'GET' ? {} : await body();
+        const out = await handleArticleExtract(ex, req, url, posted);
+        return json(res, out.status, out.body);
+      }
+      if (p === '/api/explore/osint' || p.startsWith('/api/explore/osint/')) {
+        const out = await handleOsintRequest(p, url.searchParams, ex.osint);
+        return json(res, out.status, out.body);
       }
       if (p.startsWith('/api/explore/geo/')) { // map viewer (SPEC §22): config + access-filtered geo queries (same as the MCP tools)
         const q = url.searchParams, who = { principal: config.principal, actAs: config.uiActAs || null };
@@ -372,7 +436,18 @@ async function serveIcon(res, p, url, config) {
   for (const [d, suf] of dirs) { const f = join(d, `${m[3]}${suf}.svg`); if (existsSync(f)) { res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' }); return res.end(await readFile(f)); } }
   return json(res, 404, { error: `no icon ${m[3]} in ${m[1]}` });
 }
-async function sendFile(res, f) { res.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-cache' }); res.end(await readFile(f)); }
+const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.svg', '.geojson']);
+async function sendFile(res, f) {
+  const type = MIME[extname(f)] || 'application/octet-stream';
+  const raw = await readFile(f);
+  const enc = COMPRESSIBLE.has(extname(f)) ? pickEncoding(res.req?.headers?.['accept-encoding'], raw.length) : null;
+  if (!enc) { res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }); return res.end(raw); }
+  const key = `${f}\0${enc}`;
+  let hit = staticCompressed.get(key);
+  if (!hit || hit.rawLength !== raw.length) { hit = { rawLength: raw.length, body: compressBuffer(raw, enc, false) }; staticCompressed.set(key, hit); }
+  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': hit.body.length });
+  res.end(hit.body);
+}
 
 async function makeConnector(c, ex) {
   const env = n => (n ? process.env[n] : undefined);

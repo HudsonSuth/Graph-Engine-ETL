@@ -46,6 +46,9 @@ test('U1 map placement: each point sits where Web Mercator puts it, and renders 
     assert.ok(p.hit.length > 0, `${p.id} is drawn at its pixel`);
   }
   assert.equal(await page.evaluate(() => __explore.mapView.stats().basemap), 'offline');
+  const layout = await page.evaluate(() => ({ runs: __explore.S.metrics.layoutRuns, skipped: __explore.S.metrics.layoutSkipped }));
+  assert.equal(layout.runs, 0, 'map mode does not run the force layout');
+  assert.ok(layout.skipped >= 1, 'the initial layout was skipped because mode=map');
   await page.close();
 });
 

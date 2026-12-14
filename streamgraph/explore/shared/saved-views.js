@@ -1,6 +1,8 @@
 // Saved views (SPEC §19): pure state schema shared by the server store, the MCP tools and the browser.
 // A view state is plain JSON. normalizeViewState() keeps known fields, drops junk, and never throws
 // (bad parts become defaults + warnings), so an imported or hand-edited view can always be loaded.
+import { sanitizeSavedLayers } from './layers.js';
+
 export const VIEW_STATE_VERSION = 1;
 export const VIEW_BUNDLE_FORMAT = 'streamgraph-explore-views';
 const LAYOUT_KEYS = ['kind', 'spacing', 'orientation', 'incremental', 'animate', 'roots', 'durationMs', 'levelProperty', 'orderBy', 'pack', 'iterations', 'seed', 'timeProperty', 'groupBy'];
@@ -58,6 +60,10 @@ export function normalizeViewState(input, warnings = []) {
       camera: cam && Array.isArray(cam.center) && fin(cam.center[0]) && fin(cam.center[1]) && Math.abs(cam.center[1]) <= 90 && fin(cam.zoom) ? { center: [cam.center[0], cam.center[1]], zoom: Math.max(0, Math.min(24, cam.zoom)), bearing: fin(cam.bearing) ? cam.bearing : 0, pitch: fin(cam.pitch) ? Math.max(0, Math.min(85, cam.pitch)) : 0 } : null,
       grid: { kind, resolution: fin(g.resolution) ? Math.max(0, Math.min(max, Math.round(g.resolution))) : (kind === 'mgrs' ? 0 : 3) },
       heat: m.heat === true, links: m.links !== false, points: m.points !== false, cluster: m.cluster === true, basemap: ['auto', 'online', 'offline'].includes(m.basemap) ? m.basemap : null };
+    if (m.projection === 'flat' || m.projection === 'globe') out.map.projection = m.projection;
+    else if (m.projection != null) warnings.push(`map.projection ${m.projection} ignored`);
+    const layers = sanitizeSavedLayers(m.layers, warnings);
+    if (layers) out.map.layers = layers;
   }
   // analysis encodings (SPEC §23.5.4): which algorithm drives size / colour / edge width; re-run on load
   out.analysis = null;

@@ -8,7 +8,7 @@ import { runSuiteChild } from './offline-child.js';
 
 test('L5b suite fails against the broken implementation', () => {
   const file = fileURLToPath(new URL('./l5b.test.js', import.meta.url));
-  const r = runSuiteChild([file], { env: { STREAMGRAPH_L5B: 'broken' }, logFile: testOutput('wrong-l5b-run.txt') });
+  const r = runSuiteChild(['--test-concurrency=1', file], { env: { STREAMGRAPH_L5B: 'broken' }, logFile: testOutput('wrong-l5b-run.txt') });
   assert.notEqual(r.status, 0, 'suite must fail with the broken implementation');
   const names = [
     'A5b.1 the rules slice is unchanged after extraction (llm items live in slug#llm)',

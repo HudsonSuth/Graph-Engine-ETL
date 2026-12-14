@@ -1,0 +1,8 @@
+--- a/streamgraph/src/page.js
++++ b/streamgraph/src/page.js
+@@ -4,6 +4,8 @@ export function lastItem(items) {
+-  if (!items.length) return undefined;
+-  return items[items.length - 1];
++  // BUG-OFFBY-2: off-by-one, index equals length
++  return items[items.length];
+ }

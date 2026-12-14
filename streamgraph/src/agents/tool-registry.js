@@ -9,6 +9,7 @@ import { makeGraphTools } from './graph-tools.js';
 import { wrapTool } from './tool-wrap.js';
 import { loadMcpToolsConfig, filterAllowlist, hideWriteTools } from './mcp-tools-config.js';
 import { brokenL6 } from './l6-wrong.js';
+import { makeCodeExecTool, CODE_EXEC } from './code-exec-tool.js';
 
 function typesOf(rec) {
   return () => [...(rec?.traceTypes || rec?.types || [])];
@@ -81,6 +82,8 @@ export async function toolsFor(app, studio, { subject, rec, flow, cfg, fetchImpl
       log: logFn,
     }));
   }
+  const wantExec = brokenL6() || conf.inProcess.allow.includes(CODE_EXEC) || conf.inProcess.allow.includes('*');
+  if (wantExec) catalog.push(makeCodeExecTool({ engine, subject, rec, log: logFn }));
 
   const inNames = filterAllowlist(catalog.map(t => t.name), conf.inProcess.allow, { allowWrites });
   let chosen = catalog.filter(t => inNames.includes(t.name));

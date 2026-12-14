@@ -56,6 +56,7 @@
     "proof:geo": "node explore/tools/geo-proof.mjs",
     "shots:geo": "node explore/demos/geo/shots.mjs",
     "bench:geo": "node explore/demos/geo/perf.mjs",
+    "bench:load": "node explore/bench/load-bench.mjs",
     "import:incidents": "node explore/demos/geo/import-incidents.mjs",
     "test:core": "node --test --test-force-exit --test-concurrency=1 explore/test/core-loop.test.js explore/test/algorithms.test.js explore/test/core-loop-ui.test.js",
     "test:core:kafka": "node --test --test-concurrency=1 --test-force-exit explore/test/core-loop-kafka.test.js",
@@ -107,7 +108,17 @@
     "demo:wiki-extract": "node demo/wiki-extract/run.mjs",
     "demo:triage": "node demo/triage/run.mjs",
     "demo:research": "node demo/research/run.mjs",
-    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js"
+    "test:l6": "node --test --test-force-exit --test-concurrency=1 test/l6.test.js test/wrong-l6.test.js",
+    "demo:content-pipeline": "node demo/content-pipeline/run.mjs",
+    "demo:assistant": "node demo/assistant/run.mjs",
+    "test:l7": "node --test --test-force-exit --test-concurrency=1 test/l7.test.js test/wrong-l7.test.js",
+    "demo:dev-system": "node demo/dev-system/run.mjs",
+    "demo:data-analysis": "node demo/data-analysis/run.mjs",
+    "test:l8": "node --test --test-force-exit --test-concurrency=1 test/l8.test.js test/wrong-l8.test.js",
+    "test:l8-live": "node --test --test-force-exit --test-concurrency=1 test/l8-live.test.js",
+    "demo:code-review": "node demo/code-review/run.mjs",
+    "test:l9": "node --test --test-force-exit --test-concurrency=1 test/l9.test.js test/wrong-l9.test.js",
+    "eval:agents": "node tools/eval-agents.mjs"
   },
   "dependencies": {
     "@langchain/core": "^1.5.0",

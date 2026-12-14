@@ -24,6 +24,7 @@ import { dirname, join } from 'node:path';
 import { createSchedule, deleteSchedule, loadSchedules, publicSchedule, updateSchedule } from './schedule.js';
 import { appendTrace, loadTraces, maybeSendLangSmith, silenceLangChainTracing, tracingPrefs } from './trace.js';
 import { toolsFor } from './tool-registry.js';
+import { SgStore } from './store.js';
 
 const RESERVED = new Set(['run', 'threads', 'pending', 'reviews', 'schedules', 'traces']);
 const runSchema = z.object({
@@ -690,6 +691,11 @@ function modelMeta(app, flow) {
   return { name, locality: entry ? localityOf(entry, cfg) : null };
 }
 
+function storeOf(app) {
+  if (!app.agentStore) app.agentStore = new SgStore(app.agentMemoryFile || ':memory:');
+  return app.agentStore;
+}
+
 async function runCtx(app, studio, flow, subject, guard, rec, model) {
   const tools = await toolsFor(app, studio, { subject, rec, flow, log: m => app.log?.(m) });
   return {
@@ -706,6 +712,9 @@ async function runCtx(app, studio, flow, subject, guard, rec, model) {
     onBlocked: (attempt) => { rec.blockedTools = [...(rec.blockedTools || []), attempt].slice(-50); app.log?.(`[agents] ${rec.threadId}: blocked tool call ${attempt.tool} (${attempt.reason}) at node ${attempt.node}`); },
     wiki: app.wiki ? { write: (slug, args) => wikiWriteAs(app, studio, subject, slug, args) } : null,
     graphUpsert: (o) => graphUpsertAs(app, studio, subject, o),
+    subject,
+    store: storeOf(app),
+    flowName: flow?.name || null,
   };
 }
 

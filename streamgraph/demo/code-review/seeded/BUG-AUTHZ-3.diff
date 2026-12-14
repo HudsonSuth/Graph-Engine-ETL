@@ -1,0 +1,10 @@
+--- a/streamgraph/src/http.js
++++ b/streamgraph/src/http.js
+@@ -20,8 +20,9 @@ app.delete('/api/items/:id', (req, res) => {
+-  if (!req.subject || !engine.decide({ subject: req.subject, action: 'write', entity: 'Item' }).allow) {
+-    return res.status(403).end();
+-  }
++  // BUG-AUTHZ-3: delete no longer checks ABAC write permission
++  app.graph.deleteNode(req.params.id);
+   res.status(204).end();
+ });

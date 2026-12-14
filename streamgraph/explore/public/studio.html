@@ -62,11 +62,72 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div class="row small"><label><input type="checkbox" id="live" checked> Live</label><span id="time-label" class="muted">live</span></div>
     </section>
     <section id="map-section" hidden><h2>Map</h2>
-      <label class="small">Base map <select id="map-basemap"><option value="auto">auto (online, offline fallback)</option><option value="online">online (OpenFreeMap / OSM)</option><option value="offline">offline (Natural Earth)</option></select></label>
-      <label class="small">Grid <select id="map-grid"><option value="none">none</option><option value="h3">H3 hexagons</option><option value="mgrs">MGRS squares</option></select></label>
-      <div class="row small"><input type="range" id="map-res" min="0" max="10" value="3" aria-label="Grid size"><span id="map-res-label" class="muted"></span></div>
-      <div class="row small"><label><input type="checkbox" id="map-points" checked> Points</label><label><input type="checkbox" id="map-links" checked> Links</label><label><input type="checkbox" id="map-cluster"> Group nearby</label><button id="map-fit" title="Zoom the map to the selection or to everything shown">Fit</button></div>
-      <div id="map-heat-row" class="small" hidden><label><input type="checkbox" id="map-heat"> Live heat (Flink)</label><div id="map-heat-status" class="muted small"></div></div>
+      <div id="layers-panel">
+        <div class="layers-toolbar">
+          <span class="layers-title">Layers</span>
+          <button type="button" id="models-layers" title="Choose your own LLM">Models</button>
+          <div class="seg" id="proj-switch" role="group" aria-label="Map projection">
+            <button type="button" id="proj-flat" aria-pressed="true">Flat</button>
+            <button type="button" id="proj-globe" aria-pressed="false">Globe</button>
+          </div>
+        </div>
+        <input id="layers-search" type="search" aria-label="Filter layers" placeholder="Filter layers" autocomplete="off">
+        <div id="layers-notice" class="layers-notice" hidden role="status"><span id="layers-notice-text"></span><button type="button" id="layers-notice-dismiss">Dismiss</button></div>
+        <div class="layer-group" data-group="streamgraph">
+          <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-streamgraph"><span>StreamGraph</span><span class="layer-on" data-oncount="streamgraph">2 on</span></button>
+          <div id="layers-streamgraph">
+            <div class="layer-row" data-layer="sg.points" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label><input type="checkbox" id="map-points" checked> Points</label><span class="layer-fresh" data-fresh="sg.points" hidden></span><span class="layer-count" data-count="sg.points" hidden></span></div>
+            <div class="layer-row" data-layer="sg.links" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label><input type="checkbox" id="map-links" checked> Links (arcs)</label><span class="layer-fresh" data-fresh="sg.links" hidden></span><span class="layer-count" data-count="sg.links" hidden></span></div>
+            <div class="layer-row" data-layer="sg.cluster" data-kind="toggle" title="Source: StreamGraph graph. License: StreamGraph graph data."><label title="Group nearby points into clusters that split as you zoom in (Shift-click a cluster selects its nodes)"><input type="checkbox" id="map-cluster"> Cluster</label><span class="layer-fresh" data-fresh="sg.cluster" hidden></span><span class="layer-count" data-count="sg.cluster" hidden></span></div>
+            <div class="layer-row" data-layer="sg.grid" data-kind="choice" title="Source: StreamGraph graph. License: H3 (Apache-2.0); MGRS (MIT)."><label class="small">Grid <select id="map-grid"><option value="none">none</option><option value="h3">H3 hexagons</option><option value="mgrs">MGRS squares</option></select></label><span class="layer-fresh" data-fresh="sg.grid" hidden></span><span class="layer-count" data-count="sg.grid" hidden></span></div>
+            <div class="row small" data-layer-extra="sg.grid"><input type="range" id="map-res" min="0" max="10" value="3" aria-label="Grid resolution"><span id="map-res-label" class="muted"></span></div>
+            <div class="layer-row" id="map-heat-row" data-layer="sg.heat" data-kind="toggle" data-available="0" hidden title="Source: Flink stream geo. License: StreamGraph stream."><label><input type="checkbox" id="map-heat"> Stream heat (Flink, H3)</label><span class="layer-fresh" data-fresh="sg.heat" hidden></span><span class="layer-count" data-count="sg.heat" hidden></span></div>
+            <div id="map-heat-status" class="muted small" data-layer-extra="sg.heat"></div>
+            <div class="layer-row" data-layer="sg.fit" data-kind="action" title="Source: StreamGraph graph. License: StreamGraph graph data."><button type="button" id="map-fit" title="Zoom the map to the selection or to everything shown">Fit</button></div>
+          </div>
+        </div>
+        <div class="layer-group layer-group-external" data-group="public-osint">
+          <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-public-osint"><span>Public OSINT</span><span class="layer-on" data-oncount="public-osint">0 on</span></button>
+          <div id="layers-public-osint">
+            <p id="osint-disabled" class="layer-note" hidden>External layers are disabled in settings</p>
+            <div class="layer-row" data-layer="osint.usgs-quakes" data-kind="toggle" data-origin="external" title="Source: USGS Earthquake Hazards. License: U.S. public domain. Attribution: USGS Earthquake Hazards Program."><label><input type="checkbox" id="osint-usgs-quakes"> USGS earthquakes</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.usgs-quakes">off</span><span class="layer-count" data-count="osint.usgs-quakes" hidden></span></div>
+            <div class="layer-row" data-layer="osint.eonet" data-kind="toggle" data-origin="external" title="Source: NASA EONET. License: NASA open data. Attribution: NASA Earth Observatory Natural Event Tracker."><label><input type="checkbox" id="osint-eonet"> NASA EONET</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.eonet">off</span><span class="layer-count" data-count="osint.eonet" hidden></span></div>
+            <div class="layer-row" data-layer="osint.gdacs" data-kind="toggle" data-origin="external" title="Source: GDACS. License: GDACS terms; credit GDACS (United Nations and European Commission). Attribution: GDACS."><label><input type="checkbox" id="osint-gdacs"> GDACS</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.gdacs">off</span><span class="layer-count" data-count="osint.gdacs" hidden></span></div>
+            <div class="layer-row" data-layer="osint.nws-alerts" data-kind="toggle" data-origin="external" title="Source: U.S. National Weather Service. License: U.S. public domain. Attribution: U.S. National Weather Service."><label><input type="checkbox" id="osint-nws-alerts"> US National Weather Service alerts</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.nws-alerts">off</span><span class="layer-count" data-count="osint.nws-alerts" hidden></span></div>
+            <div class="layer-row" data-layer="osint.bbc-world" data-kind="toggle" data-origin="external" title="Source: BBC World. License: BBC terms; headlines shown with publisher credit. Attribution: BBC."><label><input type="checkbox" id="osint-bbc-world"> BBC World</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.bbc-world">off</span><span class="layer-count" data-count="osint.bbc-world" hidden></span></div>
+            <div class="layer-row" data-layer="osint.guardian-world" data-kind="toggle" data-origin="external" title="Source: The Guardian. License: Guardian terms; headlines shown with publisher credit. Attribution: The Guardian."><label><input type="checkbox" id="osint-guardian-world"> The Guardian World</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.guardian-world">off</span><span class="layer-count" data-count="osint.guardian-world" hidden></span></div>
+            <div class="layer-row" data-layer="osint.cisa-kev" data-kind="toggle" data-origin="external" title="Source: CISA. License: U.S. government public data. Attribution: CISA Known Exploited Vulnerabilities Catalog."><label><input type="checkbox" id="osint-cisa-kev"> CISA Known Exploited Vulnerabilities</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.cisa-kev">off</span><span class="layer-count" data-count="osint.cisa-kev" hidden></span></div>
+            <div class="layer-row" data-layer="osint.cisa-advisories" data-kind="toggle" data-origin="external" title="Source: CISA. License: U.S. government public data. Attribution: CISA cybersecurity advisories."><label><input type="checkbox" id="osint-cisa-advisories"> CISA advisories</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.cisa-advisories">off</span><span class="layer-count" data-count="osint.cisa-advisories" hidden></span></div>
+            <div class="layer-row" data-layer="osint.swpc" data-kind="toggle" data-origin="external" title="Source: NOAA Space Weather Prediction Center. License: U.S. public domain. Attribution: NOAA Space Weather Prediction Center."><label><input type="checkbox" id="osint-swpc"> NOAA Space Weather</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.swpc">off</span><span class="layer-count" data-count="osint.swpc" hidden></span></div>
+            <div class="layer-row" data-layer="osint.celestrak" data-kind="toggle" data-origin="external" title="Source: CelesTrak. License: CelesTrak terms; cite CelesTrak. Attribution: CelesTrak."><label><input type="checkbox" id="osint-celestrak"> CelesTrak</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.celestrak">off</span><span class="layer-count" data-count="osint.celestrak" hidden></span></div>
+            <div class="layer-row" data-layer="osint.ofac-sdn" data-kind="toggle" data-origin="external" title="Source: U.S. Treasury OFAC. License: U.S. government public domain. Attribution: OFAC Specially Designated Nationals list."><label><input type="checkbox" id="osint-ofac-sdn"> OFAC sanctions</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.ofac-sdn">off</span><span class="layer-count" data-count="osint.ofac-sdn" hidden></span></div>
+            <div class="layer-row" data-layer="osint.reliefweb" data-kind="toggle" data-origin="external" title="Source: ReliefWeb. License: ReliefWeb terms; credit UN OCHA. Attribution: ReliefWeb (UN OCHA)."><label><input type="checkbox" id="osint-reliefweb"> ReliefWeb</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.reliefweb">off</span><span class="layer-count" data-count="osint.reliefweb" hidden></span></div>
+            <div class="layer-row" data-layer="osint.crisiswatch" data-kind="toggle" data-origin="external" title="Source: International Crisis Group. License: International Crisis Group terms; headline shown with publisher credit. Attribution: International Crisis Group."><label><input type="checkbox" id="osint-crisiswatch"> CrisisWatch</label><span class="layer-tag">external</span><span class="layer-fresh" data-fresh="osint.crisiswatch">off</span><span class="layer-count" data-count="osint.crisiswatch" hidden></span></div>
+            <div id="osint-list" class="osint-list" hidden></div>
+          </div>
+        </div>
+        <div class="layer-group" data-group="convergence">
+          <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-convergence"><span>Convergence</span><span class="layer-on" data-oncount="convergence">off</span></button>
+          <div id="layers-convergence">
+            <p class="muted small convergence-note">Off by default. Flags an H3 cell when 3 or more enabled layers overlap in the last 24 hours, or in the time slider window when that window is shorter.</p>
+            <div class="layer-row" data-layer="convergence.h3" data-search="convergence h3 hex cell alert overlap graph"><label title="Read-only. Stays off until you turn it on, and does not fetch on its own."><input type="checkbox" id="convergence-toggle"> Convergence alerts</label></div>
+            <div class="row small" data-layer-extra="convergence.h3"><label class="small">H3 res <input id="convergence-res" type="number" min="2" max="5" value="3" aria-label="Convergence H3 resolution"></label> <label class="small" title="Off compares enabled OSINT layers only. On adds positioned graph nodes as another event type."><input type="checkbox" id="convergence-graph"> Include StreamGraph nodes</label></div>
+            <div id="convergence-list" class="osint-list" hidden></div>
+          </div>
+        </div>
+        <div class="layer-group" data-group="reference">
+          <button type="button" class="layer-group-h" aria-expanded="true" aria-controls="layers-reference"><span>Reference</span><span class="layer-on" data-oncount="reference">1 on</span></button>
+          <div id="layers-reference">
+            <div class="layer-row" data-layer="ref.basemap" data-kind="choice" title="Source: OpenFreeMap / OpenStreetMap, or Natural Earth. License: Online: OpenStreetMap contributors. Offline: Natural Earth, public domain. Attribution: Natural Earth; OpenStreetMap."><label class="small">Basemap <select id="map-basemap"><option value="auto">auto (online, offline fallback)</option><option value="online">online (OpenFreeMap / OSM)</option><option value="offline">offline (Natural Earth)</option></select></label></div>
+            <div class="layer-row" id="map-ports-row" data-layer="ref.ports" data-kind="toggle" data-available="0" hidden title="Source: NGA World Port Index. License: U.S. government public data. Attribution: NGA World Port Index."><label><input type="checkbox" id="map-ports"> Ports (NGA World Port Index)</label><span class="layer-fresh" data-fresh="ref.ports" hidden></span><span class="layer-count" data-count="ref.ports" hidden></span></div>
+          </div>
+        </div>
+      </div>
+      <div id="osint-card" class="osint-card" hidden></div>
+      <div id="osint-model-strip"></div>
+      <button type="button" id="osint-extract-beside" hidden>Extract entities</button>
+      <div id="osint-extract-drawer" class="osint-extract-drawer" hidden></div>
+      <div id="convergence-card" class="osint-card" hidden></div>
       <div id="map-cell" class="small"></div><div id="map-status" class="muted small"></div>
     </section>
     <section id="er-section" hidden><h2>Matched records</h2>
@@ -93,6 +154,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     <section><h2>Linked data (RDF)</h2><div class="row"><button id="x-rdf-ttl" title="Everything you may see, as Turtle">Download Turtle</button><button id="x-rdf-nt">Download N-Triples</button></div>
       <div class="row"><button id="x-rdf-import" title="Add things from a Turtle or N-Triples file (admins)">Import RDF file…</button><input type="file" id="x-rdf-file" accept=".ttl,.nt,text/turtle,application/n-triples" hidden></div><div id="x-rdf-msg" class="muted small"></div></section>
   </div></details>
+  <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
   <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
   <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
 </header>
@@ -158,6 +220,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <pre id="style-warnings"></pre>
   <div class="row"><button id="style-apply">Apply</button><button id="style-reset">Reset to file</button><button id="style-download">Download</button><button value="close">Close</button></div>
 </form></dialog>
+<dialog id="models-dialog"><h2>Models</h2><div id="models-panel"></div><div class="row"><button type="button" id="models-close">Close</button></div></dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script type="module" src="/explore/studio-extras.js"></script>
 </body>

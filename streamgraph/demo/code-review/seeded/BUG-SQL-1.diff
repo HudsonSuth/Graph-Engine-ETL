@@ -1,0 +1,7 @@
+--- a/streamgraph/src/search.js
++++ b/streamgraph/src/search.js
+@@ -10,7 +10,9 @@ export function findUser(db, name) {
+-  return db.query('SELECT * FROM users WHERE name = ?', [name]);
++  // BUG-SQL-1: unsanitized query built from request input
++  return db.query("SELECT * FROM users WHERE name = '" + name + "'");
+ }

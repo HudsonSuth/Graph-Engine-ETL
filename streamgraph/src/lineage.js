@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { LINEAGE_WRONG } from './provenance.js';
+import { recordDatasetVersion } from './versions.js';
 
 // Same source types as SOURCES in flow.js. Listed here so this module does not import flow.js (flow.js imports beginRun).
 const SOURCE_TYPES = new Set(['file', 'http', 'kafka', 'sql', 'cdc', 'documents']);
@@ -44,6 +45,7 @@ export function canonicalFlow(flow) {
   };
   if (flow?.expectations != null) out.expectations = stable(flow.expectations, new WeakSet());
   if (flow?.incremental != null) out.incremental = stable(flow.incremental, new WeakSet());
+  if (flow?.markings != null) out.markings = stable(flow.markings, new WeakSet());
   return out;
 }
 
@@ -164,6 +166,7 @@ export function finishRun(pipeline, handle, status, err) {
     resumedFrom: pipeline.resumedFrom || null,
   };
   pipeline.graph.saveRun(run);
+  if (status === 'succeeded') recordDatasetVersion(pipeline, run);
   return run;
 }
 
