@@ -175,9 +175,9 @@ test('real producer: key index sweep tombstones keys that vanished while the pro
     return m.get('Customer:c3') && m.get('Customer:c1') === null && m.get('Order:o1') === null && m.has('Customer:c1-[HAS_ORDER]->Order:o1') && m.get('Customer:c1-[HAS_ORDER]->Order:o1') === null;
   });
   assert.equal(ok, true, `topic did not show the sweep tombstones (${got.length} messages)`);
-  const end = latest(got);
-  assert.equal(JSON.parse(end.get('Customer:c3')).props.name, 'Cy');
-  assert.equal(JSON.parse(end.get('Customer:c3')).props.email, '[hidden]');
+  const published = JSON.parse(latest(got).get('Customer:c3'));
+  assert.equal(published.props.name, 'Cy');
+  assert.equal(published.props.email, undefined, 'a customer created without an email does not gain a masked field');
   const keys = JSON.parse(readFileSync(indexFile, 'utf8')).topics[topic].keys;
   assert.deepEqual(Object.keys(keys), ['Customer:c3']);
 });
