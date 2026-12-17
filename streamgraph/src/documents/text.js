@@ -1,8 +1,8 @@
-// Plain-text reader for .txt, .md and .eml (phase L2, opt-in with the documents source's `textFiles: true`).
-// Same untrusted-file rules as the other readers: size and text limits, nothing is run or fetched, and binary content
-// named .txt is refused. Emails: the RFC 822 headers become metadata (subject, from, to, cc, date) and the text body
-// becomes one section; for multipart mail only the first text/plain part is read (attachments are ignored, with a note).
+// Plain-text reader for .txt and .md (phase L2, opt-in with the documents source's `textFiles: true`).
+// .eml is a first-class document type and is parsed in email.js (headers, MIME, no network).
+// Same untrusted-file rules: size and text limits, nothing is run or fetched, and binary content named .txt is refused.
 import { docError } from './limits.js';
+import { readEmail } from './email.js';
 
 export const TEXT_TYPES = { '.txt': 'Text', '.md': 'Markdown', '.eml': 'Email' };
 
@@ -22,38 +22,11 @@ function parseHeaders(block) {
   for (const line of block.replace(/\n[ \t]+/g, ' ').split('\n')) { const m = /^([\w-]+):\s*(.*)$/.exec(line); if (m) h[m[1].toLowerCase()] ??= m[2].trim(); }
   return h;
 }
-const qp = s => s.replace(/=\n/g, '').replace(/=([0-9A-F]{2})/gi, (_, x) => String.fromCharCode(parseInt(x, 16)));
-function bodyOf(headers, body, notes) {
-  const ct = headers['content-type'] || 'text/plain', enc = (headers['content-transfer-encoding'] || '').toLowerCase();
-  const boundary = /boundary="?([^";]+)"?/i.exec(ct)?.[1];
-  if (/^multipart\//i.test(ct) && boundary) {
-    const parts = body.split(`--${boundary}`).slice(1).filter(p => !p.startsWith('--'));
-    let text = null, other = 0;
-    for (const p of parts) {
-      const i = p.indexOf('\n\n'); const ph = parseHeaders(p.slice(0, i < 0 ? p.length : i).trim()), pb = i < 0 ? '' : p.slice(i + 2);
-      if (text == null && /^text\/plain/i.test(ph['content-type'] || 'text/plain') && !/attachment/i.test(ph['content-disposition'] || '')) text = bodyOf(ph, pb, notes);
-      else if (/^multipart\//i.test(ph['content-type'] || '') && text == null) text = bodyOf(ph, pb, notes);
-      else other++;
-    }
-    if (other) notes.push(`${other} other part${other === 1 ? '' : 's'} of this email (HTML or attachments) ${other === 1 ? 'was' : 'were'} not read.`);
-    return text ?? '';
-  }
-  if (!/^text\//i.test(ct)) { notes.push(`The email body is ${ct.split(';')[0]}, which is not read.`); return ''; }
-  if (enc === 'base64') return Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
-  if (enc === 'quoted-printable') return qp(body);
-  return body;
-}
 
 /** One text file -> { meta, sections, tables, notes } (the common reader shape). */
 export function readText(buf, ext, limits) {
+  if (ext === '.eml') return readEmail(buf, limits);
   const notes = [], raw = decodeText(buf);
-  if (ext === '.eml') {
-    const i = raw.indexOf('\n\n'), headers = parseHeaders(i < 0 ? raw : raw.slice(0, i));
-    if (!headers.from && !headers.subject && !headers.date) throw docError('This file is named .eml but has no email headers (From, Subject or Date).');
-    const text = cap(bodyOf(headers, i < 0 ? '' : raw.slice(i + 2), notes).trim(), limits, notes);
-    const meta = Object.fromEntries(Object.entries({ title: headers.subject, subject: headers.subject, from: headers.from, to: headers.to, cc: headers.cc, date: headers.date }).filter(([, v]) => v));
-    return { meta, sections: [{ heading: headers.subject || '', level: 0, text }], tables: [], notes };
-  }
   let text = cap(raw, limits, notes), meta = {};
   if (ext === '.md') {
     const fm = /^---\n([\s\S]*?)\n---\n/.exec(text); // simple key: value frontmatter only; anything else stays text

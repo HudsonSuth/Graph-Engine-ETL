@@ -3,6 +3,8 @@ export const DEFAULT_LIMITS = {
   maxFileBytes: 20e6,          // per file (same as the upload limit)
   maxFiles: 500,               // per folder scan
   maxPages: 300,               // per PDF
+  maxOcrPages: 25,             // scanned pages sent to local OCR (pdftoppm + tesseract)
+  ocrPageTimeoutMs: 20000,     // per rendered page
   maxSheets: 50,               // per workbook
   maxRowsPerTable: 10000,      // extra rows are left out, with a note
   maxTextChars: 2e6,           // text kept per document

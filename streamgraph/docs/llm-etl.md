@@ -49,7 +49,7 @@ Step stats (`GET /api/state` → `steps.<id>.llm`) show per-node `calls`, `input
 `llm_extract` with `split: [{ field, topic }]` fans out one extra record per array item, on `topic`. Each one carries the item's fields, `parent_key` (from `parentKey`), `item_index` and the same `_llm`. Map those topics in the graph sink like any other topic.
 
 ## Text files for the documents source
-The documents source reads `.txt`, `.md` and `.eml` only when you set `"textFiles": true`, so existing folders behave as before. Emails turn their headers into metadata (`subject`, `from`, `to`, `cc`, `date`), and for multipart mail only the first text/plain part is read. Markdown is split into sections by heading. Files that look binary are refused.
+The documents source reads `.txt` and `.md` only when you set `"textFiles": true`, so existing folders of notes stay unchanged until you opt in. `.eml` is always read. Emails turn their headers into metadata (`subject`, `from`, `to`, `cc`, `date`) and, in the graph, into `Email`, `Person` and `Attachment` nodes with `SENT`, `RECEIVED`, `IN_REPLY_TO`, `REFERENCES` and `HAS_ATTACHMENT`. For multipart mail the plain-text part is preferred; HTML is turned into text only when there is no plain part, and attachments are recorded by name and size and not opened. Markdown is split into sections by heading. Files that look binary are refused.
 
 ## The email/meeting summarizer demo
 `demo/summarizer/flow.json` runs a folder of meeting notes and emails (`demo/summarizer/inbox`) through `llm_summarize` → `llm_classify` (action-required / decision-needed / fyi) → `llm_extract` (people and action items, split into their own records) → graph: `Meeting`, `Person`, `ActionItem`, with the edges `ATTENDED`, `HAS_ACTION` and `ASSIGNED_TO`.

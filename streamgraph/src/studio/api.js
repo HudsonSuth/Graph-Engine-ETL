@@ -11,6 +11,7 @@ import { Pipeline } from '../flow.js';
 import { GraphStore } from '../graph.js';
 import { compileWorkspace, compileQuestion, cleanupToSteps, RULES, PRESETS, DOC_LABELS } from './compile.js';
 import { listDocuments, limitsFrom, DOC_TYPES } from '../documents/index.js';
+import { ocrRequested } from '../ocr.js';
 import { readOne, columnNames, tableSignature } from '../sources/documents.js';
 import { suggestMatches, suggestRelationships, suggestMapping } from './match.js';
 import { PolicyStore } from '../abac/policy.js';
@@ -170,11 +171,12 @@ export async function createStudio({ app, dataDir }) {
   // Scan a folder of documents for the wizard: what was read, what failed and why, and the tables found.
   async function readDocuments(st, limit = 500) {
     if (!st.folder) throw fail('Choose files to upload, or type the folder that holds your documents.');
-    const limits = limitsFrom(st.limits), { files, skipped } = await listDocuments(resolve(st.folder), limits);
-    if (!files.length) throw fail(`We found no PDF, Word, Excel or CSV files in "${basename(st.folder)}".`);
+    const limits = limitsFrom(st.limits), { files, skipped } = await listDocuments(resolve(st.folder), limits, { text: !!st.textFiles });
+    if (!files.length) throw fail(`We found no PDF, Word, Excel, CSV or email (.eml) files in "${basename(st.folder)}".`);
     const documents = [], tables = [];
+    const readOpts = { text: !!st.textFiles, ocr: ocrRequested(st.ocr) };
     for (const f of files.slice(0, 50)) {
-      const r = await readOne(f, limits), p = r.parsed;
+      const r = await readOne(f, limits, readOpts), p = r.parsed;
       documents.push({ file: f.rel, type: DOC_TYPES[f.ext] || f.ext, size: r.fp.size, ok: !r.error, problem: r.error ? friendlyError(r.error) : null, notes: p?.notes || [],
         pages: p?.meta.page_count, sheets: p?.meta.sheet_names, tables: p?.tables.length || 0, sections: p?.sections.length || 0, title: p?.meta.title });
       for (const t of p?.tables || []) {
@@ -373,7 +375,7 @@ export async function createStudio({ app, dataDir }) {
       const name = basename(url.searchParams.get('name') || 'upload.csv').replace(/[^\w.\-]+/g, '_'), folder = url.searchParams.get('folder');
       if (folder) { // documents: files for one source go into their own folder under uploads/
         if (!/^[\w-]{1,40}$/.test(folder)) throw fail('Bad upload folder name.');
-        if (!/\.(pdf|docx|xlsx|xls|csv)$/i.test(name)) throw fail('Upload PDF, Word (.docx), Excel (.xlsx or .xls) or CSV files.');
+        if (!/\.(pdf|docx|xlsx|xls|csv|eml)$/i.test(name)) throw fail('Upload PDF, Word (.docx), Excel (.xlsx or .xls), CSV or email (.eml) files.');
         const buf = await (await import('../app.js')).readBody(req);
         if (buf.length > 20e6) throw fail('That file is larger than 20 MB.');
         const dir = join(dataDir, 'uploads', `docs-${folder}`); await mkdir(dir, { recursive: true });

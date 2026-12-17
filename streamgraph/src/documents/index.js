@@ -9,27 +9,29 @@ import { readDocx } from './docx.js';
 import { readWorkbook, readCsvFile } from './sheet.js';
 import { docError, mb, limitsFrom } from './limits.js';
 import { readText, TEXT_TYPES, fullText } from './text.js';
+import { readEmail } from './email.js';
 
-export const DOC_TYPES = { '.pdf': 'PDF', '.docx': 'Word', '.xlsx': 'Excel', '.xls': 'Excel 97-2003', '.csv': 'CSV' };
+export const DOC_TYPES = { '.pdf': 'PDF', '.docx': 'Word', '.xlsx': 'Excel', '.xls': 'Excel 97-2003', '.csv': 'CSV', '.eml': 'Email' };
 const MACRO = new Set(['.docm', '.dotm', '.xlsm', '.xltm', '.xlam', '.xlsb']);
 const magic = (b, ...bytes) => bytes.every((x, i) => b[i] === x);
 export { limitsFrom, TEXT_TYPES, fullText };
 const known = (ext, text) => !!DOC_TYPES[ext] || (!!text && !!TEXT_TYPES[ext]);
 
-/** opts.text: also read .txt, .md and .eml (opt-in, phase L2; off by default so existing folders behave the same). */
-export async function readDocument(buf, fileName, limitsIn, { text = false } = {}) {
+/** opts.text: also read .txt and .md (opt-in, phase L2). .eml is always read. opts.ocr: local OCR for scanned PDFs. */
+export async function readDocument(buf, fileName, limitsIn, { text = false, ocr, ocrOptions } = {}) {
   const limits = limitsFrom(limitsIn), ext = extname(fileName).toLowerCase();
   if (MACRO.has(ext)) throw docError('Macro-enabled and binary Office files (.docm, .xlsm, .xlsb) are not read. Save it as .docx or .xlsx.');
-  if (!known(ext, text)) throw docError(`${ext || 'Files without an extension'} files are not supported. Use PDF, Word (.docx), Excel (.xlsx, .xls) or CSV.`);
+  if (!known(ext, text)) throw docError(`${ext || 'Files without an extension'} files are not supported. Use PDF, Word (.docx), Excel (.xlsx, .xls), CSV or email (.eml).`);
   if (buf.length > limits.maxFileBytes) throw docError(`This file is ${mb(buf.length)}; the limit is ${mb(limits.maxFileBytes)}.`);
   if (!buf.length) throw docError('This file is empty.');
   const zipped = magic(buf, 0x50, 0x4b, 0x03, 0x04), ole = magic(buf, 0xd0, 0xcf, 0x11, 0xe0);
   switch (ext) {
-    case '.pdf': if (!buf.subarray(0, 1024).toString('latin1').includes('%PDF-')) throw docError('This file is named .pdf but is not a PDF.'); return readPdf(buf, limits);
+    case '.pdf': if (!buf.subarray(0, 1024).toString('latin1').includes('%PDF-')) throw docError('This file is named .pdf but is not a PDF.'); return readPdf(buf, limits, { ocr, ocrOptions });
     case '.docx': if (!zipped) throw docError(ole ? 'This is an old-style Word file (.doc) or is encrypted. Save it as .docx.' : 'This file is named .docx but is not a Word document.'); return readDocx(buf, limits);
     case '.xlsx': if (!zipped) throw docError(ole ? 'This workbook is encrypted or in the old .xls format. Save it as .xlsx.' : 'This file is named .xlsx but is not an Excel workbook.'); return readWorkbook(buf, 'xlsx', limits);
     case '.xls': if (!ole) throw docError('This file is named .xls but is not an Excel 97-2003 workbook.'); return readWorkbook(buf, 'xls', limits);
     case '.csv': return readCsvFile(buf, fileName, limits);
+    case '.eml': return readEmail(buf, limits);
     default: return readText(buf, ext, limits);
   }
 }

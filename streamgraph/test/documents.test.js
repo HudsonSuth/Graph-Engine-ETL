@@ -54,7 +54,7 @@ test('PDF: page text, a simple table, metadata and page count', async () => {
 });
 
 test('PDF with no text layer gets an OCR note instead of failing', async () => {
-  const r = await readDocument(makePdf([[]]), 'scan.pdf');
+  const r = await readDocument(makePdf([[]]), 'scan.pdf', {}, { ocr: false });
   assert.equal(r.tables.length, 0); assert.match(r.notes.join(' '), /scanned PDF.*OCR, which is not included/);
 });
 
