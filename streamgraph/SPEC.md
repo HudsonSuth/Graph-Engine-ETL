@@ -54,7 +54,7 @@ Flow editor (add step, connect by drag, configure JSON, auto-layout, validate, r
 - Each output keeps a checkpoint `{epoch, seq, run, policy}` in `data/sync-checkpoints.json`, saved by temp file and rename after each accepted batch.
 - Snapshot when the epoch, policy version or output config differs, or the checkpoint is older than the oldest kept change: send every node and edge with a new run id, then sweep rows with an older run id. Otherwise send `changesAfter(seq)` in batches of 500, coalesced so the last change per id wins.
 - Changes are pruned up to the lowest checkpoint of the enabled outputs.
-- Targets: Neo4j and Memgraph (MERGE by `_key` in one transaction, `:StreamGraph` label, `_sg_run`), PostgreSQL (`sg_nodes`, `sg_edges`, ON CONFLICT upserts in a transaction), Kafka (keyed JSON, tombstones, idempotent producer, acks all). At-least-once delivery to idempotent targets.
+- Targets: Neo4j and Memgraph (MERGE by `_key` in one transaction, `:StreamGraph` label, `_sg_run`), PostgreSQL (`sg_nodes`, `sg_edges`, ON CONFLICT upserts in a transaction), Kafka (keyed JSON, tombstones, idempotent producer, acks all). At-least-once delivery to idempotent targets. Kafka keeps a local key index (`data/kafka-sink-index.json`, one key set per topic). The snapshot sweep tombstones every indexed key whose run is older than that snapshot, then removes it from the index. That is how a key deleted while the process was down leaves a compacted topic.
 
 ## 11. Access rules (ABAC)
 Behavior follows Hudson's PR #2 design (Neo4j as source of truth, an OPA `kafka.authz` policy that is default-deny, a masker for high and unlisted fields below clearance 3, a 15 s projection, a decision cache), embedded instead of run as services:

@@ -25,6 +25,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <button id="x-ask" title="Answer the question typed in the search box in plain English (turn on under Analyze ▸ Plain-English questions)" hidden>Ask</button>
   <span id="search-info" class="muted"></span>
   <span class="spacer"></span>
+  <button type="button" id="alerts-badge" aria-haspopup="dialog" aria-controls="alerts-drawer" title="H3 convergence and flow health alerts">Alerts <span id="alerts-count">0</span></button>
   <div id="view-mode" class="seg" role="group" aria-label="Show as"><button data-m="graph" class="on" title="Show the graph">Graph</button><button data-m="map" title="Show things that have a location on a map">Map</button><button data-m="split" title="Graph and map side by side, selection kept in step">Split</button></div>
   <label class="rnd-ctl" title="Renderer: Auto uses WebGPU when the browser offers a WebGPU adapter, else WebGL (sigma.js). Saved in this browser.">Renderer <select id="renderer-kind" aria-label="Renderer"><option value="auto">Auto</option><option value="webgpu">WebGPU</option><option value="webgl">WebGL</option></select></label><span id="renderer-status" class="muted small rnd-status" aria-live="polite" title="Active renderer, frames per second and frame time"></span>
   <button id="x-3d" class="seg1" aria-pressed="false" title="Show the graph in 3D (press again to go back to 2D)">3D</button>
@@ -44,6 +45,8 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     <section><h2>Questions</h2>
       <div class="row"><button id="x-open-query" title="Build a question with menus; shows the Cypher it runs">Query builder…</button><button id="x-caption" title="Write a one-paragraph caption of what is on screen">Caption this view</button></div>
       <label class="small" title="Off by default. Built-in rules run in the browser's server process with no internet and no paid service.">Plain-English questions <select id="x-nl-provider"><option value="off">Off</option><option value="rules">On (built-in rules, no internet)</option></select></label>
+      <label class="small" title="Turn the question into one read-only Cypher query. The server checks it against the live schema and your access rules before it runs."><input type="checkbox" id="x-nl-cypher"> Natural language to Cypher</label>
+      <label class="small" title="A remote model only receives the schema you are allowed to see, and only after you allow export."><input type="checkbox" id="x-nl-cypher-remote"> Allow a remote model to read this schema</label>
       <div id="x-nl-note" class="muted small"></div>
     </section>
   </div></details>
@@ -199,6 +202,11 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 steps</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Show only these</button><button id="bulk-paths" title="G" hidden>Routes</button><button id="bulk-analyze" title="Run the chosen measure on the selection">Measure</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">fetch:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="steps" aria-label="Steps"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch around the selection with these settings">Fetch</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
+  <div id="x-nl-cypher-bar" hidden>
+    <div class="row"><b>Read-only Cypher</b><button type="button" id="x-nl-cypher-copy">Copy</button><button type="button" id="x-nl-cypher-close" class="close" aria-label="Close">✕</button></div>
+    <pre id="x-nl-cypher-text" class="cypher"></pre>
+    <div id="x-nl-cypher-warn" class="muted small"></div>
+  </div>
   <div id="x-caption-bar" hidden role="status" aria-live="polite"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
 <aside id="right" aria-label="Details"><h2>Details</h2><div id="details"></div>
@@ -222,6 +230,36 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <div class="row"><button id="style-apply">Apply</button><button id="style-reset">Reset to file</button><button id="style-download">Download</button><button value="close">Close</button></div>
 </form></dialog>
 <dialog id="models-dialog"><h2>Models</h2><div id="models-panel"></div><div class="row"><button type="button" id="models-close">Close</button></div></dialog>
+<dialog id="alerts-drawer" aria-labelledby="alerts-title">
+  <div class="alerts-head"><h2 id="alerts-title">Alerts</h2><button type="button" id="alerts-close">Close</button></div>
+  <p id="alerts-health-summary" class="muted small">Flow health</p>
+  <div id="alerts-list"></div>
+  <h3>Rules</h3>
+  <p id="alerts-rule-note" class="muted small"></p>
+  <div id="alert-rules"></div>
+  <form id="alert-rule-form">
+    <label>Name <input id="alert-name" name="name" maxlength="80" required></label>
+    <label>Type <select id="alert-type" name="type"><option value="h3-convergence">H3 convergence</option><option value="flow-health">Flow health</option></select></label>
+    <label>Minimum severity <select id="alert-severity" name="minSeverity"><option value="high">high</option><option value="critical">critical</option></select></label>
+    <label>Minimum distinct types <input id="alert-types" name="minDistinctTypes" type="number" min="1" step="1" value="3"></label>
+    <label>Layers <input id="alert-layers" name="layers" placeholder="osint.usgs-quakes, osint.eonet"></label>
+    <label>Bounding box <input id="alert-bbox" name="bbox" placeholder="west, south, east, north"></label>
+    <label>Flow name <input id="alert-flow" name="flowName" placeholder="optional"></label>
+    <fieldset>
+      <legend>Flow health</legend>
+      <label><input type="checkbox" name="alert-on" value="degraded" checked> degraded</label>
+      <label><input type="checkbox" name="alert-on" value="error" checked> error</label>
+      <label><input type="checkbox" name="alert-on" value="stopped" checked> stopped</label>
+      <label><input type="checkbox" name="alert-on" value="expect-stop" checked> expect stop</label>
+      <label><input type="checkbox" name="alert-on" value="staleness" checked> staleness</label>
+      <label><input type="checkbox" name="alert-on" value="maxRunSeconds" checked> max run</label>
+      <label><input type="checkbox" name="alert-on" value="maxErrors" checked> max errors</label>
+    </fieldset>
+    <label>Cooldown seconds <input id="alert-cooldown" name="cooldownSeconds" type="number" min="1" step="1" value="300"></label>
+    <label>Webhook URL <input id="alert-webhook" name="webhookUrl" type="url" placeholder="https://example.com/hooks/alerts"></label>
+    <button type="submit">Create rule</button>
+  </form>
+</dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script type="module" src="/explore/studio-extras.js"></script>
 <script src="/auth-bar.js"></script>

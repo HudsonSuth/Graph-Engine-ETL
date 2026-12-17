@@ -13,6 +13,7 @@
   <button id="search-graph" title="Search the whole graph and add results">Graph</button>
   <span id="search-info" class="muted"></span>
   <span class="spacer"></span>
+  <button type="button" id="alerts-badge" aria-haspopup="dialog" aria-controls="alerts-drawer" title="H3 convergence and flow health alerts">Alerts <span id="alerts-count">0</span></button>
   <div id="view-mode" class="seg" role="group" aria-label="View mode"><button data-m="graph" class="on" title="Graph view">Graph</button><button data-m="map" title="Map view: nodes with a position on a base map">Map</button><button data-m="split" title="Graph and map side by side, selection synced">Split</button></div>
   <label>Layout <select id="layout-kind" aria-label="Layout kind"></select></label>
   <button id="relayout" title="Full relayout">Relayout</button>
@@ -172,6 +173,36 @@
   <div class="row"><button id="style-apply">Apply</button><button id="style-reset">Reset to file</button><button id="style-download">Download</button><button value="close">Close</button></div>
 </form></dialog>
 <dialog id="models-dialog"><h2>Models</h2><div id="models-panel"></div><div class="row"><button type="button" id="models-close">Close</button></div></dialog>
+<dialog id="alerts-drawer" aria-labelledby="alerts-title">
+  <div class="alerts-head"><h2 id="alerts-title">Alerts</h2><button type="button" id="alerts-close">Close</button></div>
+  <p id="alerts-health-summary" class="muted small">Flow health</p>
+  <div id="alerts-list"></div>
+  <h3>Rules</h3>
+  <p id="alerts-rule-note" class="muted small"></p>
+  <div id="alert-rules"></div>
+  <form id="alert-rule-form">
+    <label>Name <input id="alert-name" name="name" maxlength="80" required></label>
+    <label>Type <select id="alert-type" name="type"><option value="h3-convergence">H3 convergence</option><option value="flow-health">Flow health</option></select></label>
+    <label>Minimum severity <select id="alert-severity" name="minSeverity"><option value="high">high</option><option value="critical">critical</option></select></label>
+    <label>Minimum distinct types <input id="alert-types" name="minDistinctTypes" type="number" min="1" step="1" value="3"></label>
+    <label>Layers <input id="alert-layers" name="layers" placeholder="osint.usgs-quakes, osint.eonet"></label>
+    <label>Bounding box <input id="alert-bbox" name="bbox" placeholder="west, south, east, north"></label>
+    <label>Flow name <input id="alert-flow" name="flowName" placeholder="optional"></label>
+    <fieldset>
+      <legend>Flow health</legend>
+      <label><input type="checkbox" name="alert-on" value="degraded" checked> degraded</label>
+      <label><input type="checkbox" name="alert-on" value="error" checked> error</label>
+      <label><input type="checkbox" name="alert-on" value="stopped" checked> stopped</label>
+      <label><input type="checkbox" name="alert-on" value="expect-stop" checked> expect stop</label>
+      <label><input type="checkbox" name="alert-on" value="staleness" checked> staleness</label>
+      <label><input type="checkbox" name="alert-on" value="maxRunSeconds" checked> max run</label>
+      <label><input type="checkbox" name="alert-on" value="maxErrors" checked> max errors</label>
+    </fieldset>
+    <label>Cooldown seconds <input id="alert-cooldown" name="cooldownSeconds" type="number" min="1" step="1" value="300"></label>
+    <label>Webhook URL <input id="alert-webhook" name="webhookUrl" type="url" placeholder="https://example.com/hooks/alerts"></label>
+    <button type="submit">Create rule</button>
+  </form>
+</dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script src="/auth-bar.js"></script>
 </body>

@@ -26,6 +26,7 @@ import { decide, listQueue, proposeSplink } from './review.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
+import { createAlertService } from './alerts.js';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -50,7 +51,7 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null, alertWebhookAllow, alertProduction } = {}) {
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
   const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
@@ -70,7 +71,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     ...statePaths,
     flow,
     resolveSecrets: f => f, onApplied: () => {},
-    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, health: p?.health() || { status: 'unknown', checks: [] }, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
+    state() { const p = app.pipe; return { name: app.flow.name, running: !!p?.running, health: p?.health() || { status: 'unknown', checks: [] }, alerts: app.alerts?.summary() || { unread: 0, recent: [] }, counts: graph.counts(), version: graph.version, schema: graph.schema(), steps: p?.stepSchemas() || {}, errors: p?.lastErrors || [], validation: validateFlow(app.flow), shacl: graph.validation.snapshot() }; },
     broadcast(event, data) { const msg = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`; for (const c of clients) c.write(msg); },
     async run(mode = 'continuous') {
       await app.pipe?.stop(); graph.clear();
@@ -114,6 +115,17 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     },
   });
   app.agentScheduler.start();
+  app.alerts = createAlertService({
+    dataDir,
+    allowlist: alertWebhookAllow,
+    production: alertProduction,
+    getSnapshot: () => ({
+      flowName: app.flow?.name || null,
+      health: app.pipe?.health?.() || { status: 'unknown', checks: [], running: !!app.pipe?.running, stopReason: app.pipe?.stopReason || null },
+      cells: app.alerts.currentCells(),
+    }),
+    onAlert: (alert) => { app.broadcast('alert', alert); app.broadcast('state', app.state()); },
+  });
   if (kuzu) { // mirror timer: replays the graph change log into Kùzu (full snapshot after a wipe)
     app.kuzu = kuzu;
     const timer = setInterval(() => { kuzu.syncFrom(graph).catch(() => {}); }, 500); timer.unref?.();
@@ -134,10 +146,21 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (p.startsWith('/api/studio/')) return await studio.handle(req, res, url);
       if (p.startsWith('/api/agents')) { await handleAgentApi({ app, studio, req, res, url, json, readBody }); return; }
       if (p.startsWith('/api/') && await studio.guardApp(req, res, url)) return; // access rules for the advanced API
-      if (p === '/api/events') {
+      if (p === '/api/events' || p === '/api/alerts/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-        res.write(`event: state\ndata: ${JSON.stringify(app.state())}\n\n`); clients.add(res); req.on('close', () => clients.delete(res)); return;
+        const snap = p === '/api/alerts/events' ? app.alerts.summary() : app.state();
+        res.write(`event: ${p === '/api/alerts/events' ? 'alerts' : 'state'}\ndata: ${JSON.stringify(snap)}\n\n`);
+        clients.add(res); req.on('close', () => clients.delete(res)); return;
       }
+      if (p === '/api/alerts' && req.method === 'GET') return json(res, 200, app.alerts.list());
+      if (p === '/api/alerts/rules' && req.method === 'GET') return json(res, 200, { rules: app.alerts.listRules(), scheduler: app.alerts.status() });
+      if (p === '/api/alerts/rules' && req.method === 'POST') return json(res, 200, { rule: await app.alerts.createRule(await body()) });
+      if (p === '/api/alerts/evaluate' && req.method === 'POST') return json(res, 200, { alerts: await app.alerts.evaluate(await body()) });
+      if (p === '/api/alerts/ingest' && req.method === 'POST') {
+        app.alerts.ingest((await body()).cells);
+        return json(res, 200, { stored: app.alerts.currentCells().length, alerts: await app.alerts.tick() });
+      }
+      if (p === '/api/alerts/scheduler' && req.method === 'POST') return json(res, 200, app.alerts.setEnabled((await body()).enabled === true));
       if (p === '/api/flow' && req.method === 'GET') { const { baseDir, ...flow } = app.flow; return json(res, 200, { flow, kinds: editorKinds(flow), agentKinds: AGENT_KINDS, etlKinds: KINDS }); }
       if (p === '/api/flow' && req.method === 'PUT') {
         const f = await body(); const errors = validateFlow(f);
@@ -271,6 +294,24 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         const result = await decide(graph, { ...posted, decision, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
         return json(res, 200, result);
       }
+      const rulePath = /^\/api\/alerts\/rules\/([^/]+)$/.exec(p);
+      if (rulePath && (req.method === 'POST' || req.method === 'DELETE')) {
+        const id = decodeURIComponent(rulePath[1]);
+        if (req.method === 'DELETE') {
+          if (!app.alerts.deleteRule(id)) return json(res, 404, { error: 'rule not found' });
+          return json(res, 200, { deleted: id });
+        }
+        const rule = await app.alerts.updateRule(id, await body());
+        if (!rule) return json(res, 404, { error: 'rule not found' });
+        return json(res, 200, { rule });
+      }
+      const ackPath = /^\/api\/alerts\/([^/]+)\/ack$/.exec(p);
+      if (ackPath && req.method === 'POST') {
+        const alert = app.alerts.acknowledge(decodeURIComponent(ackPath[1]));
+        if (!alert) return json(res, 404, { error: 'alert not found' });
+        app.broadcast('state', app.state());
+        return json(res, 200, { alert });
+      }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
@@ -318,5 +359,5 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
   app.port = server.address().port;
   log?.(`StreamGraph on http://${host.includes(':') ? `[${host}]` : host}:${app.port}${app.demo ? '  (demo simulator on)' : ''}`);
   if (runAtBoot) await app.run('continuous');
-  return { server, app, studio, close: async () => { app.agentScheduler?.stop(); try { const { closeAgentTools } = await import('./agents/tool-registry.js'); await closeAgentTools(app); } catch {} app.agentLocalVectors?.store?.close?.(); app.agentStore?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); await kuzu?.close().catch(() => {}); } };
+  return { server, app, studio, close: async () => { app.alerts?.stop(); app.agentScheduler?.stop(); try { const { closeAgentTools } = await import('./agents/tool-registry.js'); await closeAgentTools(app); } catch {} app.agentLocalVectors?.store?.close?.(); app.agentStore?.close?.(); await studio.syncout.stop(); await app.pipe?.stop(); for (const c of clients) c.end(); server.close(); await kuzu?.close().catch(() => {}); } };
 }

@@ -75,6 +75,29 @@ document.onkeydown = e => { if (e.key === 'Delete' && document.activeElement.tag
   sel = selLink = null; sync(); } };
 
 const schemaTable = (title, s) => `<b>${title}</b><table>${Object.entries(s || {}).map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join('') || '<tr><td><i>none yet</i></td></tr>'}</table>`;
+function renderHealthAlerts(state) {
+  const host = $('#health-alert-summary');
+  if (!host) return;
+  const rows = (state?.alerts?.recent || []).filter(alert => alert && alert.type === 'flow-health' && !alert.acked);
+  host.replaceChildren();
+  if (!rows.length) { host.hidden = true; return; }
+  host.hidden = false;
+  const title = document.createElement('strong');
+  title.textContent = `Flow health: ${rows.length} unread`;
+  host.append(title);
+  for (const alert of rows.slice(0, 4)) {
+    const pill = document.createElement('span');
+    const severity = alert.severity === 'critical' || alert.severity === 'high' || alert.severity === 'error' || alert.severity === 'warn' ? alert.severity : '';
+    pill.className = `alert-pill${severity ? ' ' + severity : ''}`;
+    const check = alert.condition && alert.condition !== alert.check ? `${alert.check || 'check'} (${alert.condition})` : (alert.check || alert.condition);
+    pill.textContent = [alert.severity, alert.flowName || state?.name, check].filter(Boolean).join(' · ');
+    const ack = document.createElement('button');
+    ack.type = 'button';
+    ack.textContent = 'Acknowledge';
+    ack.onclick = () => api(`/api/alerts/${encodeURIComponent(alert.id)}/ack`, {}, 'POST').then(() => api('/api/state')).then(next => { st = next; renderHealthAlerts(st); });
+    host.append(pill, ack);
+  }
+}
 function inspect() {
   const s = flow.steps.find(x => x.id === sel); if (!s) { $('#insp').textContent = 'Nothing selected'; return; }
   const k = kinds[s.type], x = st.steps[s.id] || {};
@@ -176,5 +199,6 @@ $('#agentmode').onclick = () => {
   $('#flowname').textContent = flow.name; fillPalette();
   autoLayout();
   const es = new EventSource('/api/events');
-  es.addEventListener('state', e => { st = JSON.parse(e.data); $('#status').textContent = `${st.running ? '● live' : '○ stopped'} · v${st.version}${st.health?.status && st.health.status !== 'unknown' ? ` · ${st.health.status}` : ''}${st.errors.length ? ' · ' + st.errors.at(-1) : ''}`; renderSchema(st.schema); draw(); if (sel) inspect(); refreshGraph(); });
+  es.addEventListener('state', e => { st = JSON.parse(e.data); $('#status').textContent = `${st.running ? '● live' : '○ stopped'} · v${st.version}${st.health?.status && st.health.status !== 'unknown' ? ` · ${st.health.status}` : ''}${st.errors.length ? ' · ' + st.errors.at(-1) : ''}`; renderHealthAlerts(st); renderSchema(st.schema); draw(); if (sel) inspect(); refreshGraph(); });
+  es.addEventListener('alert', () => api('/api/state').then(next => { st = next; renderHealthAlerts(st); }));
 })();

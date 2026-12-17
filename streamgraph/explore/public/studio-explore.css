@@ -51,6 +51,8 @@ pre.cypher { background: var(--c-bg); border: 1px solid var(--c-line); border-ra
 textarea.cypher { width: 100%; min-height: 54px; font-family: ui-monospace, monospace; font-size: 12px; }
 .cmt { border-bottom: 1px solid var(--c-line); padding: 5px 0; color: var(--c-text); } .cmt b { font-weight: 600; } .cmt .when { color: var(--c-muted); font-size: 11px; }
 #x-comments textarea { width: 100%; min-height: 44px; margin-top: 6px; }
+#x-nl-cypher-bar { position: absolute; left: 12px; right: 12px; bottom: 78px; background: var(--c-panel); color: var(--c-text); border: 1px solid var(--c-line); border-radius: 8px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.18); z-index: 21; }
+#x-nl-cypher-bar pre { margin: 6px 0 0; max-height: 140px; overflow: auto; user-select: text; }
 #x-caption-bar { position: absolute; left: 12px; right: 12px; bottom: 12px; background: var(--c-panel); color: var(--c-text); border: 1px solid var(--c-line); border-radius: 8px; padding: 8px 32px 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.18); z-index: 20; }
 #x-caption-bar .close { position: absolute; right: 6px; top: 4px; border: 0; background: none; font-size: 16px; }
 #x-three { position: absolute; inset: 0; background: var(--background); z-index: 5; }

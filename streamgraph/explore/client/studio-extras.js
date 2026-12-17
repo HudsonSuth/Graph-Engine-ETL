@@ -257,14 +257,49 @@ $('#x-rdf-import').onclick = () => $('#x-rdf-file').click();
 $('#x-rdf-file').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = await api('/api/explore/x/rdf/import', { text: await f.text(), format: /\.nt$/i.test(f.name) ? 'ntriples' : 'turtle' }); note('#x-rdf-msg', `Imported ${r.nodes} things and ${r.edges} links.`); metaCache = null; } catch (err) { note('#x-rdf-msg', err.message, true); } e.target.value = ''; };
 
 // ---------------------------------------------------------------- plain-English questions + captions
+function cypherOn() { return !!$('#x-nl-cypher')?.checked; }
 async function nlInit() {
-  try { const s = await api('/api/explore/x/nl/settings'); $('#x-nl-provider').value = s.provider; $('#x-ask').hidden = s.provider === 'off';
-    $('#x-nl-provider').disabled = !me?.admin; note('#x-nl-note', s.provider === 'off' ? 'Off. Turn on to ask questions like "how many customers" or "path from Ada to Trail Shoe". No internet, no paid service.' : 'On: built-in rules answer in this app, nothing leaves your computer.' + (me?.admin ? '' : ' Only an admin can change this.')); } catch {}
+  try { const s = await api('/api/explore/x/nl/settings'); $('#x-nl-provider').value = s.provider; $('#x-ask').hidden = s.provider === 'off' && !cypherOn();
+    $('#x-nl-provider').disabled = !me?.admin; note('#x-nl-note', s.provider === 'off' ? 'Off. Turn on to ask questions like "how many customers" or "path from Ada to Trail Shoe". No internet, no paid service. Natural language to Cypher stays available either way.' : 'On: built-in rules answer in this app, nothing leaves your computer.' + (me?.admin ? '' : ' Only an admin can change this.')); } catch {}
 }
 $('#x-nl-provider').onchange = async e => { try { await api('/api/explore/x/nl/settings', { provider: e.target.value }); } catch (err) { note('#x-nl-note', err.message, true); } nlInit(); };
+$('#x-nl-cypher')?.addEventListener('change', () => { if (cypherOn()) $('#x-ask').hidden = false; else nlInit(); });
+function showCypher(cypher, warn) {
+  const bar = $('#x-nl-cypher-bar'); if (!bar) return;
+  bar.hidden = false;
+  $('#x-nl-cypher-text').textContent = cypher || '';
+  $('#x-nl-cypher-warn').textContent = warn || '';
+}
+$('#x-nl-cypher-copy')?.addEventListener('click', async () => {
+  const text = $('#x-nl-cypher-text')?.textContent || '';
+  try { await navigator.clipboard.writeText(text); say('Cypher copied.'); } catch { say('Select the query and copy it.'); }
+});
+$('#x-nl-cypher-close')?.addEventListener('click', () => { const bar = $('#x-nl-cypher-bar'); if (bar) bar.hidden = true; });
+function exploreNode(n) {
+  const id = String(n.id).startsWith('sg:') ? n.id : `sg:node:${n.id}`;
+  return { id, kind: 'node', type: n.label, label: n.props?.name || n.key || n.label, properties: n.props || {} };
+}
+function exploreEdge(e) {
+  const id = String(e.id).startsWith('sg:') ? e.id : `sg:link:${e.id}`;
+  const fromId = String(e.from).startsWith('sg:') ? e.from : `sg:node:${e.from}`;
+  const toId = String(e.to).startsWith('sg:') ? e.to : `sg:node:${e.to}`;
+  return { id, kind: 'link', type: e.type, fromId, toId, directed: true, properties: e.props || {} };
+}
+async function askCypher(q) {
+  const r = await fetch('/api/explore/nl-cypher', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: q, exportOptIn: !!$('#x-nl-cypher-remote')?.checked }) });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) { showCypher(body.cypher || '', body.error || 'The query was rejected.'); showCaption(body.error || 'The query was rejected.'); return; }
+  showCypher(body.cypher || '', (body.warnings || []).join('\n'));
+  const nodes = (body.nodes || []).map(exploreNode), edges = (body.edges || []).map(exploreEdge);
+  if (nodes.length || edges.length) X.addItems([...nodes, ...edges]);
+  const ids = nodes.map(n => n.id);
+  if (ids.length) { selectMany(ids); X.fitCamera?.(ids.filter(id => graph.hasNode(id))); }
+  showCaption(`${nodes.length} thing${nodes.length === 1 ? '' : 's'} from read-only Cypher${body.backend ? ` (${body.backend})` : ''}.`);
+}
 async function ask() {
   const q = $('#search').value.trim(); if (!q) return note('#search-info', 'Type a question first.');
-  try { const r = await api('/api/explore/x/nl/ask', { question: q }); showCaption(r.answer + (r.cypher ? `\nCypher: ${r.cypher}` : ''));
+  if (cypherOn()) { try { await askCypher(q); } catch (e) { showCaption(e.message); } return; }
+  try { const r = await api('/api/explore/x/nl/ask', { question: q }); if (r.cypher) showCypher(r.cypher, ''); showCaption(r.answer || '');
     const items = r.rows ? r.rows.flatMap(row => [row.a, row.r, row.b].filter(Boolean)) : null; if (items?.length) X.addItems(items);
     const ids = r.ids || (items ? items.filter(i => i.kind === 'node').map(i => i.id) : []);
     if (ids.length) { const missing = ids.filter(id => !graph.hasNode(id)); for (const id of missing.slice(0, 50)) await X.searchGraph?.(''); selectMany(ids); X.fitCamera?.(ids.filter(id => graph.hasNode(id))); }

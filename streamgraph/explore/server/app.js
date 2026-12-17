@@ -16,6 +16,7 @@ import { filterExploreItems, policyFor } from '../../src/markings.js';
 import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './osint-proxy.js';
 import { handleArticleExtract } from './article-extract-api.js';
 import { handleExploreModels } from './models-api.js';
+import { handleNlCypher } from './nl-cypher-api.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -318,6 +319,10 @@ export async function createExplore({ graph = null, studio = null, config = load
       if (p === '/api/explore/deltas') { const since = Number(url.searchParams.get('since') || 0); return json(res, 200, { events: feed.entries.filter(d => d.n > since).slice(-500), cursor: feed.cursor() }); }
       if (p === '/api/explore/synthetic' && req.method === 'POST') { const b = await body(); return json(res, 200, await ex.synthetic(Math.min(b.nodes ?? 10000, 200000), Math.min(b.links ?? 20000, 400000))); }
       if (p.startsWith('/api/explore/connectors/') && req.method === 'POST') { const [, , , , sid, op] = p.split('/'); const b = await body(); const env = await service.fetchFromConnector(sid, op, b); return json(res, 200, { ...env, items: undefined, count: env.items.length }); }
+      if ((p === '/api/explore/nl-cypher' || p === '/api/explore/x/nl/cypher') && req.method === 'POST') {
+        const out = await handleNlCypher(ex, await body());
+        return json(res, out.status, out.body);
+      }
       if (p.startsWith('/api/explore/x/')) return await ex.extra.handle(req, res, url, body);
       return json(res, 404, { error: 'not found' });
     } catch (e) { if (!res.headersSent) json(res, e.status || (e.code === 'not_found' ? 404 : e.code === 'conflict' ? 409 : 400), { error: e.message }); }
