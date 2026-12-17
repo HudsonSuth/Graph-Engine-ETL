@@ -64,7 +64,7 @@ export function sourceStep(s) {
       return { id, type: 'cdc', config: { ...conn, table: st.table, topic: s.id, key: s.rawKey || s.key, intervalMs: every, ...(st.changedColumn ? { updatedAt: st.changedColumn } : { fullScan: true }) } };
     }
     case 'documents': return { id, type: 'documents', config: { folder: st.folder, topic: s.id, tableTopics: Object.fromEntries((s.tables || []).map((t, i) => [t.sig, `${s.id}__t${i + 1}`])), tableKeys: Object.fromEntries((s.tables || []).map(t => [t.sig, t.key])),
-      ...(sync ? { intervalMs: Math.max(every, 5000) } : { once: true }), ...(st.limits ? { limits: st.limits } : {}) } };
+      ...(sync ? { intervalMs: Math.max(every, 5000) } : { once: true }), ...(st.limits ? { limits: st.limits } : {}), ...(st.textFiles ? { textFiles: true } : {}), ...(st.ocr === true ? { ocr: true } : {}) } };
     case 'stream': return { id, type: 'kafka', config: { brokers: String(st.brokers).split(',').map(x => x.trim()), topics: [st.feed], topicMap: { [st.feed]: s.id }, groupId: `streamgraph-${s.id}`,
       ...(s.hasSecret ? { ssl: true, sasl: { mechanism: 'plain', username: st.user, password: `{{secret:${s.id}}}` } } : {}) } };
     default: throw new Error(`Unknown source kind ${s.kind}`);
@@ -73,7 +73,7 @@ export function sourceStep(s) {
 
 // ---- Documents source -> mapping. Fixed shapes for documents, sections, tables and rows; tables the user
 // turned into things map like any other source, keeping source_file, source_location and source_row on each one.
-export const DOC_LABELS = ['Document', 'Section', 'Table', 'Row'];
+export const DOC_LABELS = ['Document', 'Section', 'Table', 'Row', 'Email', 'Attachment'];
 const PROV = ['source_file', 'source_location', 'source_row'];
 export function documentsMapping(s, rule = () => 'exact') {
   const k = c => f(c), m = {};
@@ -81,6 +81,13 @@ export function documentsMapping(s, rule = () => 'exact') {
   m[`${s.id}__section`] = { nodes: [{ label: 'Section', key: k('section_id'), props: '*' }], edges: [{ type: 'HAS_SECTION', from: { label: 'Document', key: k('doc_id') }, to: { label: 'Section', key: k('section_id') } }] };
   m[`${s.id}__table`] = { nodes: [{ label: 'Table', key: k('table_id'), props: '*' }], edges: [{ type: 'HAS_TABLE', from: { label: 'Document', key: k('doc_id') }, to: { label: 'Table', key: k('table_id') } }] };
   m[`${s.id}__row`] = { nodes: [{ label: 'Row', key: k('row_id'), props: '*' }], edges: [{ type: 'HAS_ROW', from: { label: 'Table', key: k('table_id') }, to: { label: 'Row', key: k('row_id') } }] };
+  m[`${s.id}__email`] = { nodes: [{ label: 'Email', key: k('email_id'), props: '*' }], edges: [{ type: 'HAS_EMAIL', from: { label: 'Document', key: k('doc_id') }, to: { label: 'Email', key: k('email_id') }, props: { source_file: k('source_file') } }] };
+  m[`${s.id}__sent`] = { nodes: [{ label: 'Person', key: k('person_id'), props: { address: k('address'), name: k('name'), source_file: k('source_file') }, ownsLifecycle: false }], edges: [{ type: 'SENT', from: { label: 'Person', key: k('person_id') }, to: { label: 'Email', key: k('email_id') }, props: { source_file: k('source_file'), header: k('header') } }] };
+  m[`${s.id}__recv`] = { nodes: [{ label: 'Person', key: k('person_id'), props: { address: k('address'), name: k('name'), source_file: k('source_file') }, ownsLifecycle: false }], edges: [{ type: 'RECEIVED', from: { label: 'Person', key: k('person_id') }, to: { label: 'Email', key: k('email_id') }, props: { source_file: k('source_file'), header: k('header') } }] };
+  m[`${s.id}__attach`] = { nodes: [{ label: 'Attachment', key: k('attachment_id'), props: '*' }], edges: [{ type: 'HAS_ATTACHMENT', from: { label: 'Email', key: k('email_id') }, to: { label: 'Attachment', key: k('attachment_id') }, props: { source_file: k('source_file') } }] };
+  m[`${s.id}__reply`] = { nodes: [{ label: 'Email', key: k('email_id'), props: { source_file: k('source_file') }, ownsLifecycle: false }], edges: [{ type: 'IN_REPLY_TO', from: { label: 'Email', key: k('email_id') }, to: { label: 'Email', key: k('parent_id') }, props: { source_file: k('source_file') } }] };
+  m[`${s.id}__ref`] = { nodes: [{ label: 'Email', key: k('email_id'), props: { source_file: k('source_file') }, ownsLifecycle: false }], edges: [{ type: 'REFERENCES', from: { label: 'Email', key: k('email_id') }, to: { label: 'Email', key: k('ref_id') }, props: { source_file: k('source_file') } }] };
+  m[`${s.id}__person`] = { nodes: [{ label: 'Person', key: k('person_id'), props: { address: k('address'), name: k('name'), source_file: k('source_file') } }] };
   (s.tables || []).forEach((t, i) => {
     const props = Object.fromEntries(Object.entries(t.fields || {}).filter(([, col]) => col).map(([p, col]) => [p, f(col)]));
     for (const p of PROV) props[p] = f(p);

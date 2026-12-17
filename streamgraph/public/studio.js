@@ -12,7 +12,7 @@ let WS = null, timer = null;
 const loadWs = async () => (WS = await api('/api/studio/workspace'));
 const KIND = { csv: ['📄', 'Spreadsheet (CSV)', 'Upload a .csv file exported from Excel or Google Sheets'], json: ['🗂️', 'JSON file', 'Upload a .json file of records'],
   api: ['🌐', 'Web API', 'A web address that returns data, like a CRM or loyalty service'], database: ['🛢️', 'Database', 'Postgres or a SQLite file'], stream: ['⚡', 'Live feed', 'A live stream of events (Kafka or Confluent)'],
-  documents: ['📑', 'Documents', 'PDF, Word and Excel files in a folder: their text, tables and details'] };
+  documents: ['📑', 'Documents', 'PDF, Word, Excel, CSV and email (.eml) files in a folder: their text, tables and details'] };
 const kb = n => (n == null ? '' : n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB`);
 
 // ---------------- Home
@@ -117,10 +117,11 @@ function connectStep(head) {
   const k = W.kind, st = W.settings, f = (id, label, val = '', extra = '', t = '') => `<label for="${id}">${label}${t ? tip(t) : ''}</label><input id="${id}" value="${esc(val)}" ${extra} size="44">`;
   let form = '';
   if (k === 'csv' || k === 'json') form = `<label>Choose a file</label><input type="file" id="file" accept="${k === 'csv' ? '.csv' : '.json,.ndjson,.jsonl'}"> ${st.fileName ? `<span class="muted">Uploaded: ${esc(st.fileName)}</span>` : ''}`;
-  if (k === 'documents') form = `<label>Upload documents ${tip('PDF, Word (.docx), Excel (.xlsx, .xls) or CSV, up to 20 MB each. Files are copied into this project and can be removed with Start a new project.')}</label>
-    <input type="file" id="files" multiple accept=".pdf,.docx,.xlsx,.xls,.csv"> ${st.uploaded ? `<span class="muted">Uploaded: ${esc(st.uploaded.join(', '))}</span>` : ''}
+  if (k === 'documents') form = `<label>Upload documents ${tip('PDF, Word (.docx), Excel (.xlsx, .xls), CSV or email (.eml), up to 20 MB each. Files are copied into this project and can be removed with Start a new project.')}</label>
+    <input type="file" id="files" multiple accept=".pdf,.docx,.xlsx,.xls,.csv,.eml"> ${st.uploaded ? `<span class="muted">Uploaded: ${esc(st.uploaded.join(', '))}</span>` : ''}
     <p class="muted" style="margin:10px 0 0">or</p>${f('folder', 'Use a folder on this computer', st.uploaded ? '' : st.folder, 'placeholder="C:\\Users\\you\\Documents\\Invoices"', 'StreamGraph reads the files where they are and checks the folder for new, changed and removed files. Your files are never changed.')}
-    <p class="muted small">Files are only read: macros are never run and links inside files are never opened. Scanned PDFs (pictures of text) need OCR, which is not included.</p>`;
+    <p><label class="small"><input type="checkbox" id="ocr" ${st.ocr ? 'checked' : ''}> Read scanned PDFs with local OCR ${tip('Uses pdftoppm and tesseract on this computer, up to 25 pages. Nothing is sent over the network. If they are not installed, scanned PDFs still load with a note.')}</label></p>
+    <p class="muted small">Files are only read: macros are never run and links inside files are never opened. Email attachments are recorded by name and size and are not opened. Scanned PDFs are read only when local OCR is on and tesseract and pdftoppm are installed; otherwise they load with a note.</p>`;
   if (k === 'api') form = f('url', 'Web address', st.url, 'placeholder="https://example.com/api/customers"') + f('secret', 'Access key (optional)', '', 'type="password" autocomplete="off" placeholder="Stored on the server only"', 'Sent to the server once and kept there. It is never shown again or kept in your browser.');
   if (k === 'database') form = `<label>Kind of database</label><select id="driver">${opts([['postgres', 'PostgreSQL'], ['sqlite', 'SQLite file']], st.driver || 'postgres')}</select>
     <div id="pgf" style="display:${st.driver === 'sqlite' ? 'none' : 'block'}">${f('host', 'Server address', st.host || 'localhost')}${f('port', 'Port', st.port || '5432')}${f('database', 'Database name', st.database)}${f('user', 'Username', st.user)}${f('secret', 'Password', '', 'type="password" autocomplete="off" placeholder="Stored on the server only"', 'Kept on the server only. It is never shown again or sent back to your browser.')}</div>
@@ -155,6 +156,7 @@ function connectStep(head) {
   $('#next').onclick = () => { W.step = 3; wizard(); };
   async function runTest(fromUpload) {
     const v = id => $('#' + id)?.value?.trim();
+    if (k === 'documents' && $('#ocr')) st.ocr = $('#ocr').checked ? true : undefined;
     if (k === 'documents' && fromUpload !== true && v('folder')) Object.assign(st, { folder: v('folder'), uploaded: null });
     if (k === 'api') Object.assign(st, { url: v('url') });
     if (k === 'database') Object.assign(st, st.driver === 'sqlite' ? { file: v('dbfile') } : { host: v('host'), port: v('port'), database: v('database'), user: v('user') }, { driver: st.driver || 'postgres' });

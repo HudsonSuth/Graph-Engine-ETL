@@ -1,7 +1,9 @@
 // PDF reader on PDF.js (Apache-2.0), as bundled by unpdf (MIT) without fonts: page text and simple tables from text positions.
 // Runs with eval off, no fonts or network loading, and refuses files over the page limit before reading pages.
-// Scanned PDFs (pictures of text) have no text layer; OCR is not included, so they get a note instead.
+// Scanned PDFs (pictures of text) have no text layer. Local OCR runs only when asked
+// (ocr: true or STREAMGRAPH_OCR=1) and pdftoppm + tesseract are installed; otherwise the note below is kept.
 import { docError } from './limits.js';
+import { ocrEmailWrong, ocrRequested, recognizePdf } from '../ocr.js';
 let pdfjs;
 const lib = async () => (pdfjs ??= await import('unpdf/pdfjs'));
 
@@ -40,7 +42,9 @@ export function tablesFromLines(lines, tol = 6) {
   return { tables: out, used };
 }
 
-export async function readPdf(buf, limits) {
+export const SCANNED_PDF_NOTE = 'No text was found. This may be a scanned PDF (a picture of text); reading scanned pages needs OCR, which is not included.';
+
+export async function readPdf(buf, limits, opts = {}) {
   const { getDocument, VerbosityLevel } = await lib();
   let doc, task;
   try {
@@ -52,6 +56,7 @@ export async function readPdf(buf, limits) {
     if (e?.name === 'PasswordException') throw docError('This PDF is password-protected, so it cannot be read.');
     throw docError(`This PDF could not be read (${String(e?.message || e).slice(0, 80)}).`);
   }
+  let pack;
   try {
     if (doc.numPages > limits.maxPages) throw docError(`This PDF has ${doc.numPages} pages; the limit is ${limits.maxPages}. Split it into smaller files.`);
     const notes = [], sections = [], tables = [];
@@ -71,10 +76,29 @@ export async function readPdf(buf, limits) {
       page.cleanup();
     }
     if (cut) notes.push(`Only the first ${limits.maxTextChars.toLocaleString('en-US')} characters of text were kept.`);
-    if (!chars && !tables.length) notes.push('No text was found. This may be a scanned PDF (a picture of text); reading scanned pages needs OCR, which is not included.');
     let info = {};
     try { info = (await doc.getMetadata())?.info || {}; } catch { /* metadata is optional */ }
     const date = s => { const m = /^D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?(\d{2})?/.exec(s || ''); return m ? `${m[1]}-${m[2] || '01'}-${m[3] || '01'}${m[4] ? `T${m[4]}:${m[5] || '00'}:${m[6] || '00'}` : ''}` : s || undefined; };
-    return { meta: { title: info.Title || undefined, author: info.Author || undefined, subject: info.Subject || undefined, keywords: info.Keywords || undefined, created: date(info.CreationDate), doc_modified: date(info.ModDate), page_count: doc.numPages }, sections, tables, notes };
+    const meta = { title: info.Title || undefined, author: info.Author || undefined, subject: info.Subject || undefined, keywords: info.Keywords || undefined, created: date(info.CreationDate), doc_modified: date(info.ModDate), page_count: doc.numPages };
+    pack = { meta, sections, tables, notes, chars };
   } finally { await task.destroy(); }
+  if (!pack.chars && !pack.tables.length && ocrRequested(opts.ocr)) {
+    try {
+      const ocr = await recognizePdf(buf, {
+        maxPages: limits.maxOcrPages, pageTimeoutMs: limits.ocrPageTimeoutMs, pageCount: pack.meta.page_count, ...(opts.ocrOptions || {}),
+      });
+      if (!ocr.missing) {
+        for (const page of ocr.pages) {
+          if (!page.text) continue;
+          if (pack.chars + page.text.length > limits.maxTextChars) { pack.notes.push(`Only the first ${limits.maxTextChars.toLocaleString('en-US')} characters of text were kept.`); break; }
+          pack.sections.push({ heading: `Page ${page.page}`, level: 1, page: page.page, text: page.text, ocr: true, ocr_engine: ocr.engine || 'tesseract', ocr_confidence: page.confidence });
+          pack.chars += page.text.length;
+        }
+        pack.notes.push(...ocr.notes);
+      }
+    } catch { /* a failed OCR run still leaves the scanned-PDF note */ }
+  }
+  // The wrong build drops this note, so a scanned file looks like an empty success.
+  if (!pack.chars && !pack.tables.length && !ocrEmailWrong()) pack.notes.push(SCANNED_PDF_NOTE);
+  return { meta: pack.meta, sections: pack.sections, tables: pack.tables, notes: pack.notes };
 }

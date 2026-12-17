@@ -287,9 +287,9 @@ test('llm_summarize map-reduce: long text is split, each part summarised, then c
 });
 
 // ------------------------------------------------------------------ text files (.txt/.md/.eml) for the summarizer
-test('documents: .eml, .md and .txt are read only when textFiles is on; binary text is refused', async () => {
+test('documents: .txt and .md are read only when textFiles is on; .eml is always read; binary text is refused', async () => {
   const eml = Buffer.from('From: A <a@x.org>\nTo: B <b@x.org>\nSubject: Hello\nDate: Thu, 19 Nov 2026 09:12:00 -0600\n\nBody line\n');
-  const r = await readDocument(eml, 'm.eml', {}, { text: true });
+  const r = await readDocument(eml, 'm.eml');
   assert.deepEqual(r.meta, { title: 'Hello', subject: 'Hello', from: 'A <a@x.org>', to: 'B <b@x.org>', date: 'Thu, 19 Nov 2026 09:12:00 -0600' });
   assert.equal(r.sections[0].text, 'Body line');
   const multi = Buffer.from('From: a\nSubject: S\nContent-Type: multipart/alternative; boundary="b1"\n\n--b1\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\nPlain =\ntext=3D1\n--b1\nContent-Type: text/html\n\n<p>x</p>\n--b1--\n');
@@ -300,7 +300,8 @@ test('documents: .eml, .md and .txt are read only when textFiles is on; binary t
   await assert.rejects(readDocument(Buffer.from('a\u0000b'), 'x.txt', {}, { text: true }), /binary/);
   await assert.rejects(readDocument(Buffer.from('hello'), 'x.txt', {}), /not supported/, 'off by default');
   const d = tmp('docs'); writeFileSync(join(d, 'a.txt'), 'hi'); writeFileSync(join(d, 'b.eml'), eml);
-  assert.equal((await listDocuments(d, {})).files.length, 0); assert.equal((await listDocuments(d, {}, { text: true })).files.length, 2);
+  assert.deepEqual((await listDocuments(d, {})).files.map(f => f.name), ['b.eml']);
+  assert.equal((await listDocuments(d, {}, { text: true })).files.length, 2);
 });
 
 test('llm_summarize document input: the file path cannot leave the source folder', async () => {
