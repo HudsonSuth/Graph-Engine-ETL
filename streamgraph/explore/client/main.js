@@ -15,6 +15,7 @@ import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
 import { renderExtractDrawer, renderOsintRows, selectedOsintItems } from './article-extract-ui.js';
+import { installAlerts, publishAlertCells } from './alerts-ui.js';
 import { renderModelStrip, renderModelsPanel } from './models-ui.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
@@ -1378,6 +1379,7 @@ function syncConvergence() {
     S.map.convergenceSig = null;
     if (S.map.convergenceDrawn) { S.map.view?.setConvergence([]); S.map.convergenceDrawn = false; }
     renderConvergence();
+    publishAlertCells([]);
     return;
   }
   const view = S.map.view;
@@ -1402,6 +1404,7 @@ function syncConvergence() {
   const sig = (result.flags || []).map(flag => `${flag.cell}:${flag.priority}:${flag.score}:${flag.eventCount}:${(flag.groups || []).map(group => group.items.map(item => `${item.itemId}:${item.time}:${item.title}`).join(',')).join(';')}`).join('|');
   S.map.convergence = result;
   S.map.convergenceDrawn = true;
+  publishAlertCells(result.flags);
   if (sig === S.map.convergenceSig) return;
   S.map.convergenceSig = sig;
   view.setConvergence(result.flags);
@@ -1607,6 +1610,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
   await initMap().catch(e => console.warn('map', e)); document.body.dataset.mapInit = '1';
+  installAlerts({ $, toast, ensureMap, setMapMode, mapView: () => S.map.view, send: sendJson });
   const openModelsClick = () => openModels(false);
   const brain = $('#models-brain'); if (brain) brain.onclick = openModelsClick;
   const layersModels = $('#models-layers'); if (layersModels) layersModels.onclick = openModelsClick;
