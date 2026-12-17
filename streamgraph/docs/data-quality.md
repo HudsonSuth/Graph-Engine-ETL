@@ -114,8 +114,8 @@ The advanced editor includes non-unknown health in its status line. The full mac
   [quality-incremental.md](quality-incremental.md).
 - There is no dataset snapshot or transaction rollback. A stopped run can leave earlier writes in place.
 - Run and transform state remain in memory for one `Pipeline`; resumable incremental state is separate work.
-- Health is reported in the API and UI only. Notifications, scheduled runs and downstream dependency triggers are not
-  part of this change.
+- Health alerts, cooldown, and optional webhooks are documented in [alerts.md](alerts.md). This page does not schedule runs
+  or trigger downstream flows.
 - Freshness is based on pipeline activity, not on the semantic event time inside the data.
 
 ## Tests

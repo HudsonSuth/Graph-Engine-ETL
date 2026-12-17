@@ -603,7 +603,9 @@ export async function createStudio({ app, dataDir }) {
           const v = await viewGraph(engine, who.subject, 'export', exported.nodes, exported.edges, { via: 'export' });
           res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(cypherFor(v.nodes, v.edges)); return true;
         }
-        if (p === '/api/state' || p === '/api/events') return false;
+        if (p === '/api/state' || p === '/api/events' || p === '/api/alerts/events') return false;
+        if ((p === '/api/alerts' && req.method === 'GET') || (p === '/api/alerts/ingest' && req.method === 'POST')) return false;
+        if (req.method === 'POST' && /^\/api\/alerts\/[^/]+\/ack$/.test(p)) return false;
         if (!(await admin(who))) { send(403, { error: 'Your access rules do not allow managing this project.' }); return true; }
         return false;
       } catch (e) { send(e.status || 400, { error: friendlyError(e) }); return true; }
