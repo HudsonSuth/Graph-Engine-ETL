@@ -2,12 +2,13 @@
 // HTML that is never fetched, thread links, attachment metadata, limits, re-scan, deletion, masking.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawnSync, execFileSync, execFile as execFileCb } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, utimesSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { PGlite } from '@electric-sql/pglite';
 import { readDocument } from '../src/documents/index.js';
 import { recognizePdf, ocrRequested } from '../src/ocr.js';
@@ -32,12 +33,12 @@ function hasBin(bin, args) {
   catch (e) { return e?.status === 0; }
 }
 const liveOcr = hasBin('tesseract', ['--version']) && hasBin('pdftoppm', ['-v']);
+const execFileP = promisify(execFileCb);
 
-function makeShims() {
-  const dir = mkdtempSync(join(tmpdir(), 'sg-shim-'));
-  const log = join(dir, 'log.txt');
-  writeFileSync(join(dir, 'pdftoppm'), `#!/usr/bin/env node
-const fs = require('fs');
+// Windows will not run a shebang script through execFile (ENOENT / EINVAL). The shims are CommonJS
+// files and are started as `execFile(node, [script, ...args])`, which is the same on every OS.
+const SHIM_SRC = {
+  pdftoppm: `const fs = require('fs');
 const args = process.argv.slice(2);
 if (args.includes('-v') || args.includes('--version')) { console.error('pdftoppm version 0.shim'); process.exit(0); }
 if (process.env.OCR_SHIM_LOG) fs.appendFileSync(process.env.OCR_SHIM_LOG, 'pdftoppm ' + args.join(' ') + '\\n');
@@ -45,9 +46,8 @@ let last = args.includes('-l') ? 1 : 3;
 for (let i = 0; i < args.length; i++) if (args[i] === '-l') last = Math.min(30, Number(args[i + 1]) || 1);
 const prefix = args[args.length - 1];
 for (let i = 1; i <= last; i++) fs.writeFileSync(prefix + '-' + i + '.png', 'png');
-`, { mode: 0o755 });
-  writeFileSync(join(dir, 'tesseract'), `#!/usr/bin/env node
-const fs = require('fs');
+`,
+  tesseract: `const fs = require('fs');
 const args = process.argv.slice(2);
 if (args.includes('--version')) { console.log('tesseract 5.shim'); process.exit(0); }
 if (process.env.OCR_SHIM_LOG) fs.appendFileSync(process.env.OCR_SHIM_LOG, 'tesseract ' + args.join(' ') + '\\n');
@@ -56,10 +56,19 @@ if (sleep) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleep);
 process.stdout.write('level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop\\twidth\\theight\\tconf\\ttext\\n');
 process.stdout.write('5\\t1\\t1\\t1\\t1\\t1\\t0\\t0\\t10\\t10\\t90\\tHello\\n');
 process.stdout.write('5\\t1\\t1\\t1\\t1\\t2\\t20\\t0\\t10\\t10\\t70\\tscanned\\n');
-`, { mode: 0o755 });
+`,
+};
+
+function makeShims() {
+  const dir = mkdtempSync(join(tmpdir(), 'sg-shim-'));
+  const log = join(dir, 'log.txt');
+  writeFileSync(log, '');
+  for (const [name, src] of Object.entries(SHIM_SRC)) writeFileSync(join(dir, `${name}.cjs`), src);
   return { dir, log };
 }
-const shimEnv = (shim, extra = {}) => ({ ...process.env, PATH: `${shim.dir}:${process.env.PATH}`, OCR_SHIM_LOG: shim.log, ...extra });
+const shimEnv = (shim, extra = {}) => ({ ...process.env, OCR_SHIM_LOG: shim.log, OCR_SHIM_DIR: shim.dir, ...extra });
+const shimRun = shim => (bin, args = [], opts = {}) => execFileP(process.execPath, [join(shim.dir, `${bin}.cjs`), ...args], opts);
+const shimOptions = (shim, root, extraEnv = {}) => ({ env: shimEnv(shim, extraEnv), tmpRoot: root, execFile: shimRun(shim) });
 
 function rig(folder, extra = {}) {
   const src = new DocumentsSource({ folder, topic: 'docs', ...extra }, { onError: () => {} });
@@ -121,8 +130,8 @@ test('OCR fallback when OCR is disabled or the binary is missing', async () => {
 
 test('OCR shim reads a scanned page, marks provenance, and deletes its temp dir', async () => {
   const shim = makeShims(), root = tmp();
-  const env = shimEnv(shim);
-  const parsed = await readDocument(blank(1), 'scan.pdf', {}, { ocr: true, ocrOptions: { env, tmpRoot: root } });
+  const ocrOptions = shimOptions(shim, root);
+  const parsed = await readDocument(blank(1), 'scan.pdf', {}, { ocr: true, ocrOptions });
   assert.equal(readdirSync(root).length, 0, 'temp dir is removed after OCR');
   assert.equal(parsed.sections.length, 1);
   assert.match(parsed.sections[0].text, /Hello scanned/);
@@ -132,7 +141,7 @@ test('OCR shim reads a scanned page, marks provenance, and deletes its temp dir'
   assert.doesNotMatch(parsed.notes.join(' '), /which is not included/);
   assert.doesNotMatch(readFileSync(shim.log, 'utf8'), /https?:\/\//, 'OCR is not given a URL');
   const dir = folderWith({ 'scan.pdf': blank(1) });
-  const { g, scan } = rig(dir, { ocr: true, ocrOptions: { env, tmpRoot: root } });
+  const { g, scan } = rig(dir, { ocr: true, ocrOptions });
   await scan();
   const sec = g.nodes('Section').find(s => s.props.source_file === 'scan.pdf');
   assert.equal(sec.props.ocr, true);
@@ -143,7 +152,7 @@ test('OCR shim reads a scanned page, marks provenance, and deletes its temp dir'
 
 test('OCR page cap limits pdftoppm and tesseract to maxOcrPages', async () => {
   const shim = makeShims(), root = tmp();
-  const parsed = await readDocument(blank(3), 'scan.pdf', { maxOcrPages: 1 }, { ocr: true, ocrOptions: { env: shimEnv(shim), tmpRoot: root } });
+  const parsed = await readDocument(blank(3), 'scan.pdf', { maxOcrPages: 1 }, { ocr: true, ocrOptions: shimOptions(shim, root) });
   const log = readFileSync(shim.log, 'utf8');
   const render = log.split('\n').find(l => l.startsWith('pdftoppm '));
   assert.match(render, /(^|\s)-l 1(\s|$)/, 'pdftoppm last page is the cap');
@@ -159,7 +168,7 @@ test('OCR per-page timeout skips the page and still deletes temp files', async (
   const shim = makeShims(), root = tmp();
   const t0 = Date.now();
   const parsed = await readDocument(blank(1), 'scan.pdf', { maxOcrPages: 1, ocrPageTimeoutMs: 400 }, {
-    ocr: true, ocrOptions: { env: shimEnv(shim, { OCR_SHIM_SLEEP_MS: '5000' }), tmpRoot: root },
+    ocr: true, ocrOptions: shimOptions(shim, root, { OCR_SHIM_SLEEP_MS: '5000' }),
   });
   assert.ok(Date.now() - t0 < 3000, `OCR returned in ${Date.now() - t0} ms`);
   assert.match(parsed.notes.join(' '), /timed out/);
@@ -169,12 +178,19 @@ test('OCR per-page timeout skips the page and still deletes temp files', async (
 
 test('STREAMGRAPH_OCR=1 reads a scanned page without an ocr flag', () => {
   const shim = makeShims();
-  const index = fileURLToPath(new URL('../src/documents/index.js', import.meta.url));
-  const fixtures = fileURLToPath(new URL('./fixtures/make-documents.mjs', import.meta.url));
+  const index = pathToFileURL(fileURLToPath(new URL('../src/documents/index.js', import.meta.url))).href;
+  const fixtures = pathToFileURL(fileURLToPath(new URL('./fixtures/make-documents.mjs', import.meta.url))).href;
+  // file:// imports: a raw D:\\ path is not a valid ESM URL on Windows.
   const code = `
+    import { execFile } from 'node:child_process';
+    import { promisify } from 'node:util';
+    import { join } from 'node:path';
     import { readDocument } from ${JSON.stringify(index)};
     import { makePdf } from ${JSON.stringify(fixtures)};
-    const r = await readDocument(makePdf([[]]), 'scan.pdf');
+    const run = promisify(execFile);
+    const dir = process.env.OCR_SHIM_DIR;
+    const execShim = (bin, args, opts) => run(process.execPath, [join(dir, bin + '.cjs'), ...(args || [])], opts);
+    const r = await readDocument(makePdf([[]]), 'scan.pdf', {}, { ocrOptions: { execFile: execShim, env: process.env } });
     const text = (r.sections || []).map(s => s.text).join(' ');
     if (!/Hello scanned/.test(text) || !r.sections.some(s => s.ocr === true)) {
       console.error(JSON.stringify({ text, notes: r.notes }));
@@ -182,7 +198,7 @@ test('STREAMGRAPH_OCR=1 reads a scanned page without an ocr flag', () => {
     }
   `;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
-    env: { ...process.env, STREAMGRAPH_OCR: '1', PATH: `${shim.dir}:${process.env.PATH}`, OCR_SHIM_LOG: shim.log },
+    env: { ...process.env, STREAMGRAPH_OCR: '1', OCR_SHIM_DIR: shim.dir, OCR_SHIM_LOG: shim.log },
     encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)),
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
