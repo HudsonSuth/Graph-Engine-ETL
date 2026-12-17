@@ -18,6 +18,8 @@ export function ruleMatches(r, { subject, action, entity, res, env }) {
   if (!any(r.subjects?.roles, subject.role)) return false;
   if (r.subjects?.users?.length && !r.subjects.users.includes(subject.id)) return false;
   if (r.subjects?.minClearance != null && !(subject.clearance >= r.subjects.minClearance)) return false;
+  if (r.subjects?.tagsAny?.length && !r.subjects.tagsAny.some(t => subject.tags?.includes(t) || subject.compartments?.includes(t))) return false;
+  if (r.subjects?.compartments?.length && !r.subjects.compartments.every(t => subject.compartments?.includes(t) || subject.tags?.includes(t))) return false;
   if (!any(r.actions, action)) return false;
   if (!any(r.resources?.entities, entity)) return false;
   if (r.resources?.tagsAny?.length && !r.resources.tagsAny.some(t => res.tags?.includes(t))) return false;

@@ -70,6 +70,7 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
   sg.server.removeAllListeners('request');
   sg.server.on('request', async (req, res) => {
     const url = new URL(req.url, 'http://x');
+    if (sg.app.auth && await sg.app.auth.guard(req, res, url)) return;
     if (url.pathname.startsWith('/api/explore/') && !ex) { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: 'The explore layer is restarting. Try again in a few seconds.' })); }
     if (!ready && ex?.claims(url.pathname)) {
       const opened = await waitReady();

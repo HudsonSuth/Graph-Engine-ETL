@@ -41,7 +41,9 @@ export class PolicyStore {
     if (!Number.isInteger(u.clearance) || u.clearance < 0 || u.clearance > 3) throw new Error('Clearance is a whole number from 0 to 3.');
     if (!u.role) throw new Error('Pick a role.');
     if (u.id === 'owner' && u.role !== 'admin') throw new Error('The owner always keeps the admin role.');
-    this.g.upsertNode(`${L.user}:${u.id}`, L.user, u.id, { id: u.id, name: u.name || u.id, role: u.role, clearance: u.clearance }); this.#changed();
+    const cur = this.g.getNode(`${L.user}:${u.id}`)?.props;
+    const list = (value, prev) => Array.isArray(value) ? value.map(t => String(t).trim()).filter(Boolean).slice(0, 32) : (prev || []);
+    this.g.upsertNode(`${L.user}:${u.id}`, L.user, u.id, { id: u.id, name: u.name || u.id, role: u.role, clearance: u.clearance, tags: list(u.tags, cur?.tags), compartments: list(u.compartments, cur?.compartments) }); this.#changed();
   }
   deleteUser(id) { if (id === 'owner') throw new Error('The owner cannot be removed.'); this.g.deleteNode(`${L.user}:${id}`); this.#changed(); }
   putRule(r) {
