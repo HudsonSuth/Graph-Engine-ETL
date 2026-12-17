@@ -88,7 +88,8 @@ test('initial /explore document and eager scripts stay within the size budget', 
   const page = await get('/explore', { 'accept-encoding': 'identity' });
   const html = page.body.toString();
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(scripts, ['/explore/boot.js']);
+  assert.deepEqual(scripts, ['/explore/boot.js', '/auth-bar.js']);
+  assert.match(html, /rel="modulepreload" href="\/explore\/explore\.js"/);
   assert.doesNotMatch(html, /maplibre|three-d\.js|\/explore\/map\.js|milsymbol\.js/);
   let raw = page.body.length;
   let gzip = (await get('/explore', { 'accept-encoding': 'gzip' })).body.length;

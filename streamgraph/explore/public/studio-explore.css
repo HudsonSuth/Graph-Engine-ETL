@@ -6,6 +6,7 @@ html.hc *:focus-visible { outline: 3px solid #ffd400 !important; outline-offset:
 body.studio-shell { grid-template: "h h h" 48px "l m r" 1fr "d d d" auto "f f f" 26px / 236px 1fr 280px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
 .studio-shell header { background: var(--c-head); color: var(--c-headtext); border-bottom: 0; }
 .studio-shell header .brand { color: var(--c-headtext); }
+.studio-shell #sg-auth, .studio-shell #sg-auth a { color: #c9d3e0; }
 .studio-shell header .muted { color: #c9d3e0; }
 .studio-shell aside, .studio-shell footer, .studio-shell #x-drawer { background: var(--c-panel); color: var(--c-text); border-color: var(--c-line); }
 .studio-shell #left { border-right: 1px solid var(--c-line); } .studio-shell #right { border-left: 1px solid var(--c-line); }

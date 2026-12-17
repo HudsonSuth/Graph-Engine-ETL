@@ -12,6 +12,7 @@ import { agentsEnabled } from './agents/index.js';
 import { createScheduler } from './agents/schedule.js';
 import { silenceLangChainTracing } from './agents/trace.js';
 import { createStudio } from './studio/api.js';
+import { createAuth } from './auth.js';
 import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
@@ -29,8 +30,8 @@ import { createAlertService } from './alerts.js';
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
-const STATIC = { '/': 'public/index.html', '/sdk/streamgraph.js': 'sdk/js/streamgraph.js', '/advanced': 'public/advanced.html', '/advanced.html': 'public/advanced.html', '/app.js': 'public/app.js', '/style.css': 'public/style.css',
-  '/studio.js': 'public/studio.js', '/studio.css': 'public/studio.css', '/vendor/cytoscape.min.js': 'node_modules/cytoscape/dist/cytoscape.min.js' };
+  const STATIC = { '/': 'public/index.html', '/sdk/streamgraph.js': 'sdk/js/streamgraph.js', '/advanced': 'public/advanced.html', '/advanced.html': 'public/advanced.html', '/app.js': 'public/app.js', '/style.css': 'public/style.css',
+  '/studio.js': 'public/studio.js', '/studio.css': 'public/studio.css', '/auth-bar.js': 'public/auth-bar.js', '/vendor/cytoscape.min.js': 'node_modules/cytoscape/dist/cytoscape.min.js' };
 export const readBody = req => new Promise((r, j) => { const c = []; req.on('data', x => c.push(x)); req.on('end', () => r(Buffer.concat(c))); req.on('error', j); });
 export const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
@@ -96,7 +97,10 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     async startDemo() { if (!app.demo) app.demo = await (await import(pathToFileURL(join(ROOT, 'demo/simulate.js')).href)).setup(app.demoDir); return app.demo; },
   };
   if (demo) await app.startDemo();
-  const studio = await createStudio({ app, dataDir });
+  const auth = await createAuth({ dataDir });
+  app.auth = auth;
+  const studio = await createStudio({ app, dataDir, auth });
+  auth.bindLocalUser(() => studio.engine.subject(studio.ownerId()) || { id: 'owner', name: 'Owner (you)', role: 'admin', clearance: 3 });
   silenceLangChainTracing();
   app.agentScheduler = createScheduler({
     file: app.agentScheduleFile,
@@ -135,6 +139,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       const supplied = req.headers['x-demo-password'] || url.searchParams.get('pw');
       if (supplied !== process.env.DEMO_PASSWORD) { res.writeHead(401, { 'content-type': 'text/plain' }); return res.end('login required: set X-Demo-Password header or ?pw='); }
     }
+    if (await app.auth.guard(req, res, url)) return;
     try {
       if (STATIC[p]) { res.writeHead(200, { 'content-type': MIME[extname(STATIC[p])] || 'text/html' }); return res.end(await readFile(join(ROOT, STATIC[p]))); }
       if (p === '/demo/api/loyalty') return app.demo ? json(res, 200, app.demo.loyalty()) : json(res, 404, { error: 'Demo is not running' });
@@ -350,7 +355,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       json(res, 404, { error: 'not found' });
     } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); }
   });
-  await new Promise((r, j) => { server.once('error', j); server.listen(port, host, r); }); // localhost only by default: there is no login
+  await new Promise((r, j) => { server.once('error', j); server.listen(port, host, r); }); // localhost only unless HOST is set; without OIDC_ISSUER everyone is the Owner
   app.port = server.address().port;
   log?.(`StreamGraph on http://${host.includes(':') ? `[${host}]` : host}:${app.port}${app.demo ? '  (demo simulator on)' : ''}`);
   if (runAtBoot) await app.run('continuous');

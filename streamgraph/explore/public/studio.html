@@ -158,6 +158,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div class="row"><button id="x-rdf-import" title="Add things from a Turtle or N-Triples file (admins)">Import RDF file…</button><input type="file" id="x-rdf-file" accept=".ttl,.nt,text/turtle,application/n-triples" hidden></div><div id="x-rdf-msg" class="muted small"></div></section>
   </div></details>
   <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
+  <span id="sg-auth"></span>
   <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
   <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
 </header>
@@ -261,5 +262,6 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
 </dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script type="module" src="/explore/studio-extras.js"></script>
+<script src="/auth-bar.js"></script>
 </body>
 </html>

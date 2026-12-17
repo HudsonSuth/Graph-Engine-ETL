@@ -57,7 +57,7 @@ const autoItems = body => { // find the list of records inside an API response
   return { rows: [], itemsPath: '' };
 };
 
-export async function createStudio({ app, dataDir }) {
+export async function createStudio({ app, dataDir, auth = null }) {
   await mkdir(join(dataDir, 'uploads'), { recursive: true });
   const wsFile = join(dataDir, 'workspace.json'), secFile = join(dataDir, 'secrets.json');
   let ws = existsSync(wsFile) ? JSON.parse(await readFile(wsFile, 'utf8')) : { name: 'My knowledge graph', sources: [], entities: {}, relationships: [], linked: false, asked: false };
@@ -88,9 +88,29 @@ export async function createStudio({ app, dataDir }) {
   app.onTick = () => { if (app.graph.version === regVer) return; regVer = app.graph.version; try { policy.register(app.graph.schema()); } catch { /* keep the last snapshot */ } };
   const ownerId = () => policy.read().settings.activeUser || 'owner';
   const admin = async who => (await engine.decide({ subject: who.actor, action: 'admin', entity: 'Project', env: { via: 'ui' } })).allow;
+  function headerValue(v) { return String(Array.isArray(v) ? v[0] : v || '').trim(); }
   async function whoIs(req) {
     app.onTick(); // make sure every type and field in the data has a policy entry before deciding
-    const actor = engine.subject(ownerId()), as = req.headers['x-sg-as'];
+    if (auth?.enabled()) {
+      const user = await auth.sessionUser(req);
+      if (!user) throw Object.assign(fail('Sign in required.'), { status: 401 });
+      if (user.role) {
+        try {
+          const cur = engine.subject(user.id);
+          const same = cur && cur.role === user.role && cur.clearance === user.clearance && (cur.name || cur.id) === user.name
+            && JSON.stringify(cur.tags || []) === JSON.stringify(user.tags || [])
+            && JSON.stringify(cur.compartments || []) === JSON.stringify(user.compartments || []);
+          if (!same) policy.putUser({ id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags, compartments: user.compartments });
+        } catch { /* a directory write must not widen what this session can see */ }
+      }
+      const actor = { id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags || [], compartments: user.compartments || [] };
+      const requested = [headerValue(req.headers['x-sg-as']), headerValue(req.headers['x-user'])].filter(v => v && v !== actor.id);
+      if (!requested.length) return { actor, subject: actor };
+      if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
+      const subject = engine.subject(requested[0]); if (!subject) throw fail(`There is no user "${requested[0]}".`);
+      return { actor, subject, testAs: requested[0] };
+    }
+    const actor = engine.subject(ownerId()), as = headerValue(req.headers['x-sg-as']);
     if (!as || as === actor?.id) return { actor, subject: actor };
     if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
     const subject = engine.subject(as); if (!subject) throw fail(`There is no user "${as}".`);
@@ -351,7 +371,9 @@ export async function createStudio({ app, dataDir }) {
     return { users: p.users, rules: p.rules, version: p.version,
       entities: Object.entries(p.entities).filter(([k]) => k !== 'Project').map(([label, a]) => ({ label, ...a, fields: (byEntity[label] || []).sort((x, y) => x.field.localeCompare(y.field)) })),
       settings: { ...settings, opa: { enabled: !!opa?.enabled, url: opa?.url, timeoutMs: opa?.timeoutMs, hasToken: !!opa?.token } }, actions: ACTIONS, audit: engine.audit.slice(0, 40), loadError: engine.loadError || null,
-      note: 'There is no real login yet: everyone using this app on this computer acts as the Owner. "Test as" previews what another user would see. OAuth 2.0 / Keycloak sign-in is the next step.' };
+      note: auth?.enabled()
+        ? 'Sign-in uses OIDC. Admins can preview as another user. The owner always keeps admin, and a rule that would lock the owner out is refused.'
+        : 'There is no real login yet: everyone using this app on this computer acts as the Owner. "Test as" previews what another user would see. OAuth 2.0 / Keycloak sign-in is the next step.' };
   }
   async function matrix(userId) {
     const subject = engine.subject(userId); if (!subject) throw fail(`There is no user "${userId}".`);
