@@ -214,7 +214,11 @@ test('ES256 signature is checked and a tampered signature is rejected', () => {
   const token = `${data}.${Buffer.from(sig).toString('base64url')}`;
   const opts = { issuer: 'http://issuer.example', clientId: 'streamgraph', nonce: 'n', keys: [jwk] };
   assert.equal(verifyIdToken(token, opts).sub, 'a');
-  const flipped = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A');
+  // The last base64url character can be only padding bits, so flipping it sometimes leaves the signature bytes unchanged.
+  const bad = Buffer.from(sig);
+  bad[0] ^= 0xff;
+  const flipped = `${data}.${bad.toString('base64url')}`;
+  assert.notDeepEqual(Buffer.from(flipped.split('.')[2], 'base64url'), sig);
   assert.throws(() => verifyIdToken(flipped, opts), /signature/);
 });
 
