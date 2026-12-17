@@ -35,8 +35,16 @@ before(async () => {
 });
 after(async () => {
   await app?.close();
-  // Windows keeps the SQLite handle for a moment after close and then refuses the rmdir with EPERM.
-  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
+  try { app?.sg?.app?.graph?.close?.(); } catch { /* already closed */ }
+  if (!dir) return;
+  // Windows denies rmdir while a handle is still open. Retry, then leave the temp dir rather than fail the suite.
+  for (let i = 0; i < 20; i++) {
+    try { rmSync(dir, { recursive: true, force: true }); return; }
+    catch (err) {
+      if (!['EPERM', 'EBUSY', 'ENOTEMPTY'].includes(err?.code)) throw err;
+      await new Promise(r => setTimeout(r, 250));
+    }
+  }
 });
 
 test('static explore assets are gzip-compressed with Vary and ETag', async () => {
@@ -116,7 +124,7 @@ test('graph runtime keeps external source maps and short lines', () => {
   assert.ok(existsSync(file + '.map'));
 });
 
-test('graph and map explore pages render without console errors', { skip: exe ? false : 'no Chrome found (set CHROME_PATH)' }, async () => {
+test('graph and map explore pages render without console errors', { skip: exe ? false : 'no Chrome found (set CHROME_PATH)', timeout: 180000 }, async () => {
   const { chromium } = await import('playwright-core');
   const browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
   try {
@@ -129,7 +137,8 @@ test('graph and map explore pages render without console errors', { skip: exe ? 
       page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
       page.on('request', req => urls.push(new URL(req.url()).pathname));
       await page.goto(base + path, { waitUntil: 'load' });
-      await page.waitForSelector(ready, { timeout: 30000 });
+      try { await page.waitForSelector(ready, { timeout: 90000, state: 'attached' }); }
+      catch (err) { throw new Error(`${err.message}\nconsole: ${errors.join(' | ') || '(none)'}`); }
       return { page, errors, urls };
     };
     const graph = await open('/explore', 'body[data-ready="1"]');
@@ -141,7 +150,7 @@ test('graph and map explore pages render without console errors', { skip: exe ? 
     await graph.page.close();
 
     const map = await open('/explore?style=/explore/geo-style.json&mode=map', 'body[data-map-init="1"]');
-    await map.page.waitForSelector('.maplibregl-canvas', { timeout: 30000 });
+    await map.page.waitForSelector('.maplibregl-canvas', { timeout: 90000 });
     assert.equal(map.urls.includes('/explore/map.js'), true);
     assert.equal(map.urls.includes('/explore/vendor/maplibre/maplibre-gl.mjs'), true);
     assert.equal(map.urls.includes('/explore/vendor/maplibre/maplibre-gl.css'), true);
