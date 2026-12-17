@@ -1,4 +1,9 @@
+import '../../explore/kafka/kafkajs-fix.js';
+import kafkajs from 'kafkajs';
 import { guardNeo4jBatch } from '../shacl/batch.js';
+import { KafkaKeyIndex } from './kafka-index.js';
+
+const { Kafka, logLevel } = kafkajs;
 // Live output connectors. Every sink is idempotent (upserts by id), so re-sending a batch after a crash is safe.
 // batch = { run, nodes: [{label,key,props}], edges: [{type,from:{label,key},to:{label,key},props}], delNodes: [{label,key}], delEdges: [...] }
 const q = s => '`' + String(s).replace(/`/g, '``') + '`';
@@ -61,14 +66,21 @@ export class PostgresSink {
 }
 
 // ---- Kafka / Confluent (kafkajs, MIT). Keyed messages; deletes are tombstones, so a compacted topic holds the current graph.
+// The broker cannot list keys, so the sink keeps them in a local index (data/kafka-sink-index.json). sweep(run)
+// tombstones indexed keys that this snapshot did not refresh.
+const nodeKey = n => `${n.label}:${n.key}`;
+const SWEEP_BATCH = 500;
+const chunks = (list, n) => { const out = []; for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); return out; };
 export class KafkaSink {
-  constructor(cfg, { producerFactory } = {}) { this.cfg = cfg; this.producerFactory = producerFactory; }
+  constructor(cfg, { producerFactory, keyIndex, sinkId } = {}) {
+    this.cfg = cfg; this.producerFactory = producerFactory; this.sinkId = sinkId || null;
+    this.index = keyIndex || new KafkaKeyIndex(cfg.indexFile || null);
+  }
   async open() {
     if (this.p) return;
     if (this.producerFactory) this.p = await this.producerFactory(this.cfg);
     else {
-      const { Kafka, logLevel } = await import('kafkajs');
-      this.p = new Kafka({ clientId: 'streamgraph-sync-out', brokers: String(this.cfg.brokers).split(',').map(s => s.trim()), connectionTimeout: 5000, logLevel: logLevel.NOTHING, retry: { retries: 2, initialRetryTime: 300 },
+      this.p = new Kafka({ clientId: 'streamgraph-sync-out', brokers: String(this.cfg.brokers || '').split(',').map(s => s.trim()).filter(Boolean), connectionTimeout: 8000, logLevel: logLevel.NOTHING, retry: { retries: 8, initialRetryTime: 200 },
         ...(this.cfg.password ? { ssl: true, sasl: { mechanism: 'plain', username: this.cfg.user, password: this.cfg.password } } : {}) }).producer({ idempotent: true, maxInFlightRequests: 1 });
     }
     await this.p.connect();
@@ -78,13 +90,34 @@ export class KafkaSink {
     await this.open();
     const m = [
       ...b.delEdges.map(e => ({ key: eid(e), value: null, headers: { kind: 'edge', op: 'delete', type: e.type } })),
-      ...b.delNodes.map(n => ({ key: `${n.label}:${n.key}`, value: null, headers: { kind: 'node', op: 'delete', label: n.label } })),
-      ...b.nodes.map(n => ({ key: `${n.label}:${n.key}`, value: JSON.stringify({ kind: 'node', op: 'upsert', label: n.label, key: n.key, props: n.props }), headers: { kind: 'node', op: 'upsert', label: n.label } })),
+      ...b.delNodes.map(n => ({ key: nodeKey(n), value: null, headers: { kind: 'node', op: 'delete', label: n.label } })),
+      ...b.nodes.map(n => ({ key: nodeKey(n), value: JSON.stringify({ kind: 'node', op: 'upsert', label: n.label, key: n.key, props: n.props }), headers: { kind: 'node', op: 'upsert', label: n.label } })),
       ...b.edges.map(e => ({ key: eid(e), value: JSON.stringify({ kind: 'edge', op: 'upsert', type: e.type, from: e.from, to: e.to, props: e.props }), headers: { kind: 'edge', op: 'upsert', type: e.type } })),
     ];
     if (m.length) await this.p.send({ topic: this.cfg.topic, messages: m, acks: -1 });
+    await this.index.note(this.cfg.topic, {
+      run: b.run,
+      sinkId: this.sinkId,
+      deletes: [...b.delEdges.map(e => ({ key: eid(e) })), ...b.delNodes.map(n => ({ key: nodeKey(n) }))],
+      upserts: [...b.nodes.map(n => ({ key: nodeKey(n), kind: 'node' })), ...b.edges.map(e => ({ key: eid(e), kind: 'edge' }))],
+    });
   }
-  async sweep() { /* Kafka has no "delete what is not here"; see README known gaps */ }
+  async sweep(run) {
+    // SG_KAFKA_SWEEP_IMPL=wrong: DELIBERATELY WRONG. Vanished keys stay on the topic and in the index.
+    // test/wrong-kafka-sweep.test.js must fail when this flag is set.
+    if (process.env.SG_KAFKA_SWEEP_IMPL === 'wrong') return;
+    const gone = await this.index.vanished(this.cfg.topic, run);
+    if (!gone.length) return;
+    await this.open();
+    for (const part of chunks(gone, SWEEP_BATCH)) {
+      await this.p.send({
+        topic: this.cfg.topic,
+        acks: -1,
+        messages: part.map(k => ({ key: k.key, value: null, headers: { kind: k.kind, op: 'delete', sweep: 'vanished' } })),
+      });
+    }
+    await this.index.forget(this.cfg.topic, gone.map(k => k.key));
+  }
   async close() { await this.p?.disconnect(); this.p = null; }
 }
 // ---- Kùzu (MIT, embedded): writes a Cypher-queryable mirror file; see src/kuzu.js

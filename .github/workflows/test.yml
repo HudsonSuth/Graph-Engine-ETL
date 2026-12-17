@@ -156,6 +156,31 @@ jobs:
           OPENSEARCH_URL: http://127.0.0.1:9200
         run: npm run test:opensearch
 
+  redpanda:
+    name: live Redpanda / Kafka
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamgraph
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: streamgraph/package-lock.json
+      - run: npm ci
+      - name: start Redpanda
+        run: docker compose -f docker-compose.redpanda.yml up -d --wait
+      - name: live Kafka tests must run, not skip
+        env:
+          STREAMGRAPH_KAFKA_LIVE: "1"
+          KAFKA_BROKERS: 127.0.0.1:19092
+        run: npm run test:kafka-live
+      - name: stop Redpanda
+        if: always()
+        run: docker compose -f docker-compose.redpanda.yml down
+
   sandbox:
     name: L8 sandbox (Docker, ubuntu-latest)
     runs-on: ubuntu-latest
