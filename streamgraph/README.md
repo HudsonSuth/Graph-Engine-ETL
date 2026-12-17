@@ -124,6 +124,7 @@ How it works:
 - Every graph write is recorded in a change log (`changes` table) with a sequence number. The graph has an epoch id that changes when it is wiped.
 - Each output has a checkpoint `{epoch, seq, run, policy}` saved to `data/sync-checkpoints.json` (written to a temp file and renamed). On restart it carries on from there.
 - A new output, a wiped graph, a gap in the log, or any access-rule change triggers a full snapshot tagged with a run id, followed by a sweep that deletes rows from older runs. So deletes made while the app was down, and data that is no longer allowed, are removed downstream.
+- Kafka has no run-id column. The sink keeps every key it has published in `data/kafka-sink-index.json`, one set of keys per topic (and the sink id that last wrote it). The snapshot sweep sends a tombstone (`value: null`) for each indexed key the new snapshot did not refresh, then drops that key from the index. The file is kept across "Start a new project", so the next send to the same topic can still clear keys published before the reset.
 - Delivery is at least once to idempotent targets: the checkpoint only moves after the target accepts a batch, and every write is an upsert by id. A failing target goes red, keeps its place and catches up when it is back.
 - Data is filtered and masked under the access rules for the "send as" user (default: the built-in Sync-out service, clearance 1). A change the user may not see is sent as a delete.
 - Passwords are stored in `data/secrets.json` only.
@@ -160,6 +161,8 @@ Works the same in PowerShell or cmd with Node 22.5+ (tested target: Node 24.20).
 
 Try the query box: `(c:Customer {tier:"gold"})-[:PLACED]->(o:Order)-[:CONTAINS]->(p:Product)`.
 
+`npm run demo:kafka` is a separate live stream. It needs Redpanda (`npm run redpanda:up`) and publishes a short harbor story (vessels, ports, a call that ends, a vessel that is removed) onto that broker. Explore consumes the topic while the page is open at `http://127.0.0.1:8094/explore`. `npm run demo:kafka:shop` is the shop pipeline in Kafka mode.
+
 ## Pieces
 | Area | What it does |
 |---|---|
@@ -193,6 +196,10 @@ Reset tests (`test/reset.test.js`): localhost binding, GET and unconfirmed POST 
 
 Sync-out tests (`test/syncout.test.js`): PostgreSQL (PGlite) snapshot, update, delete, checkpoint resume after a restart and resync with sweep after a wipe; a failing Kafka target going red and catching up; Kafka tombstones; a fake Neo4j/Memgraph driver (one transaction, MERGE, DETACH DELETE, sweep); denied types not sent and removed downstream after a rule change; and the HTTP API keeping passwords server-side.
 
+Kafka sweep tests (`test/kafka-sweep.test.js`): the key index records a snapshot, an incremental delete drops that key, a wipe or a restart tombstones keys that are gone, two topics stay separate, and a large sweep is sent in batches of 500. `test/wrong-kafka-sweep.test.js` reruns them with `SG_KAFKA_SWEEP_IMPL=wrong` (the sweep drops tombstones for vanished keys) and passes only if they fail. The run is saved in `test-output/wrong-kafka-sweep-run.txt`.
+
+Live Kafka tests (`test/kafka-live.test.js`, `npm run test:kafka-live`) use a real kafkajs consumer and producer against Redpanda: Debezium envelopes and tombstones, the key-indexed sweep, and the ER worker batching a burst into one match call. They skip when `KAFKA_BROKERS` and `STREAMGRAPH_KAFKA_LIVE` are unset, so `npm test` stays offline. `STREAMGRAPH_KAFKA_LIVE=1` fails instead of skipping when nothing is listening. Start the broker with `npm run redpanda:up` (`docker compose -f docker-compose.redpanda.yml up -d --wait`, external listener `127.0.0.1:19092`). CI runs that job on every push and pull request.
+
 Documents tests (`test/documents.test.js`, fixtures from `test/fixtures/make-documents.mjs`, invented content): PDF text, table and metadata; a PDF with no text gets the OCR note; Word sections, table, properties, ignored macros and an outside link never requested (a local server counts hits); .xlsx and .xls sheets with sheet row numbers; CSV; Document/Section/Table/Row nodes and mapped Customers with file, sheet/page and row; re-scan skips unchanged and touched-but-identical files and applies changes by hash, including a row whose ID changed; removed files leave nothing behind; zip bombs (honest, lying about size, inside a workbook), oversize files, the page limit, macro-enabled files, wrong types and DOCTYPE refused; a bad file shown as a Document with its problem while others load; access rules hiding document and provenance fields, pseudonymous keys, and sync-out to PGlite masking and removing a deleted file's rows; the wizard API (upload, preview sentences, save, Explore, search and CSV as the analyst); and reset. `test/wrong-documents.test.js` reruns them with `STREAMGRAPH_DOCS=broken` (drops provenance and ignores removed files) and passes only if they fail. Saved run: `test/broken-documents-run.txt` (5 of 12 fail). Screenshots: `node test/ui-screenshots.mjs http://localhost:8090 documents` writes `screenshots/ui-documents.png` (preview of files, tables and suggestions) and `ui-documents-mapping.png`.
 
 Access tests (`test/abac.test.js`): default deny, clearance below classification with deny-overrides, unknown and unreviewed field masking, a low field passing at clearance 0, an empty snapshot failing closed, immediate policy changes and the cache TTL, the OPA adapter's input shape and failing closed (refused, HTTP 500, undefined, false, hung), the explain trace and audit file, masking in sync-out batches, and enforcement in the app (questions, filters on hidden fields, search, CSV and Cypher export, graph and query API, Test as, admin-only setup, lock-out protection, reset). `test/wrong-abac.test.js` reruns them with `STREAMGRAPH_ABAC=broken` (default-allow, unknown types allowed, unlisted fields not masked) and passes only if they fail. Saved run: `test/broken-abac-run.txt` (6 of 9 fail).
@@ -222,13 +229,12 @@ Plan-L9 tests (`test/l9.test.js`, `npm run test:l9`): A9.1 (tracing off sends no
 
 ## Known gaps
 - The `expect` transform checks per record; batch `expectations` cover counts, uniqueness and previous-run comparisons ([docs/quality-incremental.md](docs/quality-incremental.md)). An expect `stop` prevents subsequent writes but does not roll back earlier ones.
-- Kafka is tested against a fake consumer, not a live broker. The real path uses kafkajs and has not been run against Kafka or Confluent here.
+- The Kafka source and output still have offline fakes for `npm test`. The live kafkajs path (Debezium, tombstones, the key-indexed sweep, ER batching) runs only when a broker is configured (`npm run test:kafka-live`) and in the Redpanda CI job.
 - Postgres CDC is polling on `updated_at`, not logical replication. For WAL-based CDC, point Debezium at Postgres and read its topic with the Kafka source (the Debezium envelope is already handled).
 - Only SQLite, Postgres and PGlite drivers. No Db2, SQL Server, MySQL or Oracle yet.
 - The graph store is a single-process SQLite graph. Pattern queries are simple chains with equality filters, not full Cypher.
 - No real login. Access rules work, but everyone at this computer acts as the Owner, so keep the server on localhost until OAuth is added.
-- Neo4j, Memgraph and Kafka outputs are tested against fakes with the driver surface, and PostgreSQL against embedded PGlite. None has been run against a live server here.
-- The Kafka output has no sweep: after a wipe or a rule change it re-sends everything and sends tombstones for denied items, but it can't delete keys that are gone from the graph while the app was down. Use a fresh topic after a reset.
+- Neo4j has a live Community job for the wiki and retrieval tests. OpenSearch has a live job. Kafka sync-out and the Kafka source have a live Redpanda job. Memgraph is still tested against a fake Bolt driver, and PostgreSQL sync-out against embedded PGlite.
 - Sync-out sends in the app process every second; there is no separate worker or back-pressure beyond batches of 500.
 - An empty field list hides every field even from clearance 3. PR #2 let clearance 3 through first; this is stricter on purpose.
 - Relationship (edge) types get default attributes (level 0, no tags) when first seen; tag them on the Access rules screen if they are sensitive.
@@ -250,7 +256,7 @@ The platform sequence (object sets, geo/time indexes, ontology roles, pack layou
 1. OAuth 2.0 and Keycloak: put the API behind OIDC (for example `openid-client`, MIT) with Keycloak as the issuer, and map its roles and a clearance claim onto the access-rules users.
 2. Further vector stores. L4 writes `embed` vectors to OpenSearch and L5 retrieves them together with the graph text search. A second index such as sqlite-vec is not built.
 3. MySQL, SQL Server and Oracle drivers (mysql2 MIT, tedious MIT, oracledb Apache-2.0).
-4. Live integration tests for the outputs with Redpanda, Neo4j, Memgraph and Postgres in CI, and a Kafka sweep via a key index.
+4. Live integration tests for the Memgraph and Postgres outputs in CI. Redpanda covers the Kafka source and the Kafka output, including the key-index sweep.
 5. Logical replication CDC with `pg-logical-replication` (MIT) or Debezium.
 6. Print or export flow diagrams as SVG or PNG.
 

@@ -3,12 +3,14 @@
 import { readFile, writeFile, rename, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { carryMarkings } from '../markings.js';
+import { KafkaKeyIndex } from './kafka-index.js';
 import { SINKS } from './sinks.js';
 
 const ek = e => `${e.type}|${e.from?.label}:${e.from?.key}|${e.to?.label}:${e.to?.key}`;
 export class SyncOut {
-  constructor({ graph, engine, checkpointFile, secret = () => '', factories = {}, intervalMs = 1000, batchSize = 500 }) {
+  constructor({ graph, engine, checkpointFile, secret = () => '', factories = {}, intervalMs = 1000, batchSize = 500, kafkaIndexFile = null, keyIndex = null }) {
     Object.assign(this, { graph, engine, checkpointFile, secret, factories, intervalMs, batchSize });
+    this.keyIndex = keyIndex || new KafkaKeyIndex(kafkaIndexFile);
     this.sinks = []; this.adapters = new Map(); this.cp = {}; this.busy = false; this.timer = null; this.writes = 0;
   }
   async load() { if (this.checkpointFile && existsSync(this.checkpointFile)) try { this.cp = JSON.parse(await readFile(this.checkpointFile, 'utf8')); } catch { this.cp = {}; } }
@@ -36,7 +38,7 @@ export class SyncOut {
     if (!this.adapters.has(s.id)) {
       const K = SINKS[s.kind]; if (!K) throw new Error(`Unknown output type ${s.kind}`);
       const cfg = { ...s.settings, password: this.secret(s.id) || undefined };
-      this.adapters.set(s.id, new K(cfg, { ...(this.factories[s.kind] || {}), engine: this.engine, sinkUser: s.asUser }));
+      this.adapters.set(s.id, new K(cfg, { ...(this.factories[s.kind] || {}), engine: this.engine, sinkUser: s.asUser, keyIndex: this.keyIndex, sinkId: s.id }));
     }
     return this.adapters.get(s.id);
   }
