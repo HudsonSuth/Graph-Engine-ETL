@@ -44,6 +44,8 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     <section><h2>Questions</h2>
       <div class="row"><button id="x-open-query" title="Build a question with menus; shows the Cypher it runs">Query builder…</button><button id="x-caption" title="Write a one-paragraph caption of what is on screen">Caption this view</button></div>
       <label class="small" title="Off by default. Built-in rules run in the browser's server process with no internet and no paid service.">Plain-English questions <select id="x-nl-provider"><option value="off">Off</option><option value="rules">On (built-in rules, no internet)</option></select></label>
+      <label class="small" title="Turn the question into one read-only Cypher query. The server checks it against the live schema and your access rules before it runs."><input type="checkbox" id="x-nl-cypher"> Natural language to Cypher</label>
+      <label class="small" title="A remote model only receives the schema you are allowed to see, and only after you allow export."><input type="checkbox" id="x-nl-cypher-remote"> Allow a remote model to read this schema</label>
       <div id="x-nl-note" class="muted small"></div>
     </section>
   </div></details>
@@ -198,6 +200,11 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 steps</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Show only these</button><button id="bulk-paths" title="G" hidden>Routes</button><button id="bulk-analyze" title="Run the chosen measure on the selection">Measure</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">fetch:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="steps" aria-label="Steps"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch around the selection with these settings">Fetch</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
+  <div id="x-nl-cypher-bar" hidden>
+    <div class="row"><b>Read-only Cypher</b><button type="button" id="x-nl-cypher-copy">Copy</button><button type="button" id="x-nl-cypher-close" class="close" aria-label="Close">✕</button></div>
+    <pre id="x-nl-cypher-text" class="cypher"></pre>
+    <div id="x-nl-cypher-warn" class="muted small"></div>
+  </div>
   <div id="x-caption-bar" hidden role="status" aria-live="polite"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
 <aside id="right" aria-label="Details"><h2>Details</h2><div id="details"></div>
