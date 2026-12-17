@@ -84,13 +84,13 @@ Kafka on Windows is community-supported. If the broker misbehaves (log-cleaner f
 
 Deleting a topic on a Windows broker can crash it. Kafka renames the log directory to `*-delete` and Windows returns `AccessDeniedException` when a file in that directory is still open. After that, every log directory fails to load and the broker exits. StreamGraph never deletes topics: it creates `graph.changes`, `graph.state`, `graph.commands`, `graph.command-results` and `graph.dlq` if they are missing, and it leaves them in place. Do not run `kafka-topics --delete` against a broker that is also serving this app on Windows.
 
-**Option B: Redpanda.** It is a single binary, but there is no native Windows build: run `rpk container` under WSL2, or install the Linux binary inside WSL2, then point `KAFKA_BROKERS` at `localhost:9092`. The app only uses the Kafka protocol (transactions included), which Redpanda supports.
+**Option B: Redpanda.** From `streamgraph/`, `npm run redpanda:up` (or `docker compose -f docker-compose.redpanda.yml up -d --wait`) starts one broker and publishes `127.0.0.1:19092`. There is no native Windows build: run that compose file under WSL2 or Docker Desktop. The app only uses the Kafka protocol (transactions included), which Redpanda supports. `KAFKA_BROKERS=127.0.0.1:19092 npm run test:kafka-live` is the live suite. `npm run demo:kafka` publishes a short harbor story onto that broker and opens Explore on it.
 
 ### 2. Run Explore in kafka mode
 
 ```powershell
-$env:KAFKA_BROKERS = 'localhost:9092'
-npm run demo:kafka                     # = node explore\combined.js demo\flow.json --demo --run --kafka  (topics are created on first start)
+$env:KAFKA_BROKERS = 'localhost:9092'   # 127.0.0.1:19092 after npm run redpanda:up
+npm run demo:kafka:shop                # = node explore\combined.js demo\flow.json --demo --run --kafka  (topics are created on first start)
 # a second read replica of the same graph, on another port with its own consumer group:
 $env:EXPLORE_INSTANCE_ID = 'replica-2'; node explore\combined.js --kafka --port 8081
 ```
@@ -135,7 +135,7 @@ This is an optional Apache Flink 2.2.1 job. It reads `graph.changes` and writes 
 npm run flink:setup      # once: Flink 2.2.1 + Kafka connector + JSON Schema validator into explore\flink\.runtime (checksums verified);
                          #       downloads Temurin JDK 21 there too if no Java 17+ is on PATH / JAVA_HOME (~600 MB total)
 npm run flink:build      # only if explore\flink\build\graph-processor.jar is missing or you edited the Java source (needs a JDK)
-npm run demo:flink       # = demo:kafka + the processor (EXPLORE_PROCESSOR=1 or "processor": {"enabled": true} does the same)
+npm run demo:flink       # shop demo in kafka mode, plus the processor (EXPLORE_PROCESSOR=1 or "processor": {"enabled": true} does the same)
 ```
 
 * **What you see in Explore.** Open http://localhost:8080/explore and find the "Stream metrics" panel in the left bar.

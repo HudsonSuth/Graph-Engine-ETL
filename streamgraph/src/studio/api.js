@@ -24,7 +24,7 @@ import { cypherFor } from '../graph.js';
 import { createHarness } from '../llm/harness.js';
 import { allowRemoteFromEnv, assertLoopbackUrl } from '../rdf/endpoint.js';
 
-const KEEP_ON_RESET = new Set(['workspace.json', 'secrets.json', 'models.json', 'model-prices.json', 'models.probe.json']); // model registry survives a project reset, like outputs
+const KEEP_ON_RESET = new Set(['workspace.json', 'secrets.json', 'models.json', 'model-prices.json', 'models.probe.json', 'kafka-sink-index.json']); // model registry survives a project reset, like outputs. The Kafka key index survives so the next snapshot can still tombstone keys published before the reset.
 const KINDS = ['csv', 'json', 'api', 'database', 'stream', 'documents'];
 const slug = s => String(s || 'source').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30) || 'source';
 const hidden = k => k.startsWith('_src_');
@@ -67,7 +67,7 @@ export async function createStudio({ app, dataDir }) {
   const engine = new AbacEngine(policy, { auditFile: join(dataDir, 'audit.ndjson') });
   // Bring-your-own-model harness (phase L1): data/models.json (fresh install = local Ollama only), keys via keyRef only.
   const llm = createHarness({ dataDir, secret: id => secrets[id], engine, emit: (t, d) => app.broadcast?.(t, d) });
-  const syncout = new SyncOut({ graph: app.graph, engine, checkpointFile: join(dataDir, 'sync-checkpoints.json'), secret: id => secrets[`sink_${id}`], factories: app.sinkFactories || {}, intervalMs: app.syncIntervalMs || 1000 });
+  const syncout = new SyncOut({ graph: app.graph, engine, checkpointFile: join(dataDir, 'sync-checkpoints.json'), kafkaIndexFile: join(dataDir, 'kafka-sink-index.json'), secret: id => secrets[`sink_${id}`], factories: app.sinkFactories || {}, intervalMs: app.syncIntervalMs || 1000 });
   ws.sinks ??= [];
   await syncout.load(); await syncout.configure(ws.sinks); syncout.start();
   // Search (OpenSearch when an OpenSearch output is set up, else the built-in search); access-filtered, see src/search/service.js
