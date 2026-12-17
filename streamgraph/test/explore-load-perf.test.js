@@ -35,7 +35,8 @@ before(async () => {
 });
 after(async () => {
   await app?.close();
-  if (dir) rmSync(dir, { recursive: true, force: true });
+  // Windows keeps the SQLite handle for a moment after close and then refuses the rmdir with EPERM.
+  if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 });
 });
 
 test('static explore assets are gzip-compressed with Vary and ETag', async () => {
