@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../client/boot.js"],
+  "sourcesContent": ["// First script on /explore. Paints the shell, then loads the graph runtime.\n// MapLibre, the layout worker and the 3D view are separate requests.\nawait new Promise(resolve => requestAnimationFrame(resolve));\nconst runtime = '/explore/explore.js';\nawait import(/* @vite-ignore */ runtime);\n"],
+  "mappings": "AAEA,MAAM,IAAI,QAAQA,GAAW,sBAAsBA,CAAO,CAAC,EAC3D,IAAMC,EAAU,sBAChB,MAAM,OAA0BA",
+  "names": ["resolve", "runtime"]
+}

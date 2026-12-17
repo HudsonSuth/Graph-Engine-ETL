@@ -1,7 +1,9 @@
 // Bundles the browser client (main + layout worker) into explore/public with esbuild (MIT).
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-const common = { bundle: true, format: 'esm', target: 'es2022', minify: process.env.NOMIN ? false : true, sourcemap: true, logLevel: 'info', legalComments: 'linked' };
+// lineLimit keeps Firefox from stalling on 100 KB minified lines (Ryzen 3 / 8 GB class machines).
+const common = { bundle: true, format: 'esm', target: 'es2022', minify: process.env.NOMIN ? false : true, sourcemap: true, logLevel: 'info', legalComments: 'linked', lineLimit: 1000 };
+await build({ ...common, entryPoints: [fileURLToPath(new URL('../client/boot.js', import.meta.url))], outfile: fileURLToPath(new URL('../public/boot.js', import.meta.url)) });
 await build({ ...common, entryPoints: [fileURLToPath(new URL('../client/main.js', import.meta.url))], outfile: fileURLToPath(new URL('../public/explore.js', import.meta.url)) });
 await build({ ...common, entryPoints: [fileURLToPath(new URL('../client/layout.worker.js', import.meta.url))], outfile: fileURLToPath(new URL('../public/layout.worker.js', import.meta.url)) });
 // Phase 2 (SPEC §24.2): force-directed edge bundling worker
