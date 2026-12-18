@@ -319,9 +319,17 @@ function updateLegend() {
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 // ---------------------------------------------------------------- layout (worker + animation) §9
-const worker = new Worker('/explore/layout.worker.js', { type: 'module' });
+// The worker pulls in graphology and force-atlas. Start it on the first layout, not during page boot
+// (an empty graph and map mode never need it).
+let worker = null;
+function layoutWorker() {
+  if (worker) return worker;
+  worker = new Worker('/explore/layout.worker.js', { type: 'module' });
+  worker.onmessage = onLayoutMessage;
+  return worker;
+}
 let runId = 0, runNodes = null, layoutT0 = 0; const layoutWaiters = [];
-worker.onmessage = ({ data: m }) => {
+function onLayoutMessage({ data: m }) {
   if (m.type === 'error') return toast('Layout error: ' + m.message);
   if (m.runId !== runId || !runNodes) return;
   // large graphs: show intermediate force frames at most every 750 ms (each frame re-uploads every position to the GPU)
@@ -332,7 +340,7 @@ worker.onmessage = ({ data: m }) => {
   setStatus('layout', m.done ? `${S.layout.kind} ${Math.round(m.ms)} ms${m.watchdog ? ' (watchdog stop)' : ''}` : `${S.layout.kind} ${Math.round(m.progress * 100)}%`);
   if (S.scale) { SC.progress('layout', m.done ? false : m.progress, `Layout (${S.layout.kind})`); if (m.done) { S.scale.lastLayout = { kind: S.layout.kind, ms: m.ms, nodes: runNodes.length }; setTimeout(() => SC.onLayoutDone(), (S.layout.animate ? S.layout.durationMs : 0) + 30); } }
   if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; S.metrics.layoutDone = true; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
-};
+}
 function runLayout({ full = false } = {}) {
   // Map mode draws from lat/lon. Starting the force worker here only steals CPU from the first map paint.
   if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; return; }
@@ -356,7 +364,7 @@ function runLayout({ full = false } = {}) {
   const prev = {}; for (const id of visible) { const a = graph.getNodeAttributes(id); if (Number.isFinite(a.x) && a.placed !== false) prev[id] = [a.x, a.y]; }
   const kind = incremental ? 'force' : S.layout.kind; // incremental placement always uses stable local relaxation
   runNodes = visible; runId++; layoutT0 = performance.now();
-  worker.postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental, groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
+  layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental, groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
   S.newNodes.clear();
 }
 let incTimer = null;
@@ -967,9 +975,25 @@ function mapStatus() {
   $('#map-status').textContent = `${st.points.toLocaleString()} on map · ${st.links.toLocaleString()} links${st.grid.kind !== 'none' ? ` · ${st.cells.toLocaleString()} ${st.grid.kind.toUpperCase()} cells` : ''} · basemap ${st.basemap}${st.fellBack ? ' (online style unreachable)' : ''}`;
   refreshLayerChrome();
 }
+function ensureMapCss() {
+  let link = document.querySelector('link[data-map-css]');
+  if (!link) {
+    link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = '/explore/vendor/maplibre/maplibre-gl.css';
+    link.dataset.mapCss = '1';
+    document.head.append(link);
+  }
+  if (link.sheet) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    link.addEventListener('load', () => resolve(), { once: true });
+    link.addEventListener('error', () => reject(new Error('map stylesheet failed')), { once: true });
+  });
+}
 async function ensureMap() {
   if (S.map.view) return S.map.view;
   return (S.map.loading ||= (async () => {
+    await ensureMapCss();
     S.map.config ||= await api('/api/explore/geo/config');
     const mapUrl = '/explore/map.js'; const { createMap } = await import(/* @vite-ignore */ mapUrl);
     const v = await createMap({ container: $('#map'), config: S.map.config, basemap: params.get('basemap') || S.map.basemap || S.map.config.basemap, projection: S.map.projection, webgl: S.map.webgl !== false, colors: MAP_COLORS[S.theme] || MAP_COLORS.dark,
@@ -1581,11 +1605,14 @@ window.__explore.setMapMode = setMapMode; window.__explore.setGrid = setGrid; wi
 Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
 
 (async function main() {
+  // Style and the scope config are independent. Fetch them together so the renderer wait is one round trip.
+  const coreP = api('/api/explore/core/config').catch(() => null);
   await loadStyle();
+  await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
   createRenderer(); bind();
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
-  const coreCfg = await api('/api/explore/core/config').catch(() => null);
+  const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
   // Phase 2 scale and readability (SPEC §24): semantic zoom, bundling, loaded/total badge, progress bar, cost estimates
   SC.installScale({ config: coreCfg, S, graph, api, toast, setStatus, applyVisibility, addItems, animateTo, renderer: () => renderer, core: CL });
@@ -1603,18 +1630,21 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   if (S.scale.mode === 'on' || (S.scale.mode === 'auto' && (S.core.scope === 'focus' || graph.order > S.scale.autoAbove))) await SC.loadOverview();
   SC.updateBadge(); if (S.scale.bundle.on) SC.setBundle(true);
   initProcessor().catch(e => console.warn('processor overlay', e));
-  await initEr().catch(e => console.warn('entity resolution', e));
+  initEr().catch(e => console.warn('entity resolution', e));
   requestAnimationFrame(frame);
   // first useful frame: the frame after the snapshot is styled and drawn (page clock, ms since navigation start)
   requestAnimationFrame(() => requestAnimationFrame(() => { S.metrics.firstFrameAt = performance.now(); }));
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
+  // Alert history and the model catalog are not needed for the first graph frame.
+  requestAnimationFrame(() => {
+    installAlerts({ $, toast, ensureMap, setMapMode, mapView: () => S.map.view, send: sendJson });
+    const openModelsClick = () => openModels(false);
+    const brain = $('#models-brain'); if (brain) brain.onclick = openModelsClick;
+    const layersModels = $('#models-layers'); if (layersModels) layersModels.onclick = openModelsClick;
+    const modelsClose = $('#models-close'); if (modelsClose) modelsClose.onclick = () => $('#models-dialog')?.close?.();
+    loadModelCatalog();
+  });
   await initMap().catch(e => console.warn('map', e)); document.body.dataset.mapInit = '1';
-  installAlerts({ $, toast, ensureMap, setMapMode, mapView: () => S.map.view, send: sendJson });
-  const openModelsClick = () => openModels(false);
-  const brain = $('#models-brain'); if (brain) brain.onclick = openModelsClick;
-  const layersModels = $('#models-layers'); if (layersModels) layersModels.onclick = openModelsClick;
-  const modelsClose = $('#models-close'); if (modelsClose) modelsClose.onclick = () => $('#models-dialog')?.close?.();
-  loadModelCatalog();
   await initViews(); document.body.dataset.viewsReady = '1';
 })().catch(e => { console.error(e); toast('Failed to start: ' + e.message); });

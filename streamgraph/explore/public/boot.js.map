@@ -1,0 +1,7 @@
+{
+  "version": 3,
+  "sources": ["../client/boot.js"],
+  "sourcesContent": ["// First script on /explore. Paints the shell, then loads the graph runtime.\n// MapLibre, the layout worker and the 3D view are separate requests.\n// Headless Chrome can withhold animation frames, so a short timer starts the runtime anyway.\nawait new Promise(resolve => {\n  let settled = false;\n  const finish = () => { if (!settled) { settled = true; resolve(); } };\n  requestAnimationFrame(finish);\n  setTimeout(finish, 50);\n});\nconst runtime = '/explore/explore.js';\nawait import(/* @vite-ignore */ runtime);\n"],
+  "mappings": "AAGA,MAAM,IAAI,QAAQA,GAAW,CAC3B,IAAIC,EAAU,GACRC,EAAS,IAAM,CAAOD,IAAWA,EAAU,GAAMD,EAAQ,EAAK,EACpE,sBAAsBE,CAAM,EAC5B,WAAWA,EAAQ,EAAE,CACvB,CAAC,EACD,IAAMC,EAAU,sBAChB,MAAM,OAA0BA",
+  "names": ["resolve", "settled", "finish", "runtime"]
+}

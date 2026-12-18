@@ -1,6 +1,7 @@
 // Explore layer wiring: service + ingest + StreamGraph adapter + connectors + HTTP API + delta log + ABAC guard.
 import { readFile } from 'node:fs/promises';
-import { existsSync, readFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdirSync, writeFileSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { validateBenchResult, benchFileName } from '../shared/bench-schema.js';
 import { join, dirname, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -26,8 +27,10 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 // 22 ms / 203 KB for gzip level 6). Static files are compressed once and cached, so they can spend a bit more.
 const COMPRESS_MIN = 1024;
 const ENC_PREF = { br: 3, gzip: 2, deflate: 1, identity: 0, '*': 0 };
+// SG_EXPLORE_PERF_IMPL=wrong turns compression and validators off so the load-perf suite fails closed.
+const perfWrong = () => process.env.SG_EXPLORE_PERF_IMPL === 'wrong';
 function pickEncoding(header, size) {
-  if (!header || size < COMPRESS_MIN) return null;
+  if (perfWrong() || !header || size < COMPRESS_MIN) return null;
   let best = null, bestQ = -1, bestPref = -1;
   for (const part of String(header).split(',')) {
     const bits = part.trim().split(';').map(s => s.trim()).filter(Boolean);
@@ -49,14 +52,22 @@ function compressBuffer(buf, enc, fast) {
   if (enc === 'deflate') return deflateSync(buf, { level: fast ? 1 : 6 });
   throw new Error(`unsupported content-encoding ${enc}`);
 }
-const staticCompressed = new Map();
+// Static bytes keyed by path. Compressed copies are kept so the first (and every) page load does not
+// run zlib on the request path. The ABAC filter must see plaintext JSON, so API bodies are compressed
+// only after that filter rewrites them (see finishJson / filterResponse).
+const staticFiles = new Map();
+function finishJson(res, code, raw, writeHead, end) {
+  const enc = pickEncoding(res.req?.headers?.['accept-encoding'], raw.length);
+  if (!enc) { writeHead(code, { 'content-type': 'application/json' }); return end(raw); }
+  const body = compressBuffer(raw, enc, true);
+  writeHead(code, { 'content-type': 'application/json', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': body.length });
+  return end(body);
+}
 function json(res, code, obj) {
   const raw = Buffer.from(JSON.stringify(obj));
-  const enc = pickEncoding(res.req?.headers?.['accept-encoding'], raw.length);
-  if (!enc) { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(raw); }
-  const body = compressBuffer(raw, enc, true);
-  res.writeHead(code, { 'content-type': 'application/json', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': body.length });
-  res.end(body);
+  // filterResponse parses the body. Hand it plaintext and let it compress the filtered result.
+  if (res._sgDeferCompress) { res.writeHead(code, { 'content-type': 'application/json' }); return res.end(raw); }
+  return finishJson(res, code, raw, (c, h) => res.writeHead(c, h), b => res.end(b));
 }
 const readBody = req => new Promise((r, j) => { const c = []; let n = 0; req.on('data', x => { n += x.length; if (n > 16e6) { j(new Error('body too large')); req.destroy(); } else c.push(x); }); req.on('end', () => r(Buffer.concat(c))); req.on('error', j); });
 
@@ -272,8 +283,10 @@ export async function createExplore({ graph = null, studio = null, config = load
         return json(res, 200, { metrics, alerts: ex.processor.store.alerts({ limit: 200 }).filter(a => visible.has(a.nodeId)), stats: ex.processor.stats() });
       }
       if (p.startsWith('/api/explore/er/')) { // entity resolution (SPEC §21.6): same access filtering as the MCP tools
-        if (!ex.er && !config.er?.enabled) return json(res, 404, { error: 'entity resolution disabled (explore.config.json er.enabled)' });
         const who = { principal: config.principal, actAs: config.uiActAs || null }, q = url.searchParams;
+        // 200 when disabled so the first paint does not log a failed startup fetch. Other ER routes stay closed.
+        if (p === '/api/explore/er/stats' && !ex.er && !config.er?.enabled) return json(res, 200, { enabled: false });
+        if (!ex.er && !config.er?.enabled) return json(res, 404, { error: 'entity resolution disabled (explore.config.json er.enabled)' });
         if (p === '/api/explore/er/stats') return json(res, 200, ex.er ? ex.er.stats() : { enabled: true, engine: null });
         if (p === '/api/explore/er/entity') { const r = await ex.erQueries.resolveEntity(q.get('id') || '', who); return json(res, r.error ? 404 : 200, r); }
         if (p === '/api/explore/er/why') { const r = await ex.erQueries.whyMatched(q.get('a') || '', q.get('b') || undefined, who); return json(res, r.error ? 404 : 200, r); }
@@ -346,10 +359,11 @@ export async function createExplore({ graph = null, studio = null, config = load
     return als.run({ subjectId, who }, () => inner(req, res, url));
   };
   function filterResponse(res, subjectId, onJson) {
+    res._sgDeferCompress = true;
     const W = res.write.bind(res), E = res.end.bind(res), H = res.writeHead.bind(res), eg = v => ex.access.egress(v, subjectId);
-    let type = '', code = 200, head = {}, chain = Promise.resolve(), buf = '', sse = ''; const jb = [];
+    let type = '', code = 200, chain = Promise.resolve(), buf = '', sse = ''; const jb = [];
     const line = async l => { if (!l.trim()) return l; let v; try { v = await eg(JSON.parse(l)); } catch { return null; } return v === DROP ? null : JSON.stringify(v); };
-    res.writeHead = (c, h = {}) => { code = c; head = h; type = String(h['content-type'] || ''); if (type.startsWith('application/json')) return res; return H(c, h); };
+    res.writeHead = (c, h = {}) => { code = c; type = String(h['content-type'] || ''); if (type.startsWith('application/json')) return res; return H(c, h); };
     res.write = chunk => {
       const s = String(chunk);
       if (type.startsWith('application/json')) { jb.push(s); return true; }
@@ -370,8 +384,9 @@ export async function createExplore({ graph = null, studio = null, config = load
         if (!type.startsWith('application/json')) return E();
         let v; try { v = await eg(JSON.parse(jb.join('') || 'null')); } catch { v = DROP; }
         if (v !== DROP) onJson?.(v);
-        const out = v === DROP ? JSON.stringify({ error: 'not found or not visible' }) : JSON.stringify(v);
-        H(v === DROP ? 404 : code, { ...head, 'content-type': 'application/json' }); E(out);
+        const out = Buffer.from(v === DROP ? JSON.stringify({ error: 'not found or not visible' }) : JSON.stringify(v));
+        // Compress the filtered plaintext. The previous content-length belonged to a different body.
+        finishJson(res, v === DROP ? 404 : code, out, H, E);
       });
       return res;
     };
@@ -394,6 +409,7 @@ export async function createExplore({ graph = null, studio = null, config = load
     res.end();
   }
   ex.close = async (o = {}) => { ex.extra?.close(); if (ex.ownHistory) ex.history?.close(); ex.adapter?.stop(); await ex.adapter?.flush().catch(() => {}); await ex.er?.close(o); await ex.processor?.close(o); await ex.kafka?.close(o); for (const c of ex.mcpClients) await c.close?.(); for (const s of [...service.sessions.keys()]) service.closeSession(s); };
+  warmStatic();
   return ex;
 }
 // ---------------------------------------------------------------- map viewer config (SPEC §22.2)
@@ -442,16 +458,51 @@ async function serveIcon(res, p, url, config) {
   return json(res, 404, { error: `no icon ${m[3]} in ${m[1]}` });
 }
 const COMPRESSIBLE = new Set(['.html', '.js', '.mjs', '.css', '.json', '.map', '.svg', '.geojson']);
+const STATIC_CACHE = 'public, max-age=0, must-revalidate';
+function loadStatic(f) {
+  const st = statSync(f);
+  let hit = staticFiles.get(f);
+  if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit;
+  const raw = readFileSync(f);
+  hit = { mtimeMs: st.mtimeMs, size: st.size, raw, hash: createHash('sha1').update(raw).digest('base64url'), encodings: new Map() };
+  staticFiles.set(f, hit);
+  return hit;
+}
+function encodedStatic(hit, enc) {
+  let body = hit.encodings.get(enc);
+  if (!body) { body = compressBuffer(hit.raw, enc, false); hit.encodings.set(enc, body); }
+  return body;
+}
+function etagMatches(header, etag) {
+  if (!header) return false;
+  return String(header).split(',').some(part => part.trim() === etag);
+}
 async function sendFile(res, f) {
   const type = MIME[extname(f)] || 'application/octet-stream';
-  const raw = await readFile(f);
-  const enc = COMPRESSIBLE.has(extname(f)) ? pickEncoding(res.req?.headers?.['accept-encoding'], raw.length) : null;
-  if (!enc) { res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }); return res.end(raw); }
-  const key = `${f}\0${enc}`;
-  let hit = staticCompressed.get(key);
-  if (!hit || hit.rawLength !== raw.length) { hit = { rawLength: raw.length, body: compressBuffer(raw, enc, false) }; staticCompressed.set(key, hit); }
-  res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache', 'content-encoding': enc, vary: 'Accept-Encoding', 'content-length': hit.body.length });
-  res.end(hit.body);
+  const hit = loadStatic(f);
+  if (perfWrong()) { res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }); return res.end(hit.raw); }
+  const enc = COMPRESSIBLE.has(extname(f)) ? pickEncoding(res.req?.headers?.['accept-encoding'], hit.raw.length) : null;
+  const etag = `"${hit.hash}${enc ? '-' + enc : ''}"`;
+  const headers = { 'content-type': type, 'cache-control': STATIC_CACHE, etag, vary: 'Accept-Encoding' };
+  if (etagMatches(res.req?.headers?.['if-none-match'], etag)) { res.writeHead(304, headers); return res.end(); }
+  if (!enc) { res.writeHead(200, { ...headers, 'content-length': hit.raw.length }); return res.end(hit.raw); }
+  const body = encodedStatic(hit, enc);
+  res.writeHead(200, { ...headers, 'content-encoding': enc, 'content-length': body.length });
+  res.end(body);
+}
+const WARM_FILES = ['index.html', 'explore.css', 'explore.js', 'boot.js', 'layout.worker.js', 'map.js', 'vendor/maplibre/maplibre-gl.css', 'vendor/maplibre/maplibre-gl.mjs'];
+let warmed = false;
+function warmStatic() {
+  if (warmed || perfWrong()) return;
+  warmed = true;
+  queueMicrotask(() => {
+    for (const name of WARM_FILES) {
+      const f = join(PUBLIC, name);
+      if (!existsSync(f)) continue;
+      const hit = loadStatic(f);
+      if (COMPRESSIBLE.has(extname(f))) for (const enc of ['gzip', 'br']) encodedStatic(hit, enc);
+    }
+  });
 }
 
 async function makeConnector(c, ex) {
