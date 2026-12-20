@@ -1107,16 +1107,16 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
       members.push({ id, x: box.x + box.w / 2, y: box.y + box.h / 2, w: box.w, h: box.h });
     }
     for (const group of communityBoxes(members, S.communityResult.values)) {
-      ctx.fillStyle = 'rgba(78, 121, 167, 0.10)';
-      ctx.strokeStyle = 'rgba(78, 121, 167, 0.45)';
-      ctx.lineWidth = 1;
-      ctx.fillRect(group.x, group.y, group.w, group.h);
-      ctx.strokeRect(group.x + 0.5, group.y + 0.5, group.w - 1, group.h - 1);
-      ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
-      ctx.font = '11px system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(`${group.label} (${group.count})`, group.x + 4, group.y + 12);
-      ctx.textAlign = 'center';
+      const hull = group.hull?.length ? group.hull : [{ x: group.x, y: group.y }, { x: group.x + group.w, y: group.y }, { x: group.x + group.w, y: group.y + group.h }, { x: group.x, y: group.y + group.h }];
+      ctx.beginPath();
+      ctx.moveTo(hull[0].x, hull[0].y);
+      for (let i = 1; i < hull.length; i++) ctx.lineTo(hull[i].x, hull[i].y);
+      ctx.closePath();
+      ctx.fillStyle = group.colour + '33';
+      ctx.strokeStyle = group.colour;
+      ctx.lineWidth = 2;
+      ctx.fill();
+      ctx.stroke();
     }
   }
   if (overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind)) {
@@ -1153,6 +1153,29 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);
     }
     ctx.restore();
+  }
+  if (S.communityGroups !== false && S.communityResult?.values) {
+    const members = [];
+    for (const [id, rec] of plan.nodes) {
+      const box = rec.block || rec.box; if (!box) continue;
+      members.push({ id, x: box.x + box.w / 2, y: box.y + box.h / 2, w: box.w, h: box.h });
+    }
+    for (const group of communityBoxes(members, S.communityResult.values)) {
+      const caption = `${group.label} · ${group.count}`;
+      const cx = group.hull?.length ? group.hull.reduce((sum, point) => sum + point.x, 0) / group.hull.length : group.x + group.w / 2;
+      const cy = group.hull?.length ? group.hull.reduce((sum, point) => sum + point.y, 0) / group.hull.length : group.y + group.h / 2;
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const width = ctx.measureText(caption).width;
+      ctx.fillStyle = S.style?.colors?.panel || '#FFFFFF';
+      ctx.fillRect(cx - width / 2 - 5, cy - 9, width + 10, 18);
+      ctx.strokeStyle = group.colour;
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(cx - width / 2 - 4.5, cy - 8.5, width + 9, 17);
+      ctx.fillStyle = group.colour;
+      ctx.fillText(caption, cx, cy);
+    }
   }
   for (const [id, rec] of plan.edges) {
     if (!rec.show) continue;

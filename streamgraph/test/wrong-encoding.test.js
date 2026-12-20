@@ -13,6 +13,8 @@ test('encoding suite fails when opacity, border weight, or community groups do n
   assert.notEqual(result.status, 0, 'suite must fail with ENCODING_IMPL=wrong');
   const out = `${result.stdout}\n${result.stderr}`;
   assert.match(out, /✖ [^\n]*opacity rises/);
+  assert.match(out, /✖ [^\n]*readable floor/);
   assert.match(out, /✖ [^\n]*border weight rises/);
   assert.match(out, /✖ [^\n]*Louvain communities/);
+  assert.match(out, /✖ [^\n]*distinct colours and labels/);
 });
