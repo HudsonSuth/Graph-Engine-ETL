@@ -13,6 +13,7 @@ import { loadMaritimeGraph } from '../eval/maritime.js';
 import { setup as setupShop } from '../../demo/simulate.js';
 import { readFixtureFiles } from '../../explore/demos/registry-sanctions/build-graph.mjs';
 import { loadParsed, materialize } from '../../explore/demos/registry-sanctions/model.mjs';
+import { loadFiboGraphStore } from '../../explore/demos/fibo/graph.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const DEMO = join(ROOT, 'demo');
@@ -104,9 +105,11 @@ export async function loadSeededDemo(name) {
     }
     case 'sanctions':
       return { graph: await loadSanctionsSeed(), tbox: 'sanctions', include: () => true };
+    case 'fibo':
+      return { graph: loadFiboGraphStore().graph, tbox: 'fibo', include: () => true };
     default: {
       const unexpected = name;
-      throw new Error(`Unknown demo ${unexpected}. Use maritime, shop or sanctions.`);
+      throw new Error(`Unknown demo ${unexpected}. Use maritime, shop, sanctions or fibo.`);
     }
   }
 }

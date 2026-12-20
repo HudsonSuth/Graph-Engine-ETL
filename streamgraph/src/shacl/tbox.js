@@ -4,7 +4,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { generateShapes } from 'jsonld-from-schema';
 
-export const TBOX_IDS = ['maritime', 'shop', 'sanctions'];
+export const TBOX_IDS = ['maritime', 'shop', 'sanctions', 'fibo'];
 export const TBOX_PATH = new URL('../../ontology/maritime.schema.json', import.meta.url);
 export const VOCAB = 'https://streamgraph.local/kb/maritime#';
 export const WIKI_CLASS_DIR = new URL('../../demo/wiki/maritime-kb/Ontologies/Maritime/Classes/', import.meta.url);
@@ -110,6 +110,9 @@ export function resolveTbox({ option, env = process.env, flowName } = {}) {
     case 'sanctions':
     case 'registry-sanctions':
       return 'sanctions';
+    case 'fibo':
+    case 'fibo-financial':
+      return 'fibo';
     default:
       return null;
   }

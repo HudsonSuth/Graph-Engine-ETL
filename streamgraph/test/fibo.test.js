@@ -1,0 +1,113 @@
+// FIBO financial demo: load, ownership, FIBO types, provenance, SHACL, RDF export.
+// STREAMGRAPH_FIBO=wrong drops ownership links, FIBO types, and license/provenance.
+// test/wrong-fibo.test.js requires this file to fail then.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { attachShacl } from '../src/shacl/gate.js';
+import { auditGraph } from '../src/shacl/validate.js';
+import { loadTboxSchema, resolveTbox } from '../src/shacl/tbox.js';
+import { exportGraph, queryTriples } from '../src/rdf/layer.js';
+import { fieldIri, relIri } from '../src/rdf/terms.js';
+import {
+  FIBO, buildFiboGraph, classIriFor, loadFiboGraphStore, loadManifest, ownershipLinks, relIrisFor,
+} from '../explore/demos/fibo/graph.js';
+import { startFiboDemo } from '../explore/demos/fibo/run.js';
+
+const CITI = 'LegalEntity:CitigroupInc-US-DE';
+const CITICORP = 'LegalEntity:CiticorpLLC-US-DE';
+const CITIBANK = 'LegalEntity:CitibankNA-US-DE';
+
+test('FIBO demo loads legal entities, identifiers, and ownership', () => {
+  const g = buildFiboGraph();
+  assert.ok(g.nodes.length >= 40, `expected a demo-sized graph, got ${g.nodes.length} nodes`);
+  const byId = new Map(g.nodes.map(n => [n.id, n]));
+  assert.equal(byId.get(CITI)?.label, 'LegalEntity');
+  assert.equal(byId.get(CITICORP)?.label, 'LegalEntity');
+  assert.equal(byId.get(CITIBANK)?.label, 'LegalEntity');
+  assert.match(byId.get(CITI).props.name, /Citigroup/i);
+  const owns = g.links.filter(l => l.type === 'owns');
+  assert.ok(owns.some(l => l.from === CITI && l.to === CITICORP), 'Citigroup owns Citicorp');
+  assert.ok(owns.some(l => l.from === CITICORP && l.to === CITIBANK), 'Citicorp owns Citibank');
+  assert.ok(g.links.some(l => l.type === 'has_subsidiary' && l.from === CITI), 'Citigroup has a subsidiary link');
+  assert.ok(ownershipLinks(g).length >= 8, 'ownership/control links are present');
+  const leis = g.nodes.filter(n => n.label === 'Identifier' && n.props.scheme === 'lei');
+  assert.ok(leis.some(n => n.props.value === '6SHGI4ZSSLCXXQSBB395'), 'Citigroup LEI is an identifier node');
+  assert.ok(g.links.some(l => l.type === 'identified_by' && l.from === CITI), 'Citigroup is identified by an identifier');
+  assert.ok(g.nodes.some(n => n.label === 'Security'), 'listed shares from FIBO equities examples are loaded');
+  assert.ok(g.nodes.some(n => n.id === 'LegalEntity:gleif:549300WRCUOJHM095L81'), 'GLEIF-only Citifinancial entity is loaded');
+});
+
+test('loaded nodes map to FIBO types and keep license provenance', () => {
+  const g = buildFiboGraph();
+  const citi = g.nodes.find(n => n.id === CITI);
+  assert.equal(citi.props.fiboType, 'ForProfitCorporation');
+  assert.ok(citi.props.fiboIri.includes('ForProfitCorporation') || citi.props.fiboIri.includes('fibo'));
+  const lei = g.nodes.find(n => n.label === 'Identifier' && n.props.value === '6SHGI4ZSSLCXXQSBB395');
+  assert.equal(lei.props.fiboType, 'LegalEntityIdentifier');
+  assert.equal(lei.props.fiboIri, FIBO.LegalEntityIdentifier);
+  for (const n of g.nodes) {
+    assert.ok(n.props.fiboType, `${n.id} is missing fiboType`);
+    assert.ok(n.props.license, `${n.id} is missing license`);
+    assert.ok(n.props.retrieved, `${n.id} is missing retrieved`);
+    assert.ok(n.props.source, `${n.id} is missing source`);
+    assert.ok(Array.isArray(n.props.provenance) && n.props.provenance.length, `${n.id} is missing provenance`);
+    for (const p of n.props.provenance) {
+      assert.ok(p.license, `${n.id} provenance is missing license`);
+      assert.ok(p.retrieved, `${n.id} provenance is missing retrieved`);
+      assert.ok(p.url, `${n.id} provenance is missing url`);
+    }
+  }
+  const manifest = loadManifest();
+  assert.equal(manifest.retrieved, '2026-12-20');
+  assert.ok(manifest.sources.every(s => s.license && s.url && s.retrieved));
+  assert.equal(manifest.sources.find(s => s.id === 'fibo').license, 'MIT');
+  assert.equal(manifest.sources.find(s => s.id === 'gleif').license, 'CC0 1.0');
+});
+
+test('FIBO TBox SHACL audit reports zero violations on the loaded demo', async () => {
+  assert.equal(resolveTbox({ option: 'fibo' }), 'fibo');
+  const schema = loadTboxSchema('fibo');
+  assert.equal(schema.version, '1.0.0');
+  const { graph } = loadFiboGraphStore();
+  await attachShacl(graph, { tbox: 'fibo', mode: 'strict', log: () => {} });
+  const violations = await auditGraph(graph, 'fibo');
+  assert.equal(violations.length, 0, violations.slice(0, 5).map(v => v.message).join('; '));
+});
+
+test('JSON-LD export keeps ownership edges, FIBO types, and provenance', async () => {
+  const { graph } = loadFiboGraphStore();
+  const exported = await exportGraph(graph, {
+    format: 'jsonld',
+    classIri: classIriFor,
+    relIris: relIrisFor,
+  });
+  assert.match(exported.text, /Citigroup/);
+  const turtle = await exportGraph(graph, { format: 'turtle', classIri: classIriFor, relIris: relIrisFor });
+  assert.ok(queryTriples(turtle.triples, { predicate: relIri('owns') }).length >= 2);
+  assert.ok(queryTriples(turtle.triples, { predicate: FIBO.hasSubsidiary }).length >= 1);
+  assert.ok(queryTriples(turtle.triples, { object: FIBO.LegalEntity }).length >= 1);
+  assert.ok(queryTriples(turtle.triples, { predicate: fieldIri('license') }).length >= 1);
+  assert.ok(queryTriples(turtle.triples, { predicate: fieldIri('fiboType') }).length >= 1);
+  assert.ok(graph.nodes().length > 0);
+});
+
+test('demo runner binds to loopback and serves Explore', { timeout: 60000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sg-fibo-'));
+  const app = await startFiboDemo({ port: 0, dataDir: dir, log: () => {} });
+  try {
+    assert.equal(app.validation.violations.length, 0);
+    const explore = await fetch(`http://127.0.0.1:${app.port}/explore?style=/explore/fibo-style.json`);
+    assert.equal(explore.status, 200);
+    const html = await explore.text();
+    assert.match(html, /explore/i);
+    const rdf = await fetch(`http://127.0.0.1:${app.port}/api/explore/x/rdf?format=jsonld`);
+    assert.equal(rdf.status, 200);
+    const body = await rdf.text();
+    assert.match(body, /LegalEntity|Citigroup|urn:streamgraph/);
+  } finally {
+    await app.close();
+  }
+});

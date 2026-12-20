@@ -1,5 +1,5 @@
 // Print a strict SHACL audit of one seeded demo. Does not open a socket.
-//   node src/shacl/report.js --demo maritime|shop|sanctions
+//   node src/shacl/report.js --demo maritime|shop|sanctions|fibo
 import { auditGraph, slimViolation } from './validate.js';
 import { loadSeededDemo } from './demos.js';
 
@@ -10,7 +10,7 @@ function arg(name) {
 
 const demo = arg('--demo');
 if (!demo) {
-  console.error('Usage: node src/shacl/report.js --demo maritime|shop|sanctions');
+  console.error('Usage: node src/shacl/report.js --demo maritime|shop|sanctions|fibo');
   process.exit(2);
 }
 const { graph, tbox, include } = await loadSeededDemo(demo);

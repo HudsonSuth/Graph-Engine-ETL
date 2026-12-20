@@ -1,0 +1,125 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://streamgraph.local/ontology/fibo/1.0.0",
+  "title": "FIBO financial demo TBox",
+  "description": "Nodes and edges written by explore/demos/fibo from FIBO EXMP individuals (MIT) and a small GLEIF LEI slice (CC0). Class and property IRIs point at FIBO and Commons terms. Provenance fields stay on the records so a loaded graph can be checked for license and retrieval date.",
+  "version": "1.0.0",
+  "x-jsonld": {
+    "@vocab": "https://streamgraph.local/kb/fibo#",
+    "@prefixes": {
+      "fibo": "https://streamgraph.local/kb/fibo#",
+      "fibo-be-le-lp": "https://spec.edmcouncil.org/fibo/ontology/BE/LegalEntities/LegalPersons/",
+      "fibo-be-le-lei": "https://spec.edmcouncil.org/fibo/ontology/BE/LegalEntities/LEIEntities/",
+      "fibo-be-oac-cctl": "https://spec.edmcouncil.org/fibo/ontology/BE/OwnershipAndControl/CorporateControl/",
+      "fibo-fnd-rel-rel": "https://spec.edmcouncil.org/fibo/ontology/FND/Relations/Relations/",
+      "cmns-id": "https://www.omg.org/spec/Commons/Identifiers/"
+    }
+  },
+  "x-edges": [
+    { "type": "has_subsidiary", "from": ["LegalEntity", "FunctionalEntity"], "to": ["LegalEntity", "FunctionalEntity"] },
+    { "type": "owns", "from": "LegalEntity", "to": "LegalEntity", "props": { "percentage": { "type": "number" } } },
+    { "type": "has_owning_entity", "from": "Ownership", "to": "LegalEntity" },
+    { "type": "has_owned_entity", "from": "Ownership", "to": "LegalEntity" },
+    { "type": "identified_by", "from": ["LegalEntity", "FunctionalEntity", "Security"], "to": "Identifier" },
+    { "type": "identifies", "from": "Identifier", "to": ["LegalEntity", "FunctionalEntity", "Security"] },
+    { "type": "played_by", "from": "FunctionalEntity", "to": "LegalEntity" },
+    { "type": "issued_by", "from": "Security", "to": ["FunctionalEntity", "LegalEntity"] }
+  ],
+  "$defs": {
+    "LegalEntity": {
+      "type": "object",
+      "title": "LegalEntity",
+      "description": "A legal person from FIBO EXMP or a GLEIF LEI record. Maps to fibo-be-le-lp:LegalEntity.",
+      "x-jsonld": { "@type": "fibo-be-le-lp:LegalEntity" },
+      "required": ["name", "fiboType", "license", "retrieved", "source"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo-fnd-rel-rel:hasLegalName" } },
+        "legalName": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo-fnd-rel-rel:hasLegalName" } },
+        "fiboType": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:fiboType" } },
+        "fiboIri": { "type": "string", "x-jsonld": { "@id": "fibo:fiboIri" } },
+        "jurisdiction": { "type": "string", "x-jsonld": { "@id": "fibo:jurisdiction" } },
+        "nativeIri": { "type": "string", "x-jsonld": { "@id": "fibo:nativeIri" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:source" } },
+        "license": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:license" } },
+        "retrieved": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:retrieved" } },
+        "source_url": { "type": "string", "x-jsonld": { "@id": "fibo:sourceUrl" } },
+        "source_file": { "type": "string", "x-jsonld": { "@id": "fibo:sourceFile" } }
+      }
+    },
+    "FunctionalEntity": {
+      "type": "object",
+      "title": "FunctionalEntity",
+      "description": "A FIBO functional entity such as a financial holding company or share issuer, played by a legal entity.",
+      "x-jsonld": { "@type": "fibo:FunctionalEntity" },
+      "required": ["name", "fiboType", "license", "retrieved", "source"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:name" } },
+        "fiboType": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:fiboType" } },
+        "fiboIri": { "type": "string", "x-jsonld": { "@id": "fibo:fiboIri" } },
+        "nativeIri": { "type": "string", "x-jsonld": { "@id": "fibo:nativeIri" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:source" } },
+        "license": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:license" } },
+        "retrieved": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:retrieved" } },
+        "source_url": { "type": "string", "x-jsonld": { "@id": "fibo:sourceUrl" } },
+        "source_file": { "type": "string", "x-jsonld": { "@id": "fibo:sourceFile" } }
+      }
+    },
+    "Identifier": {
+      "type": "object",
+      "title": "Identifier",
+      "description": "An LEI, registration number, RSSD, RTN, FIGI, or FISN from the FIBO examples or GLEIF.",
+      "x-jsonld": { "@type": "cmns-id:Identifier" },
+      "required": ["name", "scheme", "value", "fiboType", "license", "retrieved", "source"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:name" } },
+        "scheme": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:scheme" } },
+        "value": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:value" } },
+        "fiboType": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:fiboType" } },
+        "fiboIri": { "type": "string", "x-jsonld": { "@id": "fibo:fiboIri" } },
+        "nativeIri": { "type": "string", "x-jsonld": { "@id": "fibo:nativeIri" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:source" } },
+        "license": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:license" } },
+        "retrieved": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:retrieved" } },
+        "source_url": { "type": "string", "x-jsonld": { "@id": "fibo:sourceUrl" } },
+        "source_file": { "type": "string", "x-jsonld": { "@id": "fibo:sourceFile" } }
+      }
+    },
+    "Ownership": {
+      "type": "object",
+      "title": "Ownership",
+      "description": "A FIBO ownership situation, typically DirectConsolidation, with owning and owned legal entities.",
+      "x-jsonld": { "@type": "fibo:Ownership" },
+      "required": ["name", "fiboType", "license", "retrieved", "source"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:name" } },
+        "percentage": { "type": "number", "x-jsonld": { "@id": "fibo-be-le-lei:hasOwnershipPercentage" } },
+        "fiboType": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:fiboType" } },
+        "fiboIri": { "type": "string", "x-jsonld": { "@id": "fibo:fiboIri" } },
+        "nativeIri": { "type": "string", "x-jsonld": { "@id": "fibo:nativeIri" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:source" } },
+        "license": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:license" } },
+        "retrieved": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:retrieved" } },
+        "source_url": { "type": "string", "x-jsonld": { "@id": "fibo:sourceUrl" } },
+        "source_file": { "type": "string", "x-jsonld": { "@id": "fibo:sourceFile" } }
+      }
+    },
+    "Security": {
+      "type": "object",
+      "title": "Security",
+      "description": "A listed share from the FIBO equities examples.",
+      "x-jsonld": { "@type": "fibo:Security" },
+      "required": ["name", "fiboType", "license", "retrieved", "source"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:name" } },
+        "fiboType": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:fiboType" } },
+        "fiboIri": { "type": "string", "x-jsonld": { "@id": "fibo:fiboIri" } },
+        "nativeIri": { "type": "string", "x-jsonld": { "@id": "fibo:nativeIri" } },
+        "source": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:source" } },
+        "license": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:license" } },
+        "retrieved": { "type": "string", "minLength": 1, "x-jsonld": { "@id": "fibo:retrieved" } },
+        "source_url": { "type": "string", "x-jsonld": { "@id": "fibo:sourceUrl" } },
+        "source_file": { "type": "string", "x-jsonld": { "@id": "fibo:sourceFile" } }
+      }
+    }
+  }
+}
