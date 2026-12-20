@@ -100,8 +100,45 @@ export function routeSlope(source, target, { sourceRadius = 0, targetRadius = 0,
   return [a, { x: a.x + dir * s, y: a.y }, { x: b.x - dir * s, y: b.y }, b];
 }
 
+function facingPorts(aBox, bBox, vertical) {
+  const ac = boxCenter(aBox), bc = boxCenter(bBox);
+  if (vertical) {
+    const down = bc.y >= ac.y;
+    return {
+      a: { x: ac.x, y: down ? aBox.y + aBox.h : aBox.y, side: down ? 's' : 'n' },
+      b: { x: bc.x, y: down ? bBox.y : bBox.y + bBox.h, side: down ? 'n' : 's' },
+    };
+  }
+  const right = bc.x >= ac.x;
+  return {
+    a: { x: right ? aBox.x + aBox.w : aBox.x, y: ac.y, side: right ? 'e' : 'w' },
+    b: { x: right ? bBox.x : bBox.x + bBox.w, y: bc.y, side: right ? 'w' : 'e' },
+  };
+}
+
+/**
+ * Hierarchy bus route: the parent drops to a shared channel, the channel runs across,
+ * and a short stub drops into the child. Siblings that share a rank reuse the same
+ * channel, so the drawing reads as one horizontal bus with vertical drops.
+ */
+export function routeHierarchyBus(source, target, options = {}) {
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  const vertical = options.orientation !== 'left' && options.orientation !== 'right';
+  const { a, b } = facingPorts(aBox, bBox, vertical);
+  const aStub = stubFrom(a);
+  const bStub = stubFrom(b);
+  if (vertical) {
+    const busY = channelY(aBox, bBox, aStub, bStub);
+    return simplify([a, aStub, { x: aStub.x, y: busY }, { x: bStub.x, y: busY }, bStub, b]);
+  }
+  const busX = channelX(aBox, bBox, aStub, bStub);
+  return simplify([a, aStub, { x: busX, y: aStub.y }, { x: busX, y: bStub.y }, bStub, b]);
+}
+
 /** Orthogonal polyline: every segment is horizontal or vertical, with a stub off each block. */
 export function routeOrthogonal(source, target, options = {}) {
+  if (options.layoutKind === 'hierarchy') return routeHierarchyBus(source, target, options);
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
   const a = rectPort(aBox, boxCenter(bBox));

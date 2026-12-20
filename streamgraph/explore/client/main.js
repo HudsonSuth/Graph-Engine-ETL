@@ -781,7 +781,7 @@ function drawConnector(ctx, edge, rounded) {
   const color = edge.highlight ? (S.style?.colors?.hover || '#D97706') : (edge.color || S.style?.colors?.link || '#7A869B');
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = Math.max(1.4, edge.width || 1.4);
+  ctx.lineWidth = Math.max(1.15, edge.width || 1.15);
   ctx.lineJoin = 'miter';
   ctx.lineCap = 'butt';
   if (edge.dashed) ctx.setLineDash([7, 5]);
