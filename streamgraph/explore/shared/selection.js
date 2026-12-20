@@ -6,6 +6,21 @@ export function linkedRows(items = [], selectedIds = []) {
   return items.map(item => ({ ...item, selected: ENV_WRONG ? false : selected.has(item.id) }));
 }
 
+/** One tree host. A wrong build draws the tree in both the inspector and the designer side. */
+export function treePlacement({ linkedView = '', designerTree = false } = {}) {
+  const wantsTree = linkedView === 'tree' || designerTree;
+  if (ENV_WRONG) return { linked: wantsTree, designer: wantsTree };
+  return { linked: wantsTree, designer: false };
+}
+
+/** Neighbours of one tree branch. A node already on the path is shown but not expanded. */
+export function branchChildren(neighbours, nodeId, path = []) {
+  const children = neighbours.get(nodeId) || [];
+  if (ENV_WRONG) return { alreadyShown: false, children: path.length ? [] : children };
+  if (path.includes(nodeId)) return { alreadyShown: true, children: [] };
+  return { alreadyShown: false, children };
+}
+
 /** Group visible nodes by type, then list each node's neighbours. A wrong build leaves the tree empty. */
 export function graphTree(nodes = [], links = []) {
   if (ENV_WRONG) return [];

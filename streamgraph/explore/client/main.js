@@ -16,7 +16,7 @@ import { bundledViewportPaths } from '../shared/bundling.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
-import { graphTree, inspectorFields, linkedRows, markTreeSelection } from '../shared/selection.js';
+import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
@@ -656,30 +656,68 @@ function treeIsOpen(key, fallback) {
   if (!S.treeOpen) S.treeOpen = new Map();
   return S.treeOpen.has(key) ? S.treeOpen.get(key) : fallback;
 }
+function neighbourMap() {
+  const map = new Map(visibleNodeRows().map(row => [row.id, []]));
+  const byId = new Map(visibleNodeRows().map(row => [row.id, row]));
+  for (const link of visibleLinks()) {
+    if (!map.has(link.source) || !map.has(link.target) || link.source === link.target) continue;
+    map.get(link.source).push({ id: link.target, label: byId.get(link.target).label, type: byId.get(link.target).type, rel: link.type || '' });
+    map.get(link.target).push({ id: link.source, label: byId.get(link.source).label, type: byId.get(link.source).type, rel: link.type || '' });
+  }
+  for (const list of map.values()) list.sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+  return map;
+}
+function treeBranchHtml(node, path, neighbours, selected) {
+  const branch = branchChildren(neighbours, node.id, path);
+  const label = `${esc(node.label)}${node.rel ? ` <span class="muted">${esc(node.rel)}</span>` : ''}${branch.alreadyShown ? ' <span class="muted">already shown</span>' : ''}`;
+  const rowClass = selected.has(node.id) ? 'selected' : '';
+  if (branch.alreadyShown || !branch.children.length) {
+    return `<li class="${rowClass}"><button type="button" data-id="${esc(node.id)}">${label}</button></li>`;
+  }
+  const key = `branch:${[...path, node.id].join('/')}`;
+  const open = treeIsOpen(key, false) || selected.has(node.id);
+  const kids = open ? branch.children.map(child => treeBranchHtml(child, [...path, node.id], neighbours, selected)).join('') : '';
+  return `<li class="${rowClass}"><details data-tree="${esc(key)}"${open ? ' open' : ''}><summary><button type="button" data-id="${esc(node.id)}">${label}</button></summary>${kids ? `<ul>${kids}</ul>` : ''}</details></li>`;
+}
 function dataTreeHtml() {
   const groups = markTreeSelection(graphTree(visibleNodeRows(), visibleLinks()), [...S.selected]);
-  const selected = [...S.selected][0];
+  const neighbours = neighbourMap();
+  const selected = new Set(S.selected);
   return groups.map(group => {
     const typeKey = `type:${group.type}`;
-    const open = treeIsOpen(typeKey, true) || group.nodes.some(node => node.selected || node.children.some(child => child.id === selected));
-    return `<details data-tree="${esc(typeKey)}"${open ? ' open' : ''}><summary>${esc(group.type)} (${group.nodes.length})</summary><ul>${group.nodes.map(node => {
-      const nodeKey = `node:${node.id}`;
-      const nodeOpen = treeIsOpen(nodeKey, false) || node.selected;
-      const kids = node.children.map(child => `<li class="${child.selected ? 'selected' : ''}"><button type="button" data-id="${esc(child.id)}">${esc(child.label)}${child.rel ? ` <span class="muted">${esc(child.rel)}</span>` : ''}</button></li>`).join('');
-      return `<li class="${node.selected ? 'selected' : ''}"><details data-tree="${esc(nodeKey)}"${nodeOpen ? ' open' : ''}><summary><button type="button" data-id="${esc(node.id)}">${esc(node.label)}</button></summary>${kids ? `<ul>${kids}</ul>` : ''}</details></li>`;
-    }).join('')}</ul></details>`;
+    const open = treeIsOpen(typeKey, true) || group.nodes.some(node => selected.has(node.id) || node.children.some(child => selected.has(child.id)));
+    return `<details data-tree="${esc(typeKey)}"${open ? ' open' : ''}><summary>${esc(group.type)} (${group.nodes.length})</summary><ul>${group.nodes.map(node => treeBranchHtml({ ...node, rel: '' }, [], neighbours, selected)).join('')}</ul></details>`;
   }).join('') || '<p class="muted small">Nothing visible.</p>';
+}
+function showDataTree() {
+  const place = treePlacement({ linkedView: 'tree', designerTree: true });
+  if (place.linked) renderLinkedView('tree');
+  const side = $('#designer-side');
+  if (!place.designer && side && !side.hidden && $('#designer-side-title')?.textContent === 'Tree') {
+    side.hidden = true;
+    document.body.classList.remove('designer-open');
+  }
+  $('#linked-view')?.scrollIntoView({ block: 'nearest' });
 }
 function bindDataTree(root) {
   for (const details of root.querySelectorAll('details[data-tree]')) {
-    details.addEventListener('toggle', () => { if (!S.treeOpen) S.treeOpen = new Map(); S.treeOpen.set(details.dataset.tree, details.open); });
+    details.addEventListener('toggle', () => {
+      if (!S.treeOpen) S.treeOpen = new Map();
+      S.treeOpen.set(details.dataset.tree, details.open);
+      if (details.open && details.dataset.tree.startsWith('branch:') && !details.querySelector(':scope > ul')) {
+        const host = details.closest('#linked-view, #designer-side-body');
+        if (S.linkedView === 'tree') renderLinkedView('tree');
+        else if (host) { host.innerHTML = dataTreeHtml(); bindDataTree(host); for (const button of host.querySelectorAll('button[data-id]')) button.onclick = () => select(button.dataset.id); }
+      }
+    });
   }
   root.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
 }
 function syncLinkedSelection() {
   if (S.linkedView) renderLinkedView(S.linkedView);
   const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
-  if (side && !side.hidden && (title === 'Tree' || title === 'Table')) renderDesignerSide(title.toLowerCase());
+  if (side && !side.hidden && title === 'Table') renderDesignerSide('table');
+  if (side && !side.hidden && title === 'Tree') showDataTree();
 }
 function showDetails() {
   queueMicrotask(erDetails);
@@ -763,8 +801,8 @@ function renderDesignerSide(kind) {
   if (kind === 'table') {
     body.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${visible.map(id => `<tr class="${S.selected.has(id) ? 'selected' : ''}"><td><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></td><td>${graph.getNodeAttribute(id, 'nodeType') || ''}</td></tr>`).join('')}</tbody></table>`;
   } else if (kind === 'tree') {
-    body.innerHTML = dataTreeHtml();
-    bindDataTree(body);
+    showDataTree();
+    return;
   } else {
     const rows = chartCounts(visible.map(id => graph.getNodeAttribute(id, 'item')));
     const max = Math.max(1, ...rows.map(r => r[1]));
@@ -803,7 +841,7 @@ function bindDesigner() {
   };
   $('#dz-tag-filter').onchange = e => { S.designer.tagFilter = e.target.value; saveDesigner(); applyVisibility(); };
   $('#dz-chart').onclick = () => renderDesignerSide('chart');
-  $('#dz-tree').onclick = () => renderDesignerSide('tree');
+  $('#dz-tree').onclick = () => showDataTree();
   $('#dz-table').onclick = () => {
     const studioTable = document.querySelector('#x-drawer .dtabs button[data-d="table"]');
     if (studioTable) studioTable.click();
@@ -814,7 +852,7 @@ function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
-  $('#view-tree').onclick = () => renderLinkedView(S.linkedView === 'tree' ? '' : 'tree');
+  $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
