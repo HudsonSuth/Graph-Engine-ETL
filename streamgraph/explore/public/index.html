@@ -17,6 +17,8 @@
   <div id="view-mode" class="seg" role="group" aria-label="View mode"><button data-m="graph" class="on" title="Graph view">Graph</button><button data-m="map" title="Map view: nodes with a position on a base map">Map</button><button data-m="split" title="Graph and map side by side, selection synced">Split</button></div>
   <label>Layout <select id="layout-kind" aria-label="Layout kind"></select></label>
   <button id="relayout" title="Full relayout">Relayout</button>
+  <button type="button" id="view-tree" title="Tree of visible nodes">Tree</button>
+  <button type="button" id="view-table" title="Table of visible nodes">Table</button>
   <button id="theme" aria-label="Toggle theme"></button>
   <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
   <span class="seg" role="group" aria-label="Selection tools"><button data-tool="lasso" title="Lasso select (L): drag around nodes; Shift adds, Alt removes">Lasso</button><button data-tool="box" title="Box select (B): drag a rectangle; Shift adds, Alt removes">Box</button></span>
@@ -179,7 +181,7 @@
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
-<aside id="right"><h2>Details</h2><div id="details"></div></aside>
+<aside id="right"><h2>Inspector</h2><div id="linked-view" hidden></div><div id="details"></div></aside>
 <footer><span id="counts"></span><span id="scope-badge" hidden></span><span id="perf-badge" title="Loaded in the browser vs total the server holds (that you may see)"></span><span id="perf"></span><span id="status"></span></footer>
 <dialog id="cost-dialog"><form method="dialog"><h2>This may take a while</h2><p id="cost-text"></p><p id="cost-basis" class="muted small"></p><div class="row"><button value="run" id="cost-run">Run anyway</button><button value="cancel" id="cost-cancel">Cancel</button></div></form></dialog>
 <dialog id="help-dialog"><form method="dialog"><h2>Keyboard shortcuts</h2><table id="help-list"></table><div class="row"><button value="close">Close</button></div></form></dialog>

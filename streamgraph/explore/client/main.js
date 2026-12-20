@@ -16,6 +16,7 @@ import { bundledViewportPaths } from '../shared/bundling.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
+import { inspectorFields, linkedRows } from '../shared/selection.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
@@ -245,7 +246,7 @@ function createRenderer() {
       nodes: {
         x: { attribute: 'x' }, y: { attribute: 'y' },
         shape: { attribute: 'shape', defaultValue: 'circle' },
-        size: (a, s) => (a.size || 6) * S.sizeScale * (s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
+        size: (a, s) => (a.size || 6) * S.sizeScale * (S.map.mode === 'graph' ? 1 : s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
         color: (a, s, g) => (a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.color),
         borderColor: (a, s, g) => (s.isSelected ? C().select : a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.borderColor || a.color),
         ...(withSymbols ? { image: (a, s, g) => (!a.symbol ? null : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? a.imageDim : a.image) } : {}),
@@ -321,7 +322,7 @@ function applyHighlight() {
   if (edges.size) renderer.setEdgesState([...edges], { isHighlighted: true });
   const sel = [...S.selected].filter(id => graph.hasNode(id)); if (sel.length) renderer.setNodesState(sel, { isSelected: true });
   S.hlSets = { nodes, edges }; S.map.hlDirty = true;
-  showDetails(); if (S.core) CL.updateBulkbar();
+  showDetails(); syncLinkedSelection(); if (S.core) CL.updateBulkbar();
   scheduleLabelPlan();
 }
 function select(id, additive = false) { if (!additive) S.selected.clear(); if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
@@ -620,14 +621,44 @@ function onTime() {
 }
 
 // ---------------------------------------------------------------- details / status / perf
+function visibleNodeRows() {
+  const rows = [];
+  graph.forEachNode((id, a) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    rows.push({ id, label: a.label || id, type: a.nodeType || a.item?.type || '' });
+  });
+  return rows.sort((a, b) => a.type.localeCompare(b.type) || a.label.localeCompare(b.label) || a.id.localeCompare(b.id));
+}
+function renderLinkedView(kind) {
+  S.linkedView = kind;
+  const box = $('#linked-view');
+  if (!box) return;
+  if (!kind) { box.hidden = true; box.innerHTML = ''; return; }
+  const rows = linkedRows(visibleNodeRows(), [...S.selected]);
+  box.hidden = false;
+  if (kind === 'table') {
+    box.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${rows.map(row => `<tr class="${row.selected ? 'selected' : ''}" data-id="${esc(row.id)}"><td><button type="button" data-id="${esc(row.id)}">${esc(row.label)}</button></td><td>${esc(row.type)}</td></tr>`).join('')}</tbody></table>`;
+  } else {
+    const groups = new Map();
+    for (const row of rows) { if (!groups.has(row.type)) groups.set(row.type, []); groups.get(row.type).push(row); }
+    box.innerHTML = [...groups.entries()].map(([type, items]) => `<details open><summary>${esc(type)} (${items.length})</summary><ul>${items.map(row => `<li class="${row.selected ? 'selected' : ''}"><button type="button" data-id="${esc(row.id)}">${esc(row.label)}</button></li>`).join('')}</ul></details>`).join('');
+  }
+  for (const button of box.querySelectorAll('button[data-id]')) button.onclick = () => select(button.dataset.id);
+}
+function syncLinkedSelection() {
+  if (S.linkedView) renderLinkedView(S.linkedView);
+  const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
+  if (side && !side.hidden && (title === 'Tree' || title === 'Table')) renderDesignerSide(title.toLowerCase());
+}
 function showDetails() {
   queueMicrotask(erDetails);
   const id = [...S.selected][0];
   if (!id || !graph.hasNode(id)) { $('#details').innerHTML = '<p class="muted">Click a node to see its properties. Double-click to expand. Shift-click to multi-select.</p>'; return; }
   const it = graph.getNodeAttribute(id, 'item');
+  const fields = inspectorFields({ id, type: it.type, label: displayLabel(it), properties: it.properties });
   $('#details').innerHTML = `<h3>${esc(displayLabel(it))}</h3><p class="muted">${esc(it.type)} · v${it.version}${S.pinned.has(id) ? ' · pinned' : ''}</p>
-    <table>${Object.entries(it.properties).map(([k, v]) => `<tr><th>${esc(k)}</th><td>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</td></tr>`).join('')}</table>
-    <p class="muted small">id ${esc(id)}<br>sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${S.core ? CL.detailsExtra(id) : ''}`;
+    <table>${fields.map(field => `<tr><th>${esc(field.name)}</th><td>${esc(field.value)}</td></tr>`).join('')}</table>
+    <p class="muted small">sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${S.core ? CL.detailsExtra(id) : ''}`;
 }
 const status = {};
 function setStatus(k, v) { status[k] = v; $('#status').textContent = Object.entries(status).map(([a, b]) => `${a}: ${b}`).join('  ·  '); }
@@ -699,7 +730,7 @@ function renderDesignerSide(kind) {
   $('#designer-side-title').textContent = kind === 'tree' ? 'Tree' : kind === 'table' ? 'Table' : 'Chart';
   const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
   if (kind === 'table') {
-    body.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${visible.map(id => `<tr><td><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></td><td>${graph.getNodeAttribute(id, 'nodeType') || ''}</td></tr>`).join('')}</tbody></table>`;
+    body.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${visible.map(id => `<tr class="${S.selected.has(id) ? 'selected' : ''}"><td><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></td><td>${graph.getNodeAttribute(id, 'nodeType') || ''}</td></tr>`).join('')}</tbody></table>`;
   } else if (kind === 'tree') {
     const groups = new Map();
     for (const id of visible) {
@@ -707,7 +738,7 @@ function renderDesignerSide(kind) {
       if (!groups.has(type)) groups.set(type, []);
       groups.get(type).push(id);
     }
-    body.innerHTML = [...groups.entries()].map(([type, ids]) => `<details open><summary>${type} (${ids.length})</summary><ul>${ids.map(id => `<li><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></li>`).join('')}</ul></details>`).join('');
+    body.innerHTML = [...groups.entries()].map(([type, ids]) => `<details open><summary>${type} (${ids.length})</summary><ul>${ids.map(id => `<li class="${S.selected.has(id) ? 'selected' : ''}"><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></li>`).join('')}</ul></details>`).join('');
   } else {
     const rows = chartCounts(visible.map(id => graph.getNodeAttribute(id, 'item')));
     const max = Math.max(1, ...rows.map(r => r[1]));
@@ -757,6 +788,8 @@ function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
+  $('#view-tree').onclick = () => renderLinkedView(S.linkedView === 'tree' ? '' : 'tree');
+  $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
@@ -1010,9 +1043,10 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     const n = nodeById.get(id); if (!n) continue;
     const box = rec.block || rec.box;
     const color = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'color') || '#64748B') : '#64748B';
+    const selected = S.selected.has(id);
     ctx.fillStyle = panel;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = selected ? (S.style?.colors?.select || '#D97706') : color;
+    ctx.lineWidth = selected ? 2.5 : 1.5;
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
     if (!rec.show) continue;

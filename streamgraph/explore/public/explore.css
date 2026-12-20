@@ -35,6 +35,10 @@ input[type=number] { width: 70px; }
 .glyph { width: 12px; height: 12px; background: var(--c); display: inline-block; }
 .glyph.circle, .glyph.hexagon { border-radius: 50%; } .glyph.square { border-radius: 2px; } .glyph.diamond { transform: rotate(45deg) scale(.8); }
 .glyph.triangle { background: none; width: 0; height: 0; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 11px solid var(--c); }
+#linked-view { margin: 0 0 12px; max-height: 280px; overflow: auto; }
+#linked-view table { width: 100%; border-collapse: collapse; font-size: 12px; }
+#linked-view button { display: block; width: 100%; text-align: left; border: 0; background: transparent; padding: 3px 4px; cursor: pointer; }
+#linked-view .selected, #linked-view tr.selected, #designer-side-body .selected, #designer-side-body tr.selected { background: #FEF3C7; outline: 1px solid #D97706; }
 #details table { width: 100%; border-collapse: collapse; font-size: 12px; } #details th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 6px 2px 0; vertical-align: top; } #details td { word-break: break-word; }
 #banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #7c2d12; color: #fff; padding: 6px 12px; border-radius: 6px; }
 #toast { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--dim); padding: 6px 12px; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,.3); }
