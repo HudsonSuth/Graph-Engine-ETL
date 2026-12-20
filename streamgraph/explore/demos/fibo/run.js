@@ -1,4 +1,5 @@
-// FIBO financial demo: FIBO EXMP individuals (MIT) + a small GLEIF LEI slice (CC0).
+// FIBO financial demo: FIBO EXMP individuals (MIT) + a small GLEIF LEI slice (CC0)
+// + public-domain SEC EDGAR, FDIC BankFind, and FFIEC NIC slices.
 //   npm run demo:fibo
 // Explore: http://127.0.0.1:8080/explore?style=/explore/fibo-style.json
 import { copyFileSync, mkdirSync } from 'node:fs';
@@ -54,7 +55,7 @@ export async function startFiboDemo({ port = Number(process.env.PORT || 8080), d
     shacl: `${b}/api/shacl`,
     mcp: `${b}/mcp`,
   };
-  log?.(`[fibo-demo] ${built.nodes.length} nodes, ${built.links.length} links (FIBO EXMP MIT + GLEIF CC0, retrieved ${built.meta.retrieved})`);
+  log?.(`[fibo-demo] ${built.nodes.length} nodes, ${built.links.length} links (FIBO EXMP MIT + GLEIF CC0 + EDGAR/FDIC/FFIEC public domain, retrieved ${built.meta.retrieved})`);
   log?.(`[fibo-demo] SHACL fibo TBox: ${report.violations.length} violation(s) across ${report.nodes} nodes / ${report.edges} edges`);
   if (report.violations.length) log?.(JSON.stringify(report.violations.slice(0, 8), null, 2));
   log?.(`[fibo-demo] JSON-LD export ${rdf.text.length} bytes`);

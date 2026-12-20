@@ -37,7 +37,7 @@ function attr(tag, name) {
 
 /**
  * Parse one FIBO RDF/XML document into named individuals.
- * Each individual: { iri, types, label, legalName, tag, identifies, subsidiaries, owned, owner, percentage, playedBy, issuedBy, sourceFile }
+ * Each individual: { iri, types, label, legalName, tag, identifies, subsidiaries, owned, owner, percentage, playedBy, issuedBy, lists, listedVia, sourceFile }
  */
 export function parseFiboRdfXml(xml, { sourceFile = '' } = {}) {
   const entities = entityMap(xml);
@@ -79,6 +79,8 @@ export function parseFiboRdfXml(xml, { sourceFile = '' } = {}) {
       owner: refs['fibo-be-oac-opty:hasOwningEntity'] || [],
       playedBy: refs['cmns-rlcmp:isPlayedBy'] || [],
       issuedBy: refs['fibo-fnd-rel-rel:isIssuedBy'] || [],
+      lists: refs['fibo-sec-sec-lst:lists'] || [],
+      listedVia: refs['fibo-sec-sec-lst:isListedVia'] || [],
       sourceFile,
     });
   }

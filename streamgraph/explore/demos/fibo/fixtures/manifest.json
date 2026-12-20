@@ -1,6 +1,6 @@
 {
   "retrieved": "2026-12-20",
-  "note": "Small offline excerpt for the FIBO financial demo. Not a full FIBO or GLEIF dump. OpenFIGI is not bundled.",
+  "note": "Small offline excerpt for the FIBO financial demo. Not a full FIBO, GLEIF, EDGAR, FDIC, or FFIEC dump. OpenFIGI is not bundled. SEC contact details are not stored.",
   "sources": [
     {
       "id": "fibo",
@@ -15,6 +15,13 @@
         "fibo/MetadataEXMP.rdf",
         "fibo/LICENSE"
       ],
+      "fileUrls": {
+        "fibo/DowJonesIndustrialAverageCompanies.rdf": "https://github.com/edmcouncil/fibo/tree/master/EXMP",
+        "fibo/FinancialInstitutionExamples.rdf": "https://github.com/edmcouncil/fibo/tree/master/EXMP",
+        "fibo/EquitiesExamples.rdf": "https://github.com/edmcouncil/fibo/tree/master/EXMP",
+        "fibo/MetadataEXMP.rdf": "https://github.com/edmcouncil/fibo/tree/master/EXMP",
+        "fibo/LICENSE": "https://github.com/edmcouncil/fibo/tree/master/EXMP"
+      },
       "notes": "EDM Council FIBO examples. Copyright notices are in each RDF file and in fibo/LICENSE. FIBO is a trademark of EDM Council; this demo does not imply endorsement."
     },
     {
@@ -24,7 +31,50 @@
       "license": "CC0 1.0",
       "retrieved": "2026-12-20",
       "files": ["gleif/bundle.json"],
+      "fileUrls": {
+        "gleif/bundle.json": "https://api.gleif.org/api/v1/lei-records"
+      },
       "notes": "Citigroup Inc., Citicorp LLC, Citibank N.A., and Citifinancial Management Corporation, plus IS_DIRECTLY_CONSOLIDATED_BY parent links. Public API, no key."
+    },
+    {
+      "id": "edgar",
+      "title": "SEC EDGAR submissions and XBRL company facts",
+      "url": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000831001.json",
+      "license": "US government work, public domain (17 USC 105)",
+      "retrieved": "2026-12-20",
+      "files": [
+        "edgar/submissions-CIK0000831001.json",
+        "edgar/companyfacts-CIK0000831001.json"
+      ],
+      "fileUrls": {
+        "edgar/submissions-CIK0000831001.json": "https://data.sec.gov/submissions/CIK0000831001.json",
+        "edgar/companyfacts-CIK0000831001.json": "https://data.sec.gov/api/xbrl/companyfacts/CIK0000831001.json"
+      },
+      "notes": "Citigroup Inc. CIK 0000831001. Submissions keep name, tickers, EIN, and two recent filings. Company facts keep FY 2025 10-K Assets, Liabilities, StockholdersEquity, Revenues, and NetIncomeLoss. Live SEC requests should send a descriptive User-Agent with contact information; that value is not stored here."
+    },
+    {
+      "id": "fdic",
+      "title": "FDIC BankFind institution, financials, and locations",
+      "url": "https://api.fdic.gov/banks/institutions?filters=CERT:7213",
+      "license": "US government work, public domain (17 USC 105)",
+      "retrieved": "2026-12-20",
+      "files": ["fdic/bundle.json"],
+      "fileUrls": {
+        "fdic/bundle.json": "https://api.fdic.gov/banks/institutions?filters=CERT:7213"
+      },
+      "notes": "Citibank, National Association, FDIC certificate 7213 and RSSD 476810. Bundle also records the financials URL https://api.fdic.gov/banks/financials?filters=CERT:7213 and locations URL https://api.fdic.gov/banks/locations?filters=CERT:7213. Financial figures are USD thousands."
+    },
+    {
+      "id": "ffiec",
+      "title": "FFIEC National Information Center organization hierarchy",
+      "url": "https://www.ffiec.gov/npw/Institution/Profile/1951350",
+      "license": "US government work, public domain (17 USC 105)",
+      "retrieved": "2026-12-20",
+      "files": ["ffiec/bundle.json"],
+      "fileUrls": {
+        "ffiec/bundle.json": "https://www.ffiec.gov/npw/Institution/Profile/1951350#org-hierarchy"
+      },
+      "notes": "Citigroup Inc. RSSD 1951350 profile plus a Down-tier hierarchy slice effective 2026-12-19: Citicorp LLC (3375370), Citibank, N.A. (476810), and two unmatched direct subsidiaries. The NIC hierarchy CSV has no ownership percentages."
     }
   ]
 }

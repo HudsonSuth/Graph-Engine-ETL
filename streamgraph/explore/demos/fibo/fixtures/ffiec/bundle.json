@@ -1,0 +1,61 @@
+{
+  "profile": {
+    "rssdId": "1951350",
+    "legalName": "CITIGROUP INC.",
+    "lei": "6SHGI4ZSSLCXXQSBB395",
+    "institutionType": "Financial Holding Company - Domestic",
+    "city": "NEW YORK",
+    "state": "NY",
+    "url": "https://www.ffiec.gov/npw/Institution/Profile/1951350"
+  },
+  "hierarchyEffectiveDate": "2026-12-19",
+  "hierarchyDirection": "Down",
+  "hierarchySourceUrl": "https://www.ffiec.gov/npw/Institution/Profile/1951350#org-hierarchy",
+  "hierarchy": [
+    {
+      "RowId": "1",
+      "RssdId": "1951350",
+      "ParentId": "",
+      "InstitutionName": "CITIGROUP INC.",
+      "InstitutionType": "Financial Holding Company - Domestic",
+      "City": "NEW YORK",
+      "StateOrCountry": "NY"
+    },
+    {
+      "RowId": "193",
+      "RssdId": "3375370",
+      "ParentId": "1951350",
+      "InstitutionName": "CITICORP LLC",
+      "InstitutionType": "Bank Holding Company",
+      "City": "NEW YORK",
+      "StateOrCountry": "NY"
+    },
+    {
+      "RowId": "194",
+      "RssdId": "476810",
+      "ParentId": "3375370",
+      "InstitutionName": "CITIBANK, N.A.",
+      "InstitutionType": "National Bank",
+      "City": "SIOUX FALLS",
+      "StateOrCountry": "SD"
+    },
+    {
+      "RowId": "35",
+      "RssdId": "2816410",
+      "ParentId": "1951350",
+      "InstitutionName": "CITIGROUP GLOBAL MARKETS HOLDINGS INC.",
+      "InstitutionType": "Domestic Entity Other",
+      "City": "NEW YORK",
+      "StateOrCountry": "NY"
+    },
+    {
+      "RowId": "9",
+      "RssdId": "2750907",
+      "ParentId": "1951350",
+      "InstitutionName": "CITIGROUP INVESTMENTS INC.",
+      "InstitutionType": "Domestic Entity Other",
+      "City": "NEW YORK",
+      "StateOrCountry": "NY"
+    }
+  ]
+}

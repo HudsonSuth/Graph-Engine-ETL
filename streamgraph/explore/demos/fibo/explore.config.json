@@ -20,12 +20,30 @@
     "read": [
      "role:analyst"
     ]
+   },
+   "edgar": {
+    "read": [
+     "role:analyst"
+    ]
+   },
+   "fdic": {
+    "read": [
+     "role:analyst"
+    ]
+   },
+   "ffiec": {
+    "read": [
+     "role:analyst"
+    ]
    }
   }
  },
  "streams": [
   "fibo",
-  "gleif"
+  "gleif",
+  "edgar",
+  "fdic",
+  "ffiec"
  ],
  "connectors": [],
  "views": [],

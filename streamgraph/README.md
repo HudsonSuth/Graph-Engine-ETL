@@ -73,7 +73,7 @@ Seeded demos that write the graph have a versioned schema under `ontology/`. SHA
 | `ontology/maritime.schema.json` | AIS vessels, ports, positions and vessel types |
 | `ontology/shop.schema.json` | Retail demo: customers, products, orders, categories and warehouses (the customer file, product file, order feed and inventory table) |
 | `ontology/sanctions.schema.json` | SEC EDGAR, GLEIF, OFAC SDN, BIS Entity List and FCC Covered List |
-| `ontology/fibo.schema.json` | FIBO EXMP legal entities, ownership, identifiers and listed shares, plus a small GLEIF slice |
+| `ontology/fibo.schema.json` | FIBO EXMP legal entities, ownership, identifiers and listed shares, plus small GLEIF, SEC EDGAR, FDIC BankFind, and FFIEC NIC slices |
 
 `version` is semver, starting at `1.0.0`. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX` (`maritime`, `shop`, `sanctions` or `fibo`), or from the server's `tbox` option. A graph with no TBox mapped is not checked.
 
