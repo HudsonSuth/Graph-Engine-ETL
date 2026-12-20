@@ -1123,6 +1123,21 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     const rounded = resolveRouting(S.layout.routing || 'auto', S.layout.kind) === 'rounded';
     for (const edge of connectors) drawConnector(ctx, edge, rounded);
   }
+  if (S.enc?.size) {
+    const enc = S.enc.size;
+    for (const [id, rec] of plan.nodes) {
+      const box = rec.block || rec.box; if (!box || !graph.hasNode(id)) continue;
+      const value = graph.getNodeAttribute(id, 'encSize');
+      if (value == null) continue;
+      const t = enc.max > enc.min ? (value - enc.min) / (enc.max - enc.min) : 0.5;
+      const pad = 3 + 11 * Math.max(0, Math.min(1, t));
+      ctx.save();
+      ctx.strokeStyle = graph.getNodeAttribute(id, 'color') || '#64748B';
+      ctx.lineWidth = 1.25 + 1.75 * Math.max(0, Math.min(1, t));
+      ctx.strokeRect(box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2);
+      ctx.restore();
+    }
+  }
   for (const [id, rec] of plan.nodes) {
     const n = nodeById.get(id); if (!n) continue;
     const box = rec.block || rec.box;
