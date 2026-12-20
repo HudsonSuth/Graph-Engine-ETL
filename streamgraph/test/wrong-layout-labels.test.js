@@ -31,4 +31,6 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*off crossings and jumps/);
   assert.match(out, /✖ [^\n]*reordering nodes within rows/);
   assert.match(out, /✖ [^\n]*around a block/);
+  assert.match(out, /✖ [^\n]*farther slot/);
+  assert.match(out, /✖ [^\n]*row between them/);
 });
