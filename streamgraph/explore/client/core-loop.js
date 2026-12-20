@@ -138,7 +138,7 @@ function renderPaths() {
 }
 
 // ---------------------------------------------------------------- algorithms + visual encoding (§23.5)
-const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]] };
+const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]], eigenvector: [['directed', false]], closeness: [['directed', false]] };
 function renderParams() {
   const a = $('#algo').value, ps = PARAMS[a] || [];
   $('#algo-params').innerHTML = ps.map(([k, d]) => typeof d === 'boolean' ? `<label class="small"><input type="checkbox" data-p="${k}" ${d ? 'checked' : ''}> ${k}</label>` : `<label class="small">${k} <input data-p="${k}" value="${esc(d)}" size="8"></label>`).join('');

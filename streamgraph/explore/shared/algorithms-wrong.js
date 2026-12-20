@@ -3,6 +3,7 @@
 //  AW3 Leiden = one level of local moving (no refinement, no aggregation)
 //  AW4 Jaccard divides by |A|+|B| (no intersection subtracted) AW5 components: isolated nodes join component 0
 //  AW6 degree counts outgoing links only                     AW7 (server) scope "filter" ignores where-conditions
+//  AW8 eigenvector centrality returns degree                 AW9 closeness centrality returns degree
 import * as real from './algorithms.js';
 export const ALGORITHMS = real.ALGORITHMS, ALGORITHM_NAMES = real.ALGORITHM_NAMES, rngOf = real.rngOf, toCsr = real.toCsr, modularity = real.modularity;
 export const WRONG = true;
@@ -14,6 +15,8 @@ const fns = {
   jaccard: (input, p) => { const r = real.jaccard(input, p); if (r.level !== 'link') return r; const N = new Map(input.nodes.map(id => [id, new Set()])); for (const l of input.links) if (l.s !== l.t && N.has(l.s) && N.has(l.t)) { N.get(l.s).add(l.t); N.get(l.t).add(l.s); }
     const v = {}; for (const l of input.links) if (N.has(l.s) && N.has(l.t)) { const A = N.get(l.s), B = N.get(l.t); let i = 0; for (const x of A) if (B.has(x)) i++; v[l.id] = A.size + B.size ? i / (A.size + B.size) : 0; } return { level: 'link', values: v }; },
   components: input => { const r = real.components(input); const v = { ...r.values }; const deg = new Set(); for (const l of input.links) { deg.add(l.s); deg.add(l.t); } for (const id of input.nodes) if (!deg.has(id)) v[id] = 0; return { ...r, values: v }; },
+  eigenvector: input => real.degree(input),
+  closeness: input => real.degree(input),
 };
 export function runAlgorithm(name, input, params = {}) {
   const r = real.runAlgorithm(name, input, params);

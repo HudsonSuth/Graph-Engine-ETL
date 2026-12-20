@@ -5,7 +5,8 @@
 // graphology-communities-louvain (Louvain), graphology-components (connected components),
 // graphology-shortest-path (shortest paths). Written here from the published papers (no third-party code copied):
 // Leiden (Traag, Waltman & van Eck 2019), Brandes betweenness with optional source sampling (Brandes 2001;
-// Brandes & Pich 2007), Jaccard similarity, modularity.
+// Brandes & Pich 2007), Jaccard similarity, modularity, eigenvector centrality by power iteration
+// (Bonacich 1972), and closeness centrality (Freeman 1978; Wasserman & Faust 1994 for disconnected graphs).
 import Graph from 'graphology';
 import pagerankLib from 'graphology-metrics/centrality/pagerank.js';
 import louvainLib from 'graphology-communities-louvain';
@@ -23,6 +24,8 @@ export const ALGORITHMS = {
   components: { level: 'node', kind: 'categorical', title: 'Connected components', params: {} },
   shortest_path: { level: 'node', kind: 'numeric', title: 'Shortest path / hop distance from a source', params: { source: null, target: null, weightProperty: null } },
   jaccard: { level: 'link', kind: 'numeric', title: 'Jaccard similarity (per link, or top-k similar to one node)', params: { node: null, k: 20 } },
+  eigenvector: { level: 'node', kind: 'numeric', title: 'Eigenvector centrality', params: { directed: false, maxIterations: 100, tolerance: 1e-6 } },
+  closeness: { level: 'node', kind: 'numeric', title: 'Closeness centrality', params: { directed: false } },
 };
 export const ALGORITHM_NAMES = Object.keys(ALGORITHMS);
 
@@ -87,6 +90,65 @@ export function betweenness(input, { exactMax = 2000, samples = 256, seed = 1 } 
   let scale = n > 2 ? 1 / ((n - 1) * (n - 2)) : 1; if (approximate) scale *= n / sources.length;
   const values = {}; for (let i = 0; i < n; i++) values[G.ids[i]] = bc[i] * scale;
   return { values, approximate, samples: sources.length, exactMax };
+}
+/** Eigenvector centrality: x_i is proportional to the sum of the centralities of i's neighbours (Bonacich 1972).
+ *  Power iteration on the weighted adjacency matrix, L2-normalised each step, then scaled so the largest score is 1.
+ *  Undirected by default. With directed=true the score uses the left eigenvector, so a node scores highly when
+ *  high-scoring nodes point to it. Isolated nodes score 0. */
+export function eigenvector(input, { directed = false, maxIterations = 100, tolerance = 1e-6 } = {}) {
+  const n = input.nodes.length;
+  if (!n) return { values: {}, iterations: 0 };
+  const index = new Map(input.nodes.map((id, i) => [id, i]));
+  const adj = Array.from({ length: n }, () => []);
+  for (const link of input.links) {
+    const a = index.get(link.s), b = index.get(link.t);
+    if (a === undefined || b === undefined || a === b) continue;
+    const w = Number.isFinite(link.w) ? link.w : 1;
+    if (directed) adj[b].push([a, w]);
+    else { adj[a].push([b, w]); adj[b].push([a, w]); }
+  }
+  let x = new Float64Array(n).fill(1 / Math.sqrt(n));
+  let iterations = 0;
+  for (; iterations < maxIterations; iterations++) {
+    const y = new Float64Array(n);
+    // A+I has the same principal eigenvector as A, and it converges on bipartite graphs such as a star.
+    for (let i = 0; i < n; i++) { y[i] = x[i]; for (const [j, w] of adj[i]) y[i] += w * x[j]; }
+    let norm = 0; for (let i = 0; i < n; i++) norm += y[i] * y[i];
+    norm = Math.sqrt(norm);
+    if (!norm) { x = new Float64Array(n); break; }
+    let delta = 0;
+    for (let i = 0; i < n; i++) { y[i] /= norm; delta += Math.abs(y[i] - x[i]); }
+    x = y;
+    if (delta < n * tolerance) { iterations++; break; }
+  }
+  let max = 0; for (let i = 0; i < n; i++) if (x[i] > max) max = x[i];
+  const values = {};
+  for (let i = 0; i < n; i++) values[input.nodes[i]] = max ? x[i] / max : 0;
+  return { values, iterations, params: { directed, maxIterations, tolerance } };
+}
+/** Closeness centrality (Freeman 1978). On a disconnected graph, the Wasserman-Faust form
+ *  ((r-1)/(n-1)) * ((r-1)/sum of distances to the r reachable nodes). Unreachable-only nodes score 0. */
+export function closeness(input, { directed = false } = {}) {
+  const n = input.nodes.length;
+  const index = new Map(input.nodes.map((id, i) => [id, i]));
+  const adj = Array.from({ length: n }, () => []);
+  for (const link of input.links) {
+    const a = index.get(link.s), b = index.get(link.t);
+    if (a === undefined || b === undefined || a === b) continue;
+    adj[a].push(b); if (!directed) adj[b].push(a);
+  }
+  const values = {};
+  const dist = new Int32Array(n), queue = new Int32Array(n);
+  for (let s = 0; s < n; s++) {
+    dist.fill(-1); dist[s] = 0;
+    let head = 0, tail = 0, reached = 1, sum = 0; queue[tail++] = s;
+    while (head < tail) {
+      const v = queue[head++];
+      for (const u of adj[v]) if (dist[u] < 0) { dist[u] = dist[v] + 1; sum += dist[u]; reached++; queue[tail++] = u; }
+    }
+    values[input.nodes[s]] = reached > 1 && n > 1 ? ((reached - 1) / (n - 1)) * ((reached - 1) / sum) : 0;
+  }
+  return { values, params: { directed } };
 }
 
 // ---------------------------------------------------------------- communities
@@ -264,7 +326,7 @@ export function jaccard(input, { node = null, k = 20 } = {}) {
 export function runAlgorithm(name, input, params = {}) {
   const def = ALGORITHMS[name]; if (!def) throw Object.assign(new Error(`unknown algorithm ${name}; one of ${ALGORITHM_NAMES.join(', ')}`), { code: 'bad_request' });
   const p = { ...def.params, ...Object.fromEntries(Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')) };
-  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard }[name];
+  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard, eigenvector, closeness }[name];
   const t0 = performance.now(), r = fn(input, p), ms = performance.now() - t0;
   const level = r.level || def.level, vals = Object.values(r.values);
   let min = Infinity, max = -Infinity, sum = 0; for (const x of vals) { if (x < min) min = x; if (x > max) max = x; sum += x; }
