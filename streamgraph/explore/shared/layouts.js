@@ -868,13 +868,13 @@ function symmetric(nodes, links, o) {
       return xa - xb || (a < b ? -1 : 1);
     });
     const orderY = [...new Set(orders.map(id => pos.get(id).y))].sort((a, b) => b - a);
+    const sizes = orderY.map(y => orders.filter(id => pos.get(id).y === y).length);
     let cursor = 0;
-    for (const y of orderY) {
-      const count = orders.filter(id => pos.get(id).y === y).length;
-      const slice = orders.slice(cursor, cursor + count);
+    orderY.forEach((y, rowIndex) => {
+      const slice = orders.slice(cursor, cursor + sizes[rowIndex]);
       slice.forEach((id, i) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
-      cursor += count;
-    }
+      cursor += sizes[rowIndex];
+    });
     reorderRowsByBarycenter(pos, links, { orientation: 'down' });
   }
   const permute = ids => {
@@ -883,52 +883,45 @@ function symmetric(nodes, links, o) {
     for (let i = 0; i < ids.length; i++) for (const rest of permute(ids.slice(0, i).concat(ids.slice(i + 1)))) out.push([ids[i], ...rest]);
     return out;
   };
-  for (let pass = 0; pass < 2; pass++) {
+  const snapshot = () => new Map([...pos].map(([id, p]) => [id, { ...p }]));
+  const restore = saved => { for (const [id, p] of saved) pos.set(id, { ...p }); };
+  const regroupOrders = () => {
+    if (!orders.length) return;
+    const ranked = orders.slice().sort((a, b) => {
+      const ca = customerOf(a), cb = customerOf(b);
+      const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
+      return xa - xb || (a < b ? -1 : 1);
+    });
+    const orderY = [...new Set(ranked.map(id => pos.get(id).y))].sort((a, b) => b - a);
+    const sizes = orderY.map(y => ranked.filter(id => pos.get(id).y === y).length);
+    let cursor = 0;
+    orderY.forEach((y, rowIndex) => {
+      const slice = ranked.slice(cursor, cursor + sizes[rowIndex]);
+      slice.forEach((id, i) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
+      cursor += sizes[rowIndex];
+    });
+    reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  };
+  const rowsNow = () => {
     const rows = new Map();
     for (const [id, p] of pos) {
       if (!rows.has(p.y)) rows.set(p.y, []);
       rows.get(p.y).push(id);
     }
-    for (const ids of rows.values()) {
-      if (ids.length < 2 || ids.length > 6) continue;
-      const slots = ids.map(id => pos.get(id).x).sort((a, b) => a - b);
-      let best = crossingsOf(), bestOrder = ids.slice().sort((a, b) => pos.get(a).x - pos.get(b).x);
-      const customerRow = ids.every(id => byId.get(id)?.type === 'Customer');
-      for (const order of permute(ids)) {
-        order.forEach((id, i) => pos.set(id, { ...pos.get(id), x: slots[i] }));
-        if (customerRow && orders.length) {
-          const ranked = orders.slice().sort((a, b) => {
-            const ca = customerOf(a), cb = customerOf(b);
-            const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
-            return xa - xb || (a < b ? -1 : 1);
-          });
-          const orderY = [...new Set(ranked.map(id => pos.get(id).y))].sort((a, b) => b - a);
-          let cursor = 0;
-          for (const y of orderY) {
-            const count = ranked.filter(id => pos.get(id).y === y).length;
-            ranked.slice(cursor, cursor + count).forEach((id, i, slice) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
-            cursor += count;
-          }
-        }
-        const next = crossingsOf();
-        if (next < best) { best = next; bestOrder = order.slice(); }
-      }
-      bestOrder.forEach((id, i) => pos.set(id, { ...pos.get(id), x: slots[i] }));
-      if (customerRow && orders.length) {
-        const ranked = orders.slice().sort((a, b) => {
-          const ca = customerOf(a), cb = customerOf(b);
-          const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
-          return xa - xb || (a < b ? -1 : 1);
-        });
-        const orderY = [...new Set(ranked.map(id => pos.get(id).y))].sort((a, b) => b - a);
-        let cursor = 0;
-        for (const y of orderY) {
-          const count = ranked.filter(id => pos.get(id).y === y).length;
-          ranked.slice(cursor, cursor + count).forEach((id, i, slice) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
-          cursor += count;
-        }
-      }
+    return [...rows.values()];
+  };
+  for (const ids of rowsNow()) {
+    if (ids.length < 2 || ids.length > 6) continue;
+    const customerRow = ids.every(id => byId.get(id)?.type === 'Customer');
+    const slots = ids.map(id => pos.get(id).x).sort((a, b) => a - b);
+    let best = crossingsOf(), bestPos = snapshot();
+    for (const order of permute(ids)) {
+      order.forEach((id, i) => pos.set(id, { ...pos.get(id), x: slots[i] }));
+      if (customerRow) regroupOrders();
+      const next = crossingsOf();
+      if (next < best) { best = next; bestPos = snapshot(); }
     }
+    restore(bestPos);
   }
   return pos;
 }

@@ -128,6 +128,8 @@ test('symmetric layout reorders rows so connectors cross less', () => {
   const crossings = countDrawnCrossings(routes).crossings;
   const orderRows = new Set(nodes.filter(n => n.type === 'Order').map(n => pos.get(n.id).y.toFixed(3)));
   assert.equal(orderRows.size, 1, 'symmetric orders left their centred row');
+  const liveRows = new Set(['c1', 'o1', 'p1'].map(id => pos.get(id).y));
+  assert.equal(liveRows.size, 3, 'symmetric rows collapsed onto each other');
   assert.ok(crossings < 80, `symmetric connectors still cross too often (${crossings})`);
 });
 
