@@ -5,8 +5,9 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 import { nodeBlockBox } from './labels.js';
+import { layoutHyperbolic } from './hyperbolic.js';
 
-export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric'];
+export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric', 'hyperbolic'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
 // 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
@@ -1020,6 +1021,7 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   else if (o.kind === 'geo') pos = geographic(nodes, links, o);
   else if (o.kind === 'community') pos = groupInABox(nodes, links, o);
   else if (o.kind === 'symmetric') pos = symmetric(nodes, links, o);
+  else if (o.kind === 'hyperbolic') pos = layoutHyperbolic(nodes, links, o);
   else pos = structural(nodes, links, o);
   const layoutWrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
   if (layoutWrong) {
