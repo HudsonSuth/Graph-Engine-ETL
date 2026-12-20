@@ -16,6 +16,7 @@ export function resolveRouting(routing = 'auto', _layoutKind = 'force') {
 
 /** Overlay draws the visible orthogonal connectors so Sigma clipping cannot flatten them into diagonals. */
 export function overlayDrawsConnectors(routing = 'auto', layoutKind = 'force') {
+  if (layoutKind === 'bundle') return true;
   const kind = resolveRouting(routing, layoutKind);
   return kind === 'orthogonal' || kind === 'rounded';
 }

@@ -91,3 +91,42 @@ function resample(a, P) {
 function smooth(a) { const n = a.length / 2, o = Float64Array.from(a); for (let i = 1; i < n - 1; i++) { o[2 * i] = (a[2 * i - 2] + 2 * a[2 * i] + a[2 * i + 2]) / 4; o[2 * i + 1] = (a[2 * i - 1] + 2 * a[2 * i + 1] + a[2 * i + 3]) / 4; } return o; }
 /** Total drawn length of a set of polylines ("ink"); bundling moves edges together but lengthens each a little. */
 export function polylineLength(a) { let s = 0; for (let i = 1; i < a.length / 2; i++) s += Math.hypot(a[2 * i] - a[2 * i - 2], a[2 * i + 1] - a[2 * i - 1]); return s; }
+
+/** Bundle connectors for the normal drawing. A wrong build leaves every connector straight. */
+export function bundledViewportPaths(edges = []) {
+  const wrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
+  const paths = new Map();
+  if (wrong) {
+    for (const edge of edges) paths.set(edge.id, [{ x: edge.x1, y: edge.y1 }, { x: edge.x2, y: edge.y2 }]);
+    return paths;
+  }
+  const bySource = new Map(), byTarget = new Map();
+  for (const edge of edges) {
+    const sk = `${edge.x1.toFixed(1)},${edge.y1.toFixed(1)}`;
+    const tk = `${edge.x2.toFixed(1)},${edge.y2.toFixed(1)}`;
+    if (!bySource.has(sk)) bySource.set(sk, []);
+    if (!byTarget.has(tk)) byTarget.set(tk, []);
+    bySource.get(sk).push(edge);
+    byTarget.get(tk).push(edge);
+  }
+  for (const edge of edges) {
+    const sourceGroup = bySource.get(`${edge.x1.toFixed(1)},${edge.y1.toFixed(1)}`) || [edge];
+    const targetGroup = byTarget.get(`${edge.x2.toFixed(1)},${edge.y2.toFixed(1)}`) || [edge];
+    const group = sourceGroup.length >= targetGroup.length ? sourceGroup : targetGroup;
+    const hubFromSource = sourceGroup.length >= targetGroup.length;
+    const hub = group.reduce((acc, item) => ({
+      x: acc.x + (hubFromSource ? item.x2 : item.x1),
+      y: acc.y + (hubFromSource ? item.y2 : item.y1),
+    }), { x: 0, y: 0 });
+    hub.x /= group.length;
+    hub.y /= group.length;
+    const start = { x: edge.x1, y: edge.y1 };
+    const end = { x: edge.x2, y: edge.y2 };
+    const join = hubFromSource
+      ? { x: start.x + (hub.x - start.x) * 0.42, y: start.y + (hub.y - start.y) * 0.42 }
+      : { x: end.x + (hub.x - end.x) * 0.42, y: end.y + (hub.y - end.y) * 0.42 };
+    const bend = { x: (start.x + end.x) / 2 + (join.x - (start.x + end.x) / 2) * 0.85, y: (start.y + end.y) / 2 + (join.y - (start.y + end.y) / 2) * 0.85 };
+    paths.set(edge.id, [start, join, bend, end]);
+  }
+  return paths;
+}
