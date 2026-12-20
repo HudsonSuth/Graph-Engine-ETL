@@ -40,7 +40,7 @@ const S = {
   theme: localStorage.getItem('explore.theme') || params.get('theme') || 'light',
   styleConfig: null, style: null,
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
-  pinned: new Set(), selected: new Set(), hovered: null,
+  pinned: new Set(), selected: new Set(), hovered: null, hoveredEdge: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
@@ -285,6 +285,8 @@ function createRenderer() {
   renderer.getCamera().on('updated', scheduleLabelPlan);
   renderer.on('enterNode', ({ node }) => { S.hovered = node; scheduleLabelPlan(); });
   renderer.on('leaveNode', () => { S.hovered = null; scheduleLabelPlan(); });
+  renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; scheduleLabelPlan(); });
+  renderer.on('leaveEdge', () => { S.hoveredEdge = null; scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey));
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
@@ -294,7 +296,8 @@ function createRenderer() {
   renderer.on('rightClickEdge', ({ edge, event }) => { const [x, y] = menuAt(event); CL.edgeMenu(edge, x, y); });
   renderer.on('rightClickStage', ({ event }) => { const [x, y] = menuAt(event); CL.stageMenu(x, y); });
   renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); });
-  renderer.on('nodeDragEnd', ({ allDraggedNodes }) => { if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); if (S.scale) SC.onLayoutDone(); });
+  renderer.on('nodeDrag', () => { scheduleLabelPlan(); });
+  renderer.on('nodeDragEnd', ({ allDraggedNodes }) => { if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
   if (S.scale) SC.api.rendererChanged();
 }
 
@@ -535,6 +538,7 @@ function drainDeltas() {
   if (S.er.enabled) erAfterDelta(batch);
   if (fresh.length) { applyVisibility(); scheduleIncremental(); } else updateCounts();
   if (S.selected.size) applyHighlight();
+  scheduleLabelPlan();
   const ms = performance.now() - t0; S.metrics.deltaApplyMs.push(ms); if (S.metrics.deltaApplyMs.length > 200) S.metrics.deltaApplyMs.shift();
   updateTimeRange();
 }
@@ -554,7 +558,7 @@ async function searchGraph(text) {
   addItems(r.items); $('#search-info').textContent = `${r.items.length} from graph${r.truncated ? ' (more…)' : ''}`;
   setTimeout(() => searchView(text), 50);
 }
-function addItems(items) { store.addItems(items); const fresh = [...S.newNodes].filter(id => graph.hasNode(id) && !graph.getNodeAttribute(id, 'placed')); placeNewcomers(fresh); fresh.forEach(restyleNode); graph.forEachEdge((e, a) => { if (a.size == null) restyleEdge(e); }); applyVisibility(); if (fresh.length) scheduleIncremental(); }
+function addItems(items) { store.addItems(items); const fresh = [...S.newNodes].filter(id => graph.hasNode(id) && !graph.getNodeAttribute(id, 'placed')); placeNewcomers(fresh); fresh.forEach(restyleNode); graph.forEachEdge((e, a) => { if (a.size == null) restyleEdge(e); }); applyVisibility(); if (fresh.length) scheduleIncremental(); scheduleLabelPlan(); }
 let moreCursor = null;
 async function expand(ids, cursor = 0) {
   if (!cursor) return CL.expandStream(ids, { hops: 1 }); // streamed k-hop neighbourhood (SPEC §23.2)
@@ -742,7 +746,11 @@ function applyLabelPlan() {
     edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, points, label: a.label, fontSize: a.labelSize || 11 });
   });
   const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
-  const forceEdges = graph.filterEdges(e => { const st = renderer.getEdgeState(e); return st.isHighlighted || st.isPath; });
+  const forceEdges = graph.filterEdges((e, _a, s, t) => {
+    const st = renderer.getEdgeState(e);
+    if (st.isHighlighted || st.isPath || e === S.hoveredEdge) return true;
+    return !!(S.hovered && (s === S.hovered || t === S.hovered));
+  });
   const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true });
   graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
@@ -1852,6 +1860,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   SC.updateBadge(); if (S.scale.bundle.on) SC.setBundle(true);
   initProcessor().catch(e => console.warn('processor overlay', e));
   initEr().catch(e => console.warn('entity resolution', e));
+  for (const ev of ['nodeAdded', 'nodeDropped', 'edgeAdded', 'edgeDropped', 'nodeAttributesUpdated', 'edgeAttributesUpdated', 'cleared']) graph.on(ev, scheduleLabelPlan);
   requestAnimationFrame(frame);
   // first useful frame: the frame after the snapshot is styled and drawn (page clock, ms since navigation start)
   requestAnimationFrame(() => requestAnimationFrame(() => { S.metrics.firstFrameAt = performance.now(); }));

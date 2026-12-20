@@ -346,6 +346,35 @@ test('hierarchy tree rows stay even and siblings share one orthogonal bus', () =
   assert.equal(routeIsOrthogonal(routed), true);
 });
 
+test('force layout groups related blocks into relationship rows', () => {
+  const nodes = [
+    { id: 'c1', type: 'Customer', label: 'Ada Park' }, { id: 'c2', type: 'Customer', label: 'Ben Ortiz' },
+    { id: 'o1', type: 'Order', label: 'O1' }, { id: 'o2', type: 'Order', label: 'O2' }, { id: 'o3', type: 'Order', label: 'O3' },
+    { id: 'p1', type: 'Product', label: 'Trail Shoe' }, { id: 'p2', type: 'Product', label: 'Rain Shell' },
+    { id: 'k1', type: 'Category', label: 'Footwear' }, { id: 'w1', type: 'Warehouse', label: 'Reno' },
+  ];
+  const links = [
+    { source: 'c1', target: 'o1' }, { source: 'c1', target: 'o2' }, { source: 'c2', target: 'o3' },
+    { source: 'o1', target: 'p1' }, { source: 'o2', target: 'p1' }, { source: 'o3', target: 'p2' },
+    { source: 'p1', target: 'k1' }, { source: 'p2', target: 'w1' },
+  ];
+  const pos = computeLayout({ nodes, links, options: { kind: 'force', incremental: false, seed: 1234 } });
+  const rowYs = type => [...new Set(nodes.filter(n => n.type === type).map(n => +pos.get(n.id).y.toFixed(4)))];
+  assert.equal(rowYs('Customer').length, 1, 'force customers stayed off one row');
+  assert.equal(rowYs('Order').length, 1, 'force orders stayed off one row');
+  assert.equal(rowYs('Product').length, 1, 'force products stayed off one row');
+  assert.ok(pos.get('c1').y > pos.get('o1').y && pos.get('o1').y > pos.get('p1').y, 'force rows are not parent-above-child');
+  const parent = pos.get('c1');
+  const kids = ['o1', 'o2'].map(id => pos.get(id));
+  const buses = kids.map(kid => {
+    const points = routeEdge({ x: parent.x, y: parent.y }, { x: kid.x, y: kid.y }, { routing: 'auto', layoutKind: 'force', orientation: 'down' });
+    assert.equal(routeIsOrthogonal(points), true);
+    const horizontal = points.filter((p, i) => i && Math.abs(p.y - points[i - 1].y) < 1e-6 && Math.abs(p.x - points[i - 1].x) > 1e-6);
+    return horizontal[0]?.y;
+  }).filter(y => y != null);
+  assert.ok(buses.length >= 1, 'force siblings did not drop from a shared bus');
+});
+
 test('force layout opens gaps and aligns neighbours onto rows or columns', () => {
   const { nodes, links } = demoGraph();
   const pos = computeLayout({ nodes, links, options: { kind: 'force', incremental: false, seed: 1234 } });
@@ -358,6 +387,55 @@ test('force layout opens gaps and aligns neighbours onto rows or columns', () =>
   assert.ok(minNN >= 13.5, `force blocks stayed crowded: min distance ${minNN}`);
   const aligned = countAlignedForceEdges(pos, links, 2.5);
   assert.ok(aligned.fraction >= 0.2, `only ${aligned.aligned} of ${aligned.total} force edges share a row or column`);
+});
+
+test('labels reposition after a zoom or drag and stay readable', () => {
+  const nodes = [
+    { id: 'a', x: 80, y: 80, r: 16, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+    { id: 'b', x: 260, y: 180, r: 16, label: 'Trail Shoe', name: 'Trail Shoe', type: 'Product', fontSize: 13, priority: 1 },
+  ];
+  const edges = [{ id: 'e1', x1: 80, y1: 80, x2: 260, y2: 180, label: 'placed', fontSize: 11 }];
+  const before = planGraphLabels({ nodes, edges, blocks: true });
+  const moved = nodes.map(n => ({ ...n, x: n.x * 1.4 + 30, y: n.y * 1.4 + 20 }));
+  const movedEdges = [{ id: 'e1', x1: moved[0].x, y1: moved[0].y, x2: moved[1].x, y2: moved[1].y, label: 'placed', fontSize: 11 }];
+  const after = planGraphLabels({ nodes: moved, edges: movedEdges, blocks: true });
+  assert.equal(countShownNodeLabels(after), 2);
+  assert.equal(countLabelOverlaps(after), 0);
+  assert.equal(edgeLabelCoversNodeName(after), false);
+  assert.equal(edgeLabelIsHorizontal(after.edges.get('e1').angle), true);
+  assert.notEqual(after.nodes.get('a').box.x, before.nodes.get('a').box.x, 'node label stayed at the old position after the move');
+});
+
+test('a crowded edge label appears when the edge or an endpoint asks for it', () => {
+  const nodes = [];
+  for (let i = 0; i < 12; i++) nodes.push({ id: 'p' + i, x: 40 + (i % 4) * 16, y: 40 + Math.floor(i / 4) * 16, r: 10, label: 'Packed name ' + i, name: 'Packed name ' + i, type: 'Order', fontSize: 13, priority: 1 });
+  const edges = [{ id: 'short', x1: 40, y1: 40, x2: 56, y2: 40, label: 'knows well enough to hide', fontSize: 11 }];
+  const hidden = planGraphLabels({ nodes, edges });
+  assert.equal(hidden.edges.get('short').show, false, 'crowded edge label should start hidden');
+  const revealed = planGraphLabels({ nodes, edges, forceEdges: ['short'] });
+  assert.equal(revealed.edges.get('short').show, true, 'hover or selection did not reveal the crowded edge label');
+  assert.equal(edgeLabelIsHorizontal(revealed.edges.get('short').angle), true);
+});
+
+test('label plan follows live graph changes and drops removed items', () => {
+  const nodes = [
+    { id: 'a', x: 60, y: 70, r: 16, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+    { id: 'b', x: 240, y: 70, r: 16, label: 'Trail Shoe', name: 'Trail Shoe', type: 'Product', fontSize: 13, priority: 1 },
+  ];
+  const edges = [{ id: 'e1', x1: 60, y1: 70, x2: 240, y2: 70, label: 'placed', fontSize: 11 }];
+  const first = planGraphLabels({ nodes, edges, blocks: true });
+  assert.equal(first.nodes.get('a').show, true);
+  const renamed = planGraphLabels({
+    nodes: [{ ...nodes[0], label: 'Ada P.', name: 'Ada P.' }, nodes[1]],
+    edges: [{ ...edges[0], label: 'placed order' }],
+    blocks: true,
+  });
+  assert.equal(renamed.nodes.has('a'), true);
+  assert.equal(renamed.edges.get('e1').show, true);
+  const removed = planGraphLabels({ nodes: [nodes[1]], edges: [], blocks: true });
+  assert.equal(removed.nodes.has('a'), false, 'removed node stayed in the label plan');
+  assert.equal(removed.edges.has('e1'), false, 'removed edge stayed in the label plan');
+  assert.equal(removed.nodes.has('b'), true);
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {

@@ -10,7 +10,7 @@ export const NODE_LABEL_POSITIONS = ['right', 'above', 'below', 'left'];
 export const NODE_LABEL_FAR_POSITIONS = ['above2', 'below2'];
 export const EDGE_LABEL_ANGLE = 0;
 export const EDGE_LABEL_ALONG = [0.5, 0.38, 0.62, 0.26, 0.74, 0.18, 0.82];
-export const EDGE_LABEL_OFFSETS = [0, 12, -12, 20, -20, 28, -28, 36, -36, 46, -46];
+export const EDGE_LABEL_OFFSETS = [0, 12, -12, 20, -20, 28, -28, 36, -36, 46, -46, 56, -56];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
 

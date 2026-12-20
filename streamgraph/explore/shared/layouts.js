@@ -275,8 +275,10 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // Leaf ranks sit under the products. Spread them across the drawing width so the
   // blocks keep a clear gap after the camera fits the wider order rows.
   if (!o.wrong && nodes.length <= 80) evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o);
+  if (!o.wrong && nodes.length <= 80) splitMixedLeafRows(pos, nodes, levels, keys, primary, o, gapL);
   if (!o.wrong && nodes.length <= 80) recenterHierarchyParents(pos, primary, o, levels);
   if (!o.wrong && nodes.length <= 80) separateHierarchyRanks(pos, levels, keys, o, gapN);
+  if (!o.wrong && nodes.length <= 80) spreadNamedRanks(pos, nodes, o, ['Customer', 'Product']);
   // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
   // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
   // the drawing uses that space, without collapsing the bands or the tidy order.
@@ -300,6 +302,58 @@ export function evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o = {}) {
       const p = pos.get(id); if (!p) return;
       const even = lo + (hi - lo) * (i / (ids.length - 1));
       pos.set(id, { ...p, [cross]: even });
+    });
+  }
+  return pos;
+}
+
+/** Put mixed leaf types on separate rows so stocked-at and in-category buses do not share one band. */
+export function splitMixedLeafRows(pos, nodes, levels, keys, primary, o = {}, gapL = 80) {
+  const parents = new Set(primary.values());
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const axis = vertical ? 'y' : 'x';
+  const cross = vertical ? 'x' : 'y';
+  const dir = o.orientation === 'up' || o.orientation === 'right' ? 1 : -1;
+  let lo = Infinity, hi = -Infinity;
+  for (const n of nodes) { const p = pos.get(n.id); if (!p) continue; lo = Math.min(lo, p[cross]); hi = Math.max(hi, p[cross]); }
+  for (const k of keys) {
+    const ids = (levels.get(k) || []).filter(id => !parents.has(id));
+    if (ids.length !== (levels.get(k) || []).length || ids.length < 2) continue;
+    const groups = new Map();
+    for (const id of ids) {
+      const type = String(byId.get(id)?.type || '');
+      if (!groups.has(type)) groups.set(type, []);
+      groups.get(type).push(id);
+    }
+    if (groups.size < 2) continue;
+    const base = pos.get(ids[0])?.[axis] ?? 0;
+    [...groups.keys()].sort().forEach((type, gi) => {
+      const row = groups.get(type).sort((a, b) => (pos.get(a)?.[cross] ?? 0) - (pos.get(b)?.[cross] ?? 0));
+      row.forEach((id, i) => {
+        const p = pos.get(id); if (!p) return;
+        const even = row.length === 1 ? (lo + hi) / 2 : lo + (hi - lo) * (i / (row.length - 1));
+        pos.set(id, { ...p, [cross]: even, [axis]: base + dir * gi * gapL * 0.72 });
+      });
+    });
+  }
+  return pos;
+}
+
+/** Spread a short named rank across the drawing so fitted blocks keep a readable gap. */
+export function spreadNamedRanks(pos, nodes, o = {}, types = []) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  let lo = Infinity, hi = -Infinity;
+  for (const n of nodes) { const p = pos.get(n.id); if (!p) continue; lo = Math.min(lo, p[cross]); hi = Math.max(hi, p[cross]); }
+  if (!(hi > lo)) return pos;
+  for (const type of types) {
+    const ids = nodes.filter(n => n.type === type && pos.has(n.id)).map(n => n.id);
+    if (ids.length < 2 || ids.length > 8) continue;
+    ids.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+    ids.forEach((id, i) => {
+      const p = pos.get(id);
+      pos.set(id, { ...p, [cross]: lo + (hi - lo) * (i / (ids.length - 1)) });
     });
   }
   return pos;
@@ -450,6 +504,44 @@ export function spaceAndAlignForce(pos, nodes, links, o = {}, pinned = new Set()
     for (const id of ids) if (!pinned.has(id) && next.has(id)) pos.set(id, next.get(id));
     separateNodes(pos, ids, minDist, pinned);
   }
+  // Small drawings then settle onto relationship rows. The force pass still chooses
+  // the left-to-right order, so the same seed keeps the same drawing.
+  if (!pinned.size) arrangeForceRows(pos, nodes, links, o);
+  return pos;
+}
+
+/**
+ * Place a small force drawing onto relationship rows: roots above, children below,
+ * siblings in one even row. Force x only decides order inside a row.
+ */
+export function arrangeForceRows(pos, nodes, links, o = {}) {
+  if (!pos || nodes.length < 3 || nodes.length > 80) return pos;
+  const { level } = hierarchy(nodes, links, layoutOptions({ kind: 'hierarchy', orientation: 'down' }), new Set(), new Map());
+  const rows = new Map();
+  for (const n of nodes) {
+    const lv = level.get(n.id) ?? 0;
+    if (!rows.has(lv)) rows.set(lv, []);
+    rows.get(lv).push(n.id);
+  }
+  const keys = [...rows.keys()].sort((a, b) => a - b);
+  const gapX = unit(o) * 5.4, gapY = unit(o) * 4.2, maxPerRow = 10;
+  let rowIndex = 0;
+  const placedRows = [];
+  for (const k of keys) {
+    const ids = rows.get(k).sort((a, b) => (pos.get(a)?.x ?? 0) - (pos.get(b)?.x ?? 0) || (a < b ? -1 : 1));
+    for (let i = 0; i < ids.length; i += maxPerRow) {
+      placedRows.push(ids.slice(i, i + maxPerRow));
+      rowIndex++;
+    }
+  }
+  const width = Math.max(...placedRows.map(r => r.length), 1);
+  const full = Math.max(width - 1, 1) * gapX;
+  placedRows.forEach((ids, r) => {
+    ids.forEach((id, i) => {
+      const x = ids.length === 1 ? 0 : -full / 2 + full * (i / (ids.length - 1));
+      pos.set(id, { x, y: -r * gapY });
+    });
+  });
   return pos;
 }
 
