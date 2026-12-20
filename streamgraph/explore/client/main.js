@@ -18,6 +18,7 @@ import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
 import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
+import { MATRIX_ORDERS, buildAdjacencyMatrix, markMatrixSelection, matrixClickTarget, matrixCommunities, matrixIsDirected, matrixShowsAllLabels, orderMatrixNodes } from '../shared/matrix.js';
 import { communityBoxes } from '../shared/encoding.js';
 import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
@@ -48,7 +49,8 @@ const S = {
   styleConfig: null, style: null,
   designer: { ...DEFAULT_DESIGNER, ...(JSON.parse(localStorage.getItem('explore.designer') || 'null') || {}) },
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
-  pinned: new Set(), selected: new Set(), hovered: null, hoveredEdge: null,
+  pinned: new Set(), selected: new Set(), selectedLinks: new Set(), hovered: null, hoveredEdge: null,
+  matrixOpen: false, matrixOrder: 'default', matrixModel: null, matrixMarks: null, matrixLayout: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
@@ -321,6 +323,7 @@ function applyHighlight() {
   const nodes = new Set(), edges = new Set();
   if (S.pathIds) { for (const n of S.pathIds.nodeIds) if (graph.hasNode(n)) nodes.add(n); for (const e of S.pathIds.linkIds) if (graph.hasEdge(e)) { edges.add(e); renderer.setEdgeState(e, { isPath: true }); } }
   for (const id of S.selected) { if (!graph.hasNode(id)) continue; const nb = neighborhood(graph, id); nb.nodes.forEach(n => nodes.add(n)); nb.links.forEach(e => edges.add(e)); }
+  if (S.selectedLinks) for (const id of S.selectedLinks) if (graph.hasEdge(id)) { edges.add(id); const [s, t] = graph.extremities(id); nodes.add(s); nodes.add(t); renderer.setEdgeState(id, { isPath: true }); }
   if (nodes.size) renderer.setNodesState([...nodes], { isHighlighted: true });
   if (edges.size) renderer.setEdgesState([...edges], { isHighlighted: true });
   const sel = [...S.selected].filter(id => graph.hasNode(id)); if (sel.length) renderer.setNodesState(sel, { isSelected: true });
@@ -328,9 +331,20 @@ function applyHighlight() {
   showDetails(); syncLinkedSelection(); if (S.core) CL.updateBulkbar();
   scheduleLabelPlan();
 }
-function select(id, additive = false) { if (!additive) S.selected.clear(); if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
-function clearSelection() { S.selected.clear(); S.pathIds = null; applyHighlight(); }
-function selectAllVisible() { if (graph.order > 20000) return toast('Select all is capped at 20,000 visible nodes'); S.selected = new Set(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); applyHighlight(); }
+function select(id, additive = false) { if (!additive) { S.selected.clear(); S.selectedLinks.clear(); } if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
+function selectLink(ids, additive = false) {
+  const list = (Array.isArray(ids) ? ids : [ids]).filter(id => graph.hasEdge(id));
+  if (!additive) { S.selected.clear(); S.selectedLinks.clear(); }
+  for (const id of list) { if (S.selectedLinks.has(id) && additive) S.selectedLinks.delete(id); else S.selectedLinks.add(id); }
+  S.pathIds = null; applyHighlight();
+}
+function selectNodes(ids, additive = false) {
+  if (!additive) { S.selected.clear(); S.selectedLinks.clear(); }
+  for (const id of ids) if (graph.hasNode(id)) S.selected.add(id);
+  S.pathIds = null; applyHighlight();
+}
+function clearSelection() { S.selected.clear(); S.selectedLinks.clear(); S.pathIds = null; applyHighlight(); }
+function selectAllVisible() { if (graph.order > 20000) return toast('Select all is capped at 20,000 visible nodes'); S.selected = new Set(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); S.selectedLinks.clear(); applyHighlight(); }
 
 // ---------------------------------------------------------------- visibility: type filter, collapse, time window (§11.3, §11.6)
 function itemTime(it) { const t = Date.parse(it.eventTime || it.updatedAt); return Number.isNaN(t) ? null : t; }
@@ -378,6 +392,7 @@ function applyVisibility() {
   if (S.scale) { S.scale.visCount = shown.length - (S.hideIsolated ? 0 : 0); if (SC.onVisibilityChanged(se)) renderer.setEdgesState(se, { isHidden: true }); } // bundling draws these links as curves
   updateLegend(); updateCounts(); S.map.dirty = true;
   if (S.core) { CL.onVisibilityChanged(); CL.updateScopeBadge(); }
+  if (S.matrixOpen) renderMatrixView();
 }
 function toggleType(type) { S.undo.push({ kind: 'filter', hiddenTypes: new Set(S.hiddenTypes) }); if (S.hiddenTypes.has(type)) S.hiddenTypes.delete(type); else S.hiddenTypes.add(type); applyVisibility(); }
 
@@ -561,7 +576,7 @@ function drainDeltas() {
 function searchView(text) {
   const q = text.trim().toLowerCase(); if (!q) return [];
   const hits = graph.filterNodes((n, a) => !renderer.getNodeState(n).isHidden && [n, displayLabel(a.item), ...Object.values(a.item.properties).filter(v => typeof v !== 'object').map(String)].some(s => s.toLowerCase().includes(q)));
-  S.selected = new Set(hits); S.pathIds = null; applyHighlight();
+  S.selected = new Set(hits); S.selectedLinks.clear(); S.pathIds = null; applyHighlight();
   if (hits.length) focusNode(hits[0]);
   $('#search-info').textContent = hits.length ? `${hits.length} in view` : 'no match in view — try "graph"';
   return hits;
@@ -718,12 +733,226 @@ function bindDataTree(root) {
 }
 function syncLinkedSelection() {
   if (S.linkedView) renderLinkedView(S.linkedView);
+  if (S.matrixOpen) renderMatrixView();
   const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
   if (side && !side.hidden && title === 'Table') renderDesignerSide('table');
   if (side && !side.hidden && title === 'Tree') showDataTree();
 }
+function visibleMatrixLinks() {
+  const links = [];
+  graph.forEachEdge((id, attr, source, target) => {
+    if (renderer.getEdgeState(id).isHidden || renderer.getNodeState(source).isHidden || renderer.getNodeState(target).isHidden) return;
+    const item = attr.item || {};
+    links.push({ id, source, target, type: item.type || attr.edgeType || '', directed: item.directed !== false });
+  });
+  return links;
+}
+function visibleMatrixNodes() {
+  const rows = [];
+  graph.forEachNode((id, a) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    rows.push({ id, label: a.label || id, type: a.nodeType || a.item?.type || '' });
+  });
+  return rows;
+}
+function matrixCommunityMap(nodes, links) {
+  if (S.communityResult?.values) {
+    const values = S.communityResult.values;
+    const membership = {};
+    for (const node of nodes) {
+      const value = values instanceof Map ? values.get(node.id) : values[node.id];
+      if (value != null) membership[node.id] = value;
+    }
+    if (Object.keys(membership).length) return membership;
+  }
+  return matrixCommunities(nodes, links, S.layout.seed ?? 1);
+}
+function setMatrixOpen(open) {
+  S.matrixOpen = !!open;
+  const panel = $('#matrix-view');
+  if (panel) panel.hidden = !S.matrixOpen;
+  document.body.classList.toggle('matrix-open', S.matrixOpen);
+  renderer?.resize?.(); renderer?.refresh();
+  if (S.matrixOpen) renderMatrixView();
+}
+function shortMatrixLabel(node) {
+  const label = node.label || node.id;
+  return label.length > 16 ? `${label.slice(0, 15)}…` : label;
+}
+function matrixGeometry(count, showLabels) {
+  const labelBand = showLabels ? 118 : 18;
+  const topBand = showLabels ? 118 : 18;
+  const n = Math.max(1, count);
+  const host = $('#matrix-scroll');
+  const avail = Math.max(160, (host?.clientWidth || 320) - 4);
+  const minCell = showLabels ? 10 : 4;
+  const fitted = Math.floor((avail - labelBand) / n);
+  const cell = Math.max(minCell, Math.min(16, fitted));
+  return { labelBand, topBand, cell, n, size: labelBand + n * cell, height: topBand + n * cell, showLabels };
+}
+function drawMatrixAxes(ctx, ordered, marks, layout, colors) {
+  const { labelBand, topBand, cell, n, size, height, showLabels } = layout;
+  for (let i = 0; i < n; i++) {
+    const y = topBand + i * cell;
+    if (marks.rows[i]) {
+      ctx.fillStyle = '#FEF3C7';
+      ctx.fillRect(0, y, size, cell);
+    }
+    if (showLabels) {
+      ctx.fillStyle = marks.rows[i] ? '#92400E' : (colors.text || '#111827');
+      ctx.fillText(shortMatrixLabel(ordered[i]), 4, y + cell / 2);
+    } else if (marks.rows[i]) {
+      ctx.fillStyle = '#D97706';
+      ctx.fillRect(0, y, 4, cell);
+    }
+  }
+  for (let j = 0; j < n; j++) {
+    const x = labelBand + j * cell;
+    if (marks.cols[j]) {
+      ctx.fillStyle = 'rgba(254, 243, 199, 0.7)';
+      ctx.fillRect(x, 0, cell, height);
+    }
+    if (showLabels) {
+      ctx.save();
+      ctx.translate(x + cell / 2, topBand - 4);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = marks.cols[j] ? '#92400E' : (colors.text || '#111827');
+      ctx.fillText(shortMatrixLabel(ordered[j]), 0, 0);
+      ctx.restore();
+    } else if (marks.cols[j]) {
+      ctx.fillStyle = '#D97706';
+      ctx.fillRect(x, 0, cell, 4);
+    }
+  }
+}
+function drawMatrixMark(ctx, kind, directed, x, y, cell) {
+  const pad = Math.max(1, Math.floor(cell * 0.18));
+  if (kind === 'out' && directed) {
+    ctx.beginPath();
+    ctx.moveTo(x + pad, y + pad);
+    ctx.lineTo(x + cell - pad, y + cell / 2);
+    ctx.lineTo(x + pad, y + cell - pad);
+    ctx.closePath();
+    ctx.fill();
+    return;
+  }
+  ctx.fillRect(x + pad, y + pad, cell - pad * 2, cell - pad * 2);
+}
+function drawMatrixCells(ctx, matrix, marks, layout, colors) {
+  const { labelBand, topBand, cell, n } = layout;
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const x = labelBand + j * cell, y = topBand + i * cell;
+      ctx.strokeStyle = colors.dim || '#E3E7EE';
+      ctx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+      const kind = matrix.markAt(i, j);
+      if (!kind) continue;
+      ctx.fillStyle = marks.cells[i][j] ? '#D97706' : (colors.select || '#1F5FD1');
+      drawMatrixMark(ctx, kind, matrix.directed, x, y, cell);
+    }
+  }
+}
+function renderMatrixView() {
+  const panel = $('#matrix-view'), canvas = $('#matrix-canvas'), note = $('#matrix-note'), readout = $('#matrix-readout');
+  if (!panel || !canvas || !S.matrixOpen) return;
+  const nodes = visibleMatrixNodes();
+  const links = visibleMatrixLinks();
+  const directed = matrixIsDirected(links);
+  const communities = S.matrixOrder === 'community' ? matrixCommunityMap(nodes, links) : null;
+  const ordered = orderMatrixNodes(nodes, links, S.matrixOrder, { communities, seed: S.layout.seed ?? 1 });
+  const matrix = buildAdjacencyMatrix(ordered, links, { directed });
+  const marks = markMatrixSelection(matrix, [...S.selected], [...(S.selectedLinks || [])]);
+  S.matrixModel = matrix;
+  S.matrixMarks = marks;
+  const layout = matrixGeometry(ordered.length, matrixShowsAllLabels(ordered.length));
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = Math.round(layout.size * dpr);
+  canvas.height = Math.round(layout.height * dpr);
+  canvas.style.width = `${layout.size}px`;
+  canvas.style.height = `${layout.height}px`;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const colors = S.style?.colors || {};
+  ctx.fillStyle = colors.background || '#F7F8FB';
+  ctx.fillRect(0, 0, layout.size, layout.height);
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textBaseline = 'middle';
+  drawMatrixAxes(ctx, ordered, marks, layout, colors);
+  drawMatrixCells(ctx, matrix, marks, layout, colors);
+  S.matrixLayout = layout;
+  if (note) {
+    const dirText = directed ? 'directed: row → column' : 'undirected';
+    const labelText = layout.showLabels ? '' : ' · labels on hover or selection';
+    note.textContent = `${ordered.length} nodes · ${links.length} links · ${dirText} · order ${S.matrixOrder}${labelText}`;
+  }
+  if (readout && !readout.dataset.hold) {
+    const selectedId = [...S.selected][0];
+    const selectedNode = selectedId ? ordered.find(node => node.id === selectedId) : null;
+    if (selectedNode) readout.textContent = `${selectedNode.label} · ${selectedNode.type}`;
+    else readout.textContent = layout.showLabels ? 'Click a row, column or cell' : 'Hover or select to read a label';
+  }
+  const selectedIndex = ordered.findIndex(node => S.selected.has(node.id));
+  if (selectedIndex >= 0) {
+    const host = $('#matrix-scroll');
+    if (host) host.scrollTop = Math.max(0, layout.topBand + selectedIndex * layout.cell - host.clientHeight / 3);
+  }
+}
+function matrixHit(event) {
+  const canvas = $('#matrix-canvas'), layout = S.matrixLayout;
+  if (!canvas || !layout) return null;
+  const rect = canvas.getBoundingClientRect();
+  const x = event.clientX - rect.left, y = event.clientY - rect.top;
+  const { labelBand, topBand, cell, n } = layout;
+  if (x < 0 || y < 0) return null;
+  const col = Math.floor((x - labelBand) / cell), row = Math.floor((y - topBand) / cell);
+  if (y < topBand && col >= 0 && col < n) return { kind: 'column', col, row: -1 };
+  if (x < labelBand && row >= 0 && row < n) return { kind: 'row', row, col: -1 };
+  if (row >= 0 && col >= 0 && row < n && col < n) return { kind: 'cell', row, col };
+  return null;
+}
+function matrixReadout(hit) {
+  const matrix = S.matrixModel, readout = $('#matrix-readout');
+  if (!matrix || !readout) return;
+  if (!hit) { readout.textContent = matrixShowsAllLabels(matrix.order.length) ? 'Click a row, column or cell' : 'Hover or select to read a label'; return; }
+  const nodeAt = i => matrix.nodes[i];
+  if (hit.kind === 'row' || hit.kind === 'column') {
+    const node = nodeAt(hit.kind === 'row' ? hit.row : hit.col);
+    readout.textContent = node ? `${node.label} · ${node.type}` : '';
+    return;
+  }
+  const row = nodeAt(hit.row), col = nodeAt(hit.col), cell = matrix.cells[hit.row][hit.col];
+  if (cell.links.length) readout.textContent = `${row.label} → ${col.label} · ${cell.links.map(link => link.type || 'link').join(', ')}`;
+  else readout.textContent = `${row.label} · ${col.label}`;
+}
+function bindMatrixView() {
+  const canvas = $('#matrix-canvas'), order = $('#matrix-order');
+  if ($('#view-matrix')) $('#view-matrix').onclick = () => setMatrixOpen(!S.matrixOpen);
+  if (order) order.onchange = e => { S.matrixOrder = MATRIX_ORDERS.includes(e.target.value) ? e.target.value : 'default'; renderMatrixView(); };
+  if (!canvas) return;
+  canvas.addEventListener('mousemove', event => matrixReadout(matrixHit(event)));
+  canvas.addEventListener('mouseleave', () => matrixReadout(null));
+  canvas.addEventListener('click', event => {
+    const hit = matrixHit(event);
+    const target = matrixClickTarget(S.matrixModel, hit);
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey;
+    if (target.kind === 'link') selectLink(target.linkIds, additive);
+    else if (target.nodeIds.length === 1) select(target.nodeIds[0], additive);
+    else if (target.nodeIds.length) selectNodes(target.nodeIds, additive);
+    matrixReadout(hit);
+  });
+}
 function showDetails() {
   queueMicrotask(erDetails);
+  if ((!S.selected.size || ![...S.selected][0] || !graph.hasNode([...S.selected][0])) && S.selectedLinks?.size) {
+    const id = [...S.selectedLinks][0];
+    if (graph.hasEdge(id)) {
+      const it = graph.getEdgeAttribute(id, 'item') || {};
+      const [s, t] = graph.extremities(id);
+      $('#details').innerHTML = `<h3>${esc(it.label || it.type || 'Link')}</h3><p class="muted">${esc(it.type || '')} · ${esc(s)} → ${esc(t)}</p>
+        <table>${inspectorFields({ id, type: it.type, label: it.label || it.type || '', properties: it.properties }).map(field => `<tr><th>${esc(field.name)}</th><td>${esc(field.value)}</td></tr>`).join('')}</table>`;
+      return;
+    }
+  }
   const id = [...S.selected][0];
   if (!id || !graph.hasNode(id)) { $('#details').innerHTML = '<p class="muted">Click a node to see its properties. Double-click to expand. Shift-click to multi-select.</p>'; return; }
   const it = graph.getNodeAttribute(id, 'item');
@@ -857,6 +1086,7 @@ function bind() {
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
+  bindMatrixView();
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
@@ -1378,7 +1608,7 @@ async function applyViewState(st, { animate = true } = {}) {
   for (const id of st.pinned || []) if (graph.hasNode(id)) { S.pinned.add(id); restyleNode(id); }
   if (st.time) { $('#time').value = st.time.live !== false || st.time.cut == null ? 1000 : Math.min(999, st.time.cut); onTime(); }
   if (st.layout) { S.layout = { ...DEFAULT_LAYOUT, ...st.layout }; syncLayoutControls(); }
-  S.selected = new Set((st.selection || []).filter(id => graph.hasNode(id)));
+  S.selected = new Set((st.selection || []).filter(id => graph.hasNode(id))); S.selectedLinks.clear();
   applyVisibility(); applyHighlight();
   await applyMapState(st.map, { animate });
   const pos = st.positions && Object.keys(st.positions).length ? st.positions : null;
@@ -1533,7 +1763,7 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode,
+window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView,
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
