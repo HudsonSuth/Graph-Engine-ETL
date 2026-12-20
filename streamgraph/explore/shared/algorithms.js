@@ -6,7 +6,8 @@
 // graphology-shortest-path (shortest paths). Written here from the published papers (no third-party code copied):
 // Leiden (Traag, Waltman & van Eck 2019), Brandes betweenness with optional source sampling (Brandes 2001;
 // Brandes & Pich 2007), Jaccard similarity, modularity, eigenvector centrality by power iteration
-// (Bonacich 1972), and closeness centrality (Freeman 1978; Wasserman & Faust 1994 for disconnected graphs).
+// (Bonacich 1972), closeness centrality (Freeman 1978; Wasserman & Faust 1994 for disconnected graphs),
+// and clustering coefficient with graph density (Watts & Strogatz 1998).
 import Graph from 'graphology';
 import pagerankLib from 'graphology-metrics/centrality/pagerank.js';
 import louvainLib from 'graphology-communities-louvain';
@@ -26,6 +27,7 @@ export const ALGORITHMS = {
   jaccard: { level: 'link', kind: 'numeric', title: 'Jaccard similarity (per link, or top-k similar to one node)', params: { node: null, k: 20 } },
   eigenvector: { level: 'node', kind: 'numeric', title: 'Eigenvector centrality', params: { directed: false, maxIterations: 100, tolerance: 1e-6 } },
   closeness: { level: 'node', kind: 'numeric', title: 'Closeness centrality', params: { directed: false } },
+  clustering: { level: 'node', kind: 'numeric', title: 'Clustering coefficient', params: { directed: false } },
 };
 export const ALGORITHM_NAMES = Object.keys(ALGORITHMS);
 
@@ -149,6 +151,45 @@ export function closeness(input, { directed = false } = {}) {
     values[input.nodes[s]] = reached > 1 && n > 1 ? ((reached - 1) / (n - 1)) * ((reached - 1) / sum) : 0;
   }
   return { values, params: { directed } };
+}
+/** Local clustering coefficient: the share of a node's neighbour pairs that are linked.
+ *  Undirected by default. Nodes with fewer than two neighbours score 0.
+ *  Also returns the average local coefficient, transitivity, and density. */
+export function clustering(input, { directed = false } = {}) {
+  const nodes = input.nodes, n = nodes.length;
+  const neighbours = new Map(nodes.map(id => [id, new Set()]));
+  const linked = new Set();
+  const key = (a, b) => a < b ? `${a}\u0001${b}` : `${b}\u0001${a}`;
+  for (const link of input.links) {
+    if (link.s === link.t || !neighbours.has(link.s) || !neighbours.has(link.t)) continue;
+    if (directed) neighbours.get(link.s).add(link.t);
+    else { neighbours.get(link.s).add(link.t); neighbours.get(link.t).add(link.s); }
+    linked.add(directed ? `${link.s}\u0001${link.t}` : key(link.s, link.t));
+  }
+  const pairLinked = (a, b) => directed ? linked.has(`${a}\u0001${b}`) || linked.has(`${b}\u0001${a}`) : linked.has(key(a, b));
+  const values = {};
+  let localSum = 0, triangles = 0, triples = 0;
+  for (const id of nodes) {
+    const nbrs = [...neighbours.get(id)];
+    const k = nbrs.length;
+    if (k < 2) { values[id] = 0; continue; }
+    let linkedPairs = 0;
+    for (let i = 0; i < k; i++) for (let j = i + 1; j < k; j++) if (pairLinked(nbrs[i], nbrs[j])) linkedPairs++;
+    const possible = k * (k - 1) / 2;
+    values[id] = linkedPairs / possible;
+    localSum += values[id];
+    triples += possible;
+    triangles += linkedPairs;
+  }
+  const edges = linked.size;
+  const density = n > 1 ? (directed ? edges / (n * (n - 1)) : (2 * edges) / (n * (n - 1))) : 0;
+  return {
+    values,
+    average: n ? localSum / n : 0,
+    transitivity: triples ? triangles / triples : 0,
+    density,
+    params: { directed },
+  };
 }
 
 // ---------------------------------------------------------------- communities
@@ -326,7 +367,7 @@ export function jaccard(input, { node = null, k = 20 } = {}) {
 export function runAlgorithm(name, input, params = {}) {
   const def = ALGORITHMS[name]; if (!def) throw Object.assign(new Error(`unknown algorithm ${name}; one of ${ALGORITHM_NAMES.join(', ')}`), { code: 'bad_request' });
   const p = { ...def.params, ...Object.fromEntries(Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')) };
-  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard, eigenvector, closeness }[name];
+  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard, eigenvector, closeness, clustering }[name];
   const t0 = performance.now(), r = fn(input, p), ms = performance.now() - t0;
   const level = r.level || def.level, vals = Object.values(r.values);
   let min = Infinity, max = -Infinity, sum = 0; for (const x of vals) { if (x < min) min = x; if (x > max) max = x; sum += x; }

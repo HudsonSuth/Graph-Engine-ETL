@@ -141,7 +141,7 @@ function renderPaths() {
 }
 
 // ---------------------------------------------------------------- algorithms + visual encoding (§23.5)
-const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]], eigenvector: [['directed', false]], closeness: [['directed', false]] };
+const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]], eigenvector: [['directed', false]], closeness: [['directed', false]], clustering: [['directed', false]] };
 function renderParams() {
   const a = $('#algo').value, ps = PARAMS[a] || [];
   $('#algo-params').innerHTML = ps.map(([k, d]) => typeof d === 'boolean' ? `<label class="small"><input type="checkbox" data-p="${k}" ${d ? 'checked' : ''}> ${k}</label>` : `<label class="small">${k} <input data-p="${k}" value="${esc(d)}" size="8"></label>`).join('');
@@ -180,7 +180,7 @@ export async function runAlgo(algo = $('#algo').value, { params = readParams(), 
 function renderResult(r) {
   const el = $('#algo-result'); if (!el) return;
   const head = `<p class="small"><b>${esc(r.algo)}</b> on ${r.scope.nodes.toLocaleString()} nodes / ${r.scope.links.toLocaleString()} links (${esc(r.scopeKind)}) · ${Math.round(r.stats.ms)} ms server${r.approximate ? ` · sampled ${r.samples}` : ''}${r.cached ? ' · cached' : ''}</p>`;
-  const extra = r.modularity != null ? `<p class="small">${r.count} communities · modularity ${r.modularity.toFixed(4)}</p>` : r.count != null ? `<p class="small">${r.count} components, largest ${r.sizes?.[0]}</p>` : r.path ? `<p class="small">distance ${r.distance} via ${r.path.length} nodes</p>` : '';
+  const extra = r.modularity != null ? `<p class="small">${r.count} communities · modularity ${r.modularity.toFixed(4)}</p>` : r.average != null ? `<p class="small">average clustering ${fmt(r.average)} · transitivity ${fmt(r.transitivity)} · density ${fmt(r.density)}</p>` : r.count != null ? `<p class="small">${r.count} components, largest ${r.sizes?.[0]}</p>` : r.path ? `<p class="small">distance ${r.distance} via ${r.path.length} nodes</p>` : '';
   const top = (r.top || []).slice(0, 8).map(t => `<div class="top-item" data-id="${esc(t.id)}"><span>${esc(X.graph.hasNode(t.id) ? X.label(t.id) : t.id)}</span><span class="muted">${fmt(t.value)}</span></div>`).join('');
   el.innerHTML = head + extra + top;
 }

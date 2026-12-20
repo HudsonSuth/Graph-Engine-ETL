@@ -33,6 +33,7 @@ export function estimateAlgorithm(algo, n, m, params = {}, { wrong = ENV_WRONG, 
     case 'pagerank': ops = 30 * nm; break;
     case 'eigenvector': ops = (params.maxIterations ?? 100) * nm; break;
     case 'closeness': ops = n * nm; break;
+    case 'clustering': ops = n * Math.pow(shape?.excessDegree ?? (n ? (2 * m) / n : 0), 2) + m; break;
     case 'louvain': ops = 8 * nm; break;
     case 'leiden': ops = 6 * nm * (params.iterations ?? 2); break;
     case 'betweenness': { const exactMax = params.exactMax ?? 2000; approximate = wrong || n > exactMax; ops = (approximate ? Math.min(n, params.samples ?? 256) : n) * nm; break; } // CW2
