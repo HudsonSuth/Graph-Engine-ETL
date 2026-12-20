@@ -419,6 +419,16 @@ export function countDrawnCrossings(routes = []) {
   return { crossings, shallow, overlaps, sharedBuses };
 }
 
+/** A zoom or pan only rescales and shifts routes, so the crossing count stays the same. */
+export function crossingsUnchangedByZoom(routes = [], scale = 1.25, dx = 8, dy = -4) {
+  if (ENV_WRONG) return false;
+  const zoomed = routes.map(route => ({
+    ...route,
+    points: (route.points || []).map(p => ({ x: p.x * scale + dx, y: p.y * scale + dy })),
+  }));
+  return countDrawnCrossings(routes).crossings === countDrawnCrossings(zoomed).crossings;
+}
+
 /**
  * Mark a semicircular jump on the horizontal line at every crossing of two separate lines.
  * Shared buses meet at endpoints or run together, so they are not crossings and get no jump.

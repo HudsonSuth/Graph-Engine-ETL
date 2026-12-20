@@ -10,7 +10,7 @@ import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
-import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops } from '../shared/routing.js';
+import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
@@ -411,7 +411,7 @@ function onLayoutMessage({ data: m }) {
     const w = layoutWaiters.splice(0); w.forEach(f => f());
     const fit = S.lastLayoutFull && S.map.mode !== 'map';
     const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
-    setTimeout(() => { if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); applyLabelPlan(); }, wait);
+    setTimeout(() => { if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
   }
 }
 function runLayout({ full = false } = {}) {
@@ -726,9 +726,33 @@ function fitCamera(ids, animate = true) {
 
 /** Place node and edge labels in viewport pixels so text stays readable and does not pile up. */
 let labelPlanTimer = null;
+function displayScale() {
+  const a = renderer.framedGraphToViewport({ x: 0, y: 0 });
+  const b = renderer.framedGraphToViewport({ x: 1, y: 0 });
+  const c = renderer.framedGraphToViewport({ x: 0, y: 1 });
+  return { sx: b.x - a.x || 1, sy: c.y - a.y || 1 };
+}
+function projectRoute(points, sourceBlock, targetBlock, scale) {
+  const projected = points.map(p => renderer.framedGraphToViewport({ x: p.x / scale.sx, y: p.y / scale.sy }));
+  if (projected.length < 2) return projected;
+  const start = rectPort(sourceBlock, projected[1] || projected[0]);
+  const end = rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]);
+  projected[0] = { ...projected[0], x: start.x, y: start.y, side: start.side };
+  projected[projected.length - 1] = { ...projected[projected.length - 1], x: end.x, y: end.y, side: end.side };
+  if (projected.length > 2) {
+    if (Math.abs(projected[1].x - projected[0].x) < Math.abs(projected[1].y - projected[0].y)) projected[1] = { ...projected[1], x: projected[0].x };
+    else projected[1] = { ...projected[1], y: projected[0].y };
+    const n = projected.length;
+    if (Math.abs(projected[n - 2].x - projected[n - 1].x) < Math.abs(projected[n - 2].y - projected[n - 1].y)) projected[n - 2] = { ...projected[n - 2], x: projected[n - 1].x };
+    else projected[n - 2] = { ...projected[n - 2], y: projected[n - 1].y };
+  }
+  return projected;
+}
 function applyLabelPlan() {
   if (!renderer || !S.style || S.map.mode === 'map') { const cv = document.querySelector('#edge-label-layer'); if (cv) cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height); return; }
-  const nodes = [], edges = [], connectors = [];
+  const nodes = [], edges = [], connectors = [], routeNodes = [];
+  if (!S.routeScale) S.routeScale = displayScale();
+  const scale = S.routeScale;
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
     const d = renderer.getNodeDisplayData(id); if (!d) return;
@@ -736,12 +760,16 @@ function applyLabelPlan() {
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
     nodes.push(node);
+    const rx = d.x * scale.sx, ry = d.y * scale.sy;
+    routeNodes.push({ id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
+  const routeById = new Map(routeNodes.map(n => [n.id, n]));
   graph.forEachEdge((e, a, s, t) => {
     if (renderer.getEdgeState(e).isHidden) return;
-    const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
-    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8), sourceBox: A.block, targetBox: B.block, obstacles: nodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
+    const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
+    const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
+    const points = projectRoute(routed, A.block, B.block, scale);
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
     if (!a.label) return;
