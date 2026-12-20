@@ -1,0 +1,19 @@
+// Proof the layout / label / slope-routing suite fails on the deliberately wrong build
+// (LAYOUT_IMPL=wrong): sprawled positions, unreadable labels, orthogonal routes sold as slope.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+test('layout suite fails when labels are unreadable, edges detach, routing is not slope, or the drawing sprawls', () => {
+  const file = fileURLToPath(new URL('./layout-labels.test.js', import.meta.url));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT'));
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', file], {
+    env: { ...env, LAYOUT_IMPL: 'wrong' }, encoding: 'utf8', timeout: 120000,
+  });
+  assert.notEqual(r.status, 0, 'suite must fail with LAYOUT_IMPL=wrong');
+  const out = `${r.stdout}\n${r.stderr}`;
+  assert.match(out, /✖ [^\n]*compact/);
+  assert.match(out, /✖ [^\n]*readable/);
+  assert.match(out, /✖ [^\n]*slope routing/);
+});

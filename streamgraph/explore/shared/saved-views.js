@@ -5,7 +5,7 @@ import { sanitizeSavedLayers } from './layers.js';
 
 export const VIEW_STATE_VERSION = 1;
 export const VIEW_BUNDLE_FORMAT = 'streamgraph-explore-views';
-const LAYOUT_KEYS = ['kind', 'spacing', 'orientation', 'incremental', 'animate', 'roots', 'durationMs', 'levelProperty', 'orderBy', 'pack', 'iterations', 'seed', 'timeProperty', 'groupBy'];
+const LAYOUT_KEYS = ['kind', 'spacing', 'orientation', 'incremental', 'animate', 'roots', 'durationMs', 'levelProperty', 'orderBy', 'pack', 'iterations', 'seed', 'timeProperty', 'groupBy', 'routing'];
 const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists', 'in']);
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 const strs = (v, max = 5000) => (Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 500))].slice(0, max) : []);

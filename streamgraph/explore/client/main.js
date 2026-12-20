@@ -9,6 +9,8 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
+import { planGraphLabels, MIN_LABEL_PX } from '../shared/labels.js';
+import { edgePathName as slopePathName } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
@@ -102,15 +104,10 @@ function restyleNode(id) {
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
   if (S.enc && (S.enc.size || S.enc.color)) CL.encodeNode(id); // algorithm results mapped to size / colour (SPEC §23.5)
 }
-// Connector routing (Tom Sawyer-style separation of layout and routing). The Sigma step paths draw
-// right-angle connectors; vertical/horizontal variants keep the first segment on the layer axis.
+// Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws slope routes:
+// straight diagonal segments, with short axis stubs on hierarchy so layered drawings stay tidy.
 function edgePathName() {
-  const r = S.layout.routing || 'auto';
-  const orthogonal = r === 'orthogonal' || (r === 'auto' && S.layout.kind === 'hierarchy');
-  const rounded = r === 'rounded';
-  if (!orthogonal && !rounded) return null;
-  const vertical = S.layout.orientation !== 'left' && S.layout.orientation !== 'right';
-  return (rounded ? 'stepCurved' : 'step') + (vertical ? 'Down' : 'Side');
+  return slopePathName(S.layout.routing || 'auto', S.layout.kind, S.layout.orientation);
 }
 // Relationship text carried by the connector itself. Sigma's edge-label shader places each
 // character on the routed path (including step/taxi corners) and keeps it upright, so the
@@ -128,7 +125,7 @@ function restyleEdge(id) {
     labelColor: S.style.colors.text, labelSize: 11, labelPosition: 'over', labelBackgroundColor: S.style.colors.labelBg, labelBackgroundPadding: 3 });
   if (S.enc?.edge) CL.encodeEdge(id);
 }
-function restyleAll() { if (!S.style) return; graph.forEachNode(restyleNode); graph.forEachEdge(restyleEdge); renderer?.refresh(); updateLegend(); S.map.dirty = true; }
+function restyleAll() { if (!S.style) return; graph.forEachNode(restyleNode); graph.forEachEdge(restyleEdge); renderer?.refresh(); applyLabelPlan(); updateLegend(); S.map.dirty = true; }
 
 // ---------------------------------------------------------------- renderer
 // Sigma keys edge paths by name, and the GLSL entry points are generated from that name. Clone a
@@ -145,6 +142,65 @@ const STEP_DOWN = pathVariant(pathStep({ orientation: 'vertical' }), 'stepDown')
 const STEP_SIDE = pathVariant(pathStep({ orientation: 'horizontal' }), 'stepSide');
 const STEP_CURVED_DOWN = pathVariant(pathStepCurved({ orientation: 'vertical' }), 'stepCurvedDown');
 const STEP_CURVED_SIDE = pathVariant(pathStepCurved({ orientation: 'horizontal' }), 'stepCurvedSide');
+// Slope polyline: short stub along the layer axis, then a straight diagonal, then a stub into the target.
+function pathSlope(name, vertical) {
+  const axis = vertical ? 'y' : 'x';
+  return {
+    name, segments: 24, hasSharpCorners: false, linearParameterization: false, needsNodeSize: false,
+    glsl: `
+void get${name[0].toUpperCase() + name.slice(1)}SegmentPoints(vec2 source, vec2 target, out vec2 c1, out vec2 c2) {
+  vec2 delta = target - source;
+  float span = abs(delta.${axis});
+  float stub = min(span * 0.18, span * 0.35);
+  float dir = delta.${axis} >= 0.0 ? 1.0 : -1.0;
+  c1 = source;
+  c2 = target;
+  c1.${axis} = source.${axis} + dir * stub;
+  c2.${axis} = target.${axis} - dir * stub;
+}
+vec2 path_${name}_position(float t, vec2 source, vec2 target) {
+  vec2 delta = target - source;
+  if (abs(delta.x) < 0.0001 || abs(delta.y) < 0.0001) return mix(source, target, t);
+  vec2 c1, c2;
+  get${name[0].toUpperCase() + name.slice(1)}SegmentPoints(source, target, c1, c2);
+  float L1 = length(c1 - source), L2 = length(c2 - c1), L3 = length(target - c2);
+  float totalLen = max(L1 + L2 + L3, 0.0001);
+  float dist = t * totalLen;
+  if (dist <= L1) return mix(source, c1, dist / max(L1, 0.0001));
+  if (dist <= L1 + L2) return mix(c1, c2, (dist - L1) / max(L2, 0.0001));
+  return mix(c2, target, (dist - L1 - L2) / max(L3, 0.0001));
+}
+float path_${name}_length(vec2 source, vec2 target) {
+  vec2 delta = target - source;
+  if (abs(delta.x) < 0.0001 || abs(delta.y) < 0.0001) return length(delta);
+  vec2 c1, c2;
+  get${name[0].toUpperCase() + name.slice(1)}SegmentPoints(source, target, c1, c2);
+  return length(c1 - source) + length(c2 - c1) + length(target - c2);
+}
+`,
+    analyticalTangentGlsl: `
+vec2 path_${name}_tangent(float t, vec2 source, vec2 target) {
+  vec2 delta = target - source;
+  if (abs(delta.x) < 0.0001 || abs(delta.y) < 0.0001) return length(delta) > 0.0001 ? normalize(delta) : vec2(1.0, 0.0);
+  vec2 c1, c2;
+  get${name[0].toUpperCase() + name.slice(1)}SegmentPoints(source, target, c1, c2);
+  float L1 = length(c1 - source), L2 = length(c2 - c1), L3 = length(target - c2);
+  float totalLen = max(L1 + L2 + L3, 0.0001);
+  float t1 = L1 / totalLen, t2 = (L1 + L2) / totalLen;
+  if (t < t1) return length(c1 - source) > 0.0001 ? normalize(c1 - source) : vec2(1.0, 0.0);
+  if (t < t2) return length(c2 - c1) > 0.0001 ? normalize(c2 - c1) : vec2(1.0, 0.0);
+  return length(target - c2) > 0.0001 ? normalize(target - c2) : vec2(1.0, 0.0);
+}
+vec2 path_${name}_normal(float t, vec2 source, vec2 target) {
+  vec2 tangent = path_${name}_tangent(t, source, target);
+  return vec2(-tangent.y, tangent.x);
+}
+`,
+    uniforms: [], attributes: [],
+  };
+}
+const SLOPE_DOWN = pathSlope('slopeDown', true);
+const SLOPE_SIDE = pathSlope('slopeSide', false);
 let renderer = null, rendererHasSymbols = false;
 const CLEAR = 'rgba(0,0,0,0)';
 let symTimer = null;
@@ -165,9 +221,9 @@ function createRenderer() {
           // symbols (SPEC §20): composed images in a texture atlas, drawn over a transparent square
           ...(withSymbols ? [layerImage({ drawingMode: 'image', imageAttribute: 'image', padding: 0, textureManagerOptions: { size: { mode: 'force', value: S.style.symbols.size }, objectFit: 'contain' } })] : [])] },
       edges: { paths: [pathLine(), pathLoop(), pathCurved(), pathStep(), // original step defines the shared STEP_* constants the edge-label shader references
-        // Orthogonal connectors (Tom Sawyer-style clean lines). Names are set per orientation so the
-        // first/last segment follows the hierarchy axis instead of flipping per edge.
-        STEP_DOWN, STEP_SIDE, STEP_CURVED_DOWN, STEP_CURVED_SIDE], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
+        // Orthogonal connectors stay available. Slope connectors are the default: straight diagonals,
+        // with a short axis stub on hierarchy so the long run is a single slope.
+        STEP_DOWN, STEP_SIDE, STEP_CURVED_DOWN, STEP_CURVED_SIDE, SLOPE_DOWN, SLOPE_SIDE], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
         // and solid links paint their gaps in the link colour via an attribute-driven gapColor.
         layers: [layerDashed({ dashSize: { value: 7, mode: 'pixels' }, gapSize: { value: 5, mode: 'pixels' }, gapColor: { attribute: 'gapColor' } })],
         // Labels ride the selected path (line / curved / step) and stay upright, so they rotate
@@ -185,9 +241,9 @@ function createRenderer() {
         borderColor: (a, s, g) => (s.isSelected ? C().select : a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.borderColor || a.color),
         ...(withSymbols ? { image: (a, s, g) => (!a.symbol ? null : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? a.imageDim : a.image) } : {}),
         label: { attribute: 'label' },
-        labelSize: a => (S.presenting ? 20 : a.labelSize || 14), // per-type size from the style; presenter mode enlarges labels
+        labelSize: a => (S.presenting ? 20 : Math.max(MIN_LABEL_PX, a.labelPlanSize || a.labelSize || 14)), // per-type size from the style; presenter mode enlarges labels
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
-        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelShow === 'never' ? 'hidden' : a.labelShow === 'always' ? 'visible' : 'auto'),
+        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelShow === 'always' ? 'visible' : 'auto'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHovered || s.isSelected || s.isHighlighted ? 'topNodes' : 'nodes'),
         backdropVisibility: (a, s) => (s.isHovered ? 'visible' : 'hidden'),
@@ -202,7 +258,8 @@ function createRenderer() {
         parallelPath: 'curved',
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor', defaultValue: '#E6EBF5' },
-        labelSize: { attribute: 'labelSize', defaultValue: 11 },
+        labelSize: a => Math.max(MIN_LABEL_PX, a.labelPlanSize || a.labelSize || 11),
+        labelVisibility: (a, s) => (s.isHighlighted || s.isPath ? 'visible' : a.labelPlanShow === false ? 'hidden' : 'visible'),
         labelPosition: { attribute: 'labelPosition', defaultValue: 'over' },
         labelBackgroundColor: { attribute: 'labelBackgroundColor', defaultValue: 'transparent' },
         labelBackgroundPadding: { attribute: 'labelBackgroundPadding', defaultValue: 3 },
@@ -214,7 +271,7 @@ function createRenderer() {
     settings: { enableNodeDrag: true, enableEdgeEvents: graph.size <= 50000, hideEdgesOnMove: false,
       labelRenderedSizeThreshold: S.style?.settings?.labelRenderedSizeThreshold ?? 6,
       labelDensity: S.style?.settings?.labelDensity ?? 0.85, labelPixelSnapping: true,
-      renderEdgeLabels: true, edgeLabelAnchors: graph.size <= 400 ? 'allNodes' : 'nodeLabels',
+      renderEdgeLabels: true, edgeLabelAnchors: 'allNodes',
       antialiasEdges: true, antiAliasingFeather: 1, minEdgeThickness: 1.6,
       zoomToSizeRatioFunction: r => Math.sqrt(r), itemSizesReference: 'screen', autoRescale: true },
   });
@@ -222,8 +279,9 @@ function createRenderer() {
   // link picking costs a second edge pass every frame; on big views switch it off while the camera moves and back on
   // when it rests (right-click / hover on links still works whenever the view is still) (SPEC §23.8)
   { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting('enableEdgeEvents', true), 250); }); }
-  renderer.on('enterNode', ({ node }) => { S.hovered = node; });
-  renderer.on('leaveNode', () => { S.hovered = null; });
+  renderer.getCamera().on('updated', scheduleLabelPlan);
+  renderer.on('enterNode', ({ node }) => { S.hovered = node; scheduleLabelPlan(); });
+  renderer.on('leaveNode', () => { S.hovered = null; scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey));
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
@@ -249,6 +307,7 @@ function applyHighlight() {
   const sel = [...S.selected].filter(id => graph.hasNode(id)); if (sel.length) renderer.setNodesState(sel, { isSelected: true });
   S.hlSets = { nodes, edges }; S.map.hlDirty = true;
   showDetails(); if (S.core) CL.updateBulkbar();
+  scheduleLabelPlan();
 }
 function select(id, additive = false) { if (!additive) S.selected.clear(); if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
 function clearSelection() { S.selected.clear(); S.pathIds = null; applyHighlight(); }
@@ -339,7 +398,13 @@ function onLayoutMessage({ data: m }) {
   animateTo(target, m.done ? S.layout.durationMs : Math.min(S.layout.durationMs, 180));
   setStatus('layout', m.done ? `${S.layout.kind} ${Math.round(m.ms)} ms${m.watchdog ? ' (watchdog stop)' : ''}` : `${S.layout.kind} ${Math.round(m.progress * 100)}%`);
   if (S.scale) { SC.progress('layout', m.done ? false : m.progress, `Layout (${S.layout.kind})`); if (m.done) { S.scale.lastLayout = { kind: S.layout.kind, ms: m.ms, nodes: runNodes.length }; setTimeout(() => SC.onLayoutDone(), (S.layout.animate ? S.layout.durationMs : 0) + 30); } }
-  if (m.done) { S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; S.metrics.layoutDone = true; runNodes = null; const w = layoutWaiters.splice(0); w.forEach(f => f()); }
+  if (m.done) {
+    S.metrics.lastLayoutMs = m.ms; S.metrics.layoutRuns++; S.metrics.layoutDone = true; runNodes = null;
+    const w = layoutWaiters.splice(0); w.forEach(f => f());
+    const fit = S.lastLayoutFull && S.map.mode !== 'map';
+    const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
+    setTimeout(() => { if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); applyLabelPlan(); }, wait);
+  }
 }
 function runLayout({ full = false } = {}) {
   // Map mode draws from lat/lon. Starting the force worker here only steals CPU from the first map paint.
@@ -363,6 +428,7 @@ function runLayout({ full = false } = {}) {
   const links = []; graph.forEachEdge((e, a, s, t) => { if (vis.has(s) && vis.has(t)) links.push([s, t]); });
   const prev = {}; for (const id of visible) { const a = graph.getNodeAttributes(id); if (Number.isFinite(a.x) && a.placed !== false) prev[id] = [a.x, a.y]; }
   const kind = incremental ? 'force' : S.layout.kind; // incremental placement always uses stable local relaxation
+  S.lastLayoutFull = !incremental;
   runNodes = visible; runId++; layoutT0 = performance.now();
   layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental, groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
   S.newNodes.clear();
@@ -575,7 +641,7 @@ function setTheme(t) { if (S.map.view) { S.map.view.colors = MAP_COLORS[t] || MA
   S.theme = t; localStorage.setItem('explore.theme', t); applyStyleConfig(S.styleConfig, false); $('#theme').textContent = t === 'dark' ? '☀ Light' : '☾ Dark'; }
 function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
-  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); runLayout({ full: true }); };
+  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
@@ -583,7 +649,7 @@ function bind() {
   $('#layout-group').value = S.layout.groupBy || ''; $('#layout-group').onchange = e => { S.layout.groupBy = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'community') runLayout({ full: true }); };
   $('#spacing').value = S.layout.spacing; $('#spacing').oninput = e => { S.layout.spacing = Number(e.target.value); saveLayout(); };
   $('#orientation').value = S.layout.orientation; $('#orientation').onchange = e => { S.layout.orientation = e.target.value; saveLayout(); restyleAll(); if (S.layout.kind === 'hierarchy') runLayout({ full: true }); };
-  $('#edge-routing').value = S.layout.routing || 'auto'; $('#edge-routing').onchange = e => { S.layout.routing = e.target.value; saveLayout(); restyleAll(); };
+  if ($('#edge-routing')) { $('#edge-routing').value = S.layout.routing || 'auto'; $('#edge-routing').onchange = e => { S.layout.routing = e.target.value; saveLayout(); restyleAll(); }; }
   $('#roots-from-selection').onclick = () => { S.layout.roots = [...S.selected]; saveLayout(); toast(`Roots: ${S.layout.roots.length ? S.layout.roots.join(', ') : 'auto'}`); if (['hierarchy', 'radial'].includes(S.layout.kind)) runLayout({ full: true }); };
   $('#theme').onclick = () => setTheme(S.theme === 'dark' ? 'light' : 'dark');
   $('#search').onkeydown = e => { if (e.key === 'Enter') (e.shiftKey ? searchGraph : searchView)(e.target.value); if (e.key === 'Escape') { e.target.value = ''; clearSelection(); } };
@@ -645,8 +711,38 @@ function fitCamera(ids, animate = true) {
   const pts = ids.map(id => renderer.getNodeDisplayData(id)).filter(d => d && Number.isFinite(d.x));
   if (!pts.length) return (animate ? renderer.getCamera().reset({ duration: 400 }) : renderer.getCamera().setState({ x: 0.5, y: 0.5, ratio: 1, angle: 0 }));
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const d of pts) { x0 = Math.min(x0, d.x); x1 = Math.max(x1, d.x); y0 = Math.min(y0, d.y); y1 = Math.max(y1, d.y); }
-  const st = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio: Math.max(0.08, Math.min(1.2, Math.max(x1 - x0, y1 - y0) * 1.25)), angle: 0 };
+  const st = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio: Math.max(0.08, Math.min(1.35, Math.max(x1 - x0, y1 - y0) * 1.4)), angle: 0 };
   return animate ? renderer.getCamera().animate(st, { duration: 450 }) : renderer.getCamera().setState(st);
+}
+
+/** Place node and edge labels in viewport pixels so text stays readable and does not pile up. */
+let labelPlanTimer = null;
+function applyLabelPlan() {
+  if (!renderer || !S.style || S.map.mode === 'map') return;
+  const nodes = [], edges = [];
+  graph.forEachNode((id, a) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    const d = renderer.getNodeDisplayData(id); if (!d) return;
+    const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
+    nodes.push({ id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) });
+  });
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  graph.forEachEdge((e, a, s, t) => {
+    if (renderer.getEdgeState(e).isHidden) return;
+    const A = byId.get(s), B = byId.get(t); if (!A || !B || !a.label) return;
+    edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, label: a.label, fontSize: a.labelSize || 11 });
+  });
+  const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
+  const forceEdges = graph.filterEdges(e => { const st = renderer.getEdgeState(e); return st.isHighlighted || st.isPath; });
+  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges });
+  graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX }); });
+  graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX }); });
+  S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size };
+  renderer.refresh();
+}
+function scheduleLabelPlan() {
+  if (labelPlanTimer) return;
+  labelPlanTimer = setTimeout(() => { labelPlanTimer = null; applyLabelPlan(); }, 40);
 }
 async function applyViewState(st, { animate = true } = {}) {
   st = st || {};
@@ -685,7 +781,7 @@ async function applyAnalysis(a) {
   if (had && !groups.size) { restyleAll(); CL.renderEncLegend(); }
 }
 function syncLayoutControls() {
-  $('#layout-kind').value = S.layout.kind; $('#spacing').value = S.layout.spacing; $('#orientation').value = S.layout.orientation; $('#edge-routing').value = S.layout.routing || 'auto';
+  $('#layout-kind').value = S.layout.kind; $('#spacing').value = S.layout.spacing; $('#orientation').value = S.layout.orientation; if ($('#edge-routing')) $('#edge-routing').value = S.layout.routing || 'auto';
   $('#incremental').checked = !!S.layout.incremental; $('#animate').checked = !!S.layout.animate;
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-group').value = S.layout.groupBy || '';
 }

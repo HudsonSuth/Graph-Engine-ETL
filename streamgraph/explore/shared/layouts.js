@@ -3,11 +3,12 @@
 import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
+import { ROUTING_KINDS } from './routing.js';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community'];
-// Edge routing follows Tom Sawyer's split between node placement and connector routing: 'auto' draws
-// hierarchy layouts with orthogonal (right-angle) connectors, everything else straight.
-export const ROUTING_KINDS = ['auto', 'straight', 'orthogonal', 'rounded'];
+// Edge routing follows Tom Sawyer's split between node placement and connector routing.
+// 'auto' draws slope routes: straight diagonal segments. Orthogonal stays an explicit option.
+export { ROUTING_KINDS };
 export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false };
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.SCALE_IMPL === 'wrong'; // SPEC §24.7 deliberately wrong build (Node); the browser passes it explicitly
@@ -264,7 +265,117 @@ function hierarchy(nodes, links, o, pinned, prev) {
     const p = o.orientation === 'up' ? { x: a, y: b } : o.orientation === 'left' ? { x: -b, y: a } : o.orientation === 'right' ? { x: b, y: a } : { x: a, y: -b };
     pos.set(id, p);
   }); }
+  // Extra parents and cross-links (a warehouse stocked from a product on the far side) leave long
+  // horizontal spans after the tidy-tree pass. Median sweeps pull those nodes toward every neighbour
+  // while the level bands stay put, so connectors stay short enough to follow.
+  if (!o.wrong) refineHierarchy(pos, nodes, links, level, o, gapN);
   return { pos, level };
+}
+
+function hierarchyAxis(o) { return o.orientation === 'left' || o.orientation === 'right' ? 'y' : 'x'; }
+
+function maxAxisSpan(pos, links, axis) {
+  let m = 0;
+  for (const l of links) { const a = pos.get(l.source), b = pos.get(l.target); if (a && b) m = Math.max(m, Math.abs(a[axis] - b[axis])); }
+  return m;
+}
+
+/** Median neighbour sweeps + same-level separation. Runs only when a connector already spans several slots. */
+export function refineHierarchy(pos, nodes, links, level, o, gapN) {
+  const axis = hierarchyAxis(o);
+  if (maxAxisSpan(pos, links, axis) <= gapN * 3.2) return pos;
+  const { adj } = adjacency(nodes, links);
+  const byLevel = new Map();
+  for (const n of nodes) { const l = level.get(n.id); if (!byLevel.has(l)) byLevel.set(l, []); byLevel.get(l).push(n.id); }
+  for (let iter = 0; iter < 12; iter++) {
+    const next = new Map();
+    for (const n of nodes) {
+      const p = pos.get(n.id);
+      const nb = [...(adj.get(n.id) || [])].map(id => pos.get(id)?.[axis]).filter(Number.isFinite).sort((a, b) => a - b);
+      next.set(n.id, nb.length ? p[axis] * 0.3 + nb[nb.length >> 1] * 0.7 : p[axis]);
+    }
+    for (const ids of byLevel.values()) {
+      ids.sort((a, b) => next.get(a) - next.get(b) || (a < b ? -1 : 1));
+      for (let i = 1; i < ids.length; i++) {
+        const prev = next.get(ids[i - 1]), cur = next.get(ids[i]);
+        if (cur < prev + gapN) next.set(ids[i], prev + gapN);
+      }
+    }
+    for (const n of nodes) { const p = pos.get(n.id); pos.set(n.id, { ...p, [axis]: next.get(n.id) }); }
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (const n of nodes) { const v = pos.get(n.id)[axis]; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  const mid = (lo + hi) / 2;
+  for (const n of nodes) { const p = pos.get(n.id); pos.set(n.id, { ...p, [axis]: p[axis] - mid }); }
+  return pos;
+}
+
+/** Push overlapping nodes apart without changing the drawing's overall scale. Pinned nodes stay put. */
+export function separateNodes(pos, ids, minDist, pinned = new Set()) {
+  if (!(minDist > 0) || ids.length < 2) return pos;
+  const cell = minDist, key = (x, y) => `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
+  for (let iter = 0; iter < 8; iter++) {
+    const hash = new Map();
+    for (const id of ids) { const p = pos.get(id); if (!p) continue; const k = key(p.x, p.y); let b = hash.get(k); if (!b) hash.set(k, b = []); b.push(id); }
+    let moved = 0;
+    for (const id of ids) {
+      if (pinned.has(id)) continue;
+      const p = pos.get(id); if (!p) continue;
+      const cx = Math.floor(p.x / cell), cy = Math.floor(p.y / cell);
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+        const bucket = hash.get(`${cx + i},${cy + j}`); if (!bucket) continue;
+        for (const other of bucket) {
+          if (other <= id) continue;
+          const q = pos.get(other); if (!q) continue;
+          let dx = p.x - q.x, dy = p.y - q.y, d = Math.hypot(dx, dy);
+          if (d >= minDist) continue;
+          if (d < 1e-6) { dx = 1e-3; dy = 0; d = 1e-3; }
+          const push = (minDist - d) / 2, ux = dx / d, uy = dy / d;
+          if (!pinned.has(id)) { p.x += ux * push; p.y += uy * push; }
+          if (!pinned.has(other)) { q.x -= ux * push; q.y -= uy * push; }
+          moved++;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return pos;
+}
+
+/** Layout quality used by the readability tests: short edges, few crossings, finite positions. */
+export function layoutQuality(pos, nodes, links) {
+  const ids = nodes.map(n => n.id).filter(id => pos.has(id));
+  const box = bbox(pos, ids);
+  const lens = [];
+  for (const l of links) { const a = pos.get(l.source), b = pos.get(l.target); if (a && b && l.source !== l.target) lens.push(Math.hypot(a.x - b.x, a.y - b.y)); }
+  lens.sort((a, b) => a - b);
+  const mean = lens.length ? lens.reduce((s, x) => s + x, 0) / lens.length : 0;
+  const segs = links.map(l => { const a = pos.get(l.source), b = pos.get(l.target); return a && b && l.source !== l.target ? { s: l.source, t: l.target, x1: a.x, y1: a.y, x2: b.x, y2: b.y } : null; }).filter(Boolean);
+  const orient = (ax, ay, bx, by, cx, cy) => Math.sign((bx - ax) * (cy - ay) - (by - ay) * (cx - ax));
+  let crossings = 0;
+  for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
+    const p = segs[i], q = segs[j];
+    if (p.s === q.s || p.s === q.t || p.t === q.s || p.t === q.t) continue;
+    const o1 = orient(p.x1, p.y1, p.x2, p.y2, q.x1, q.y1), o2 = orient(p.x1, p.y1, p.x2, p.y2, q.x2, q.y2);
+    const o3 = orient(q.x1, q.y1, q.x2, q.y2, p.x1, p.y1), o4 = orient(q.x1, q.y1, q.x2, q.y2, p.x2, p.y2);
+    if (o1 !== o2 && o3 !== o4) crossings++;
+  }
+  let overlaps = 0, minNN = Infinity;
+  for (let i = 0; i < ids.length; i++) {
+    const a = pos.get(ids[i]);
+    for (let j = i + 1; j < ids.length; j++) {
+      const b = pos.get(ids[j]), d = Math.hypot(a.x - b.x, a.y - b.y);
+      minNN = Math.min(minNN, d);
+      if (d < 1e-3) overlaps++;
+    }
+  }
+  return { diag: box.diag, meanLen: mean, maxLen: lens.at(-1) || 0, meanOverDiag: box.diag ? mean / box.diag : 0, maxOverDiag: box.diag ? (lens.at(-1) || 0) / box.diag : 0, crossings, overlaps, minNN: minNN === Infinity ? 0 : minNN, n: ids.length, e: lens.length };
+}
+
+/** Edge endpoints on the node rims so a connector meets the node instead of stopping at the centre. */
+export function edgeAttachPoints(a, b, ra = 0, rb = 0) {
+  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1;
+  return { x1: a.x + (dx / d) * ra, y1: a.y + (dy / d) * ra, x2: b.x - (dx / d) * rb, y2: b.y - (dy / d) * rb };
 }
 
 function radial(nodes, links, o) {
@@ -345,6 +456,13 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   else if (o.kind === 'geo') pos = geographic(nodes, links, o);
   else if (o.kind === 'community') pos = groupInABox(nodes, links, o);
   else pos = structural(nodes, links, o);
+  const layoutWrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
+  if (layoutWrong) {
+    const r = rng(1);
+    for (const n of nodes) if (!pins.has(n.id)) pos.set(n.id, { x: (r() - 0.5) * 4000, y: (r() - 0.5) * 4000 });
+  } else if (o.kind === 'force' && pos) {
+    separateNodes(pos, nodes.map(n => n.id), Math.max(2, unit(o) * 0.12), pins);
+  }
   for (const id of pins) { const p = prevMap.get(id); if (p && pos.has(id)) pos.set(id, { x: p.x, y: p.y }); }
   return pos;
 }
