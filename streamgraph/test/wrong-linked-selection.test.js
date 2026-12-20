@@ -14,5 +14,8 @@ test('linked selection suite fails when rows stay unmarked or the inspector drop
   assert.match(out, /✖ [^\n]*marks the same item/);
   assert.match(out, /✖ [^\n]*data tree groups nodes/);
   assert.match(out, /✖ [^\n]*marks that tree row/);
+  assert.match(out, /✖ [^\n]*shows one tree/);
+  assert.match(out, /✖ [^\n]*neighbour expands/);
+  assert.match(out, /✖ [^\n]*not expanded again/);
   assert.match(out, /✖ [^\n]*inspector lists/);
 });

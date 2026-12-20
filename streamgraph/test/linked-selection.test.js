@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { graphTree, inspectorFields, linkedRows, markTreeSelection } from '../explore/shared/selection.js';
+import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../explore/shared/selection.js';
 
 test('selecting a node marks the same item in the tree and table rows', () => {
   const rows = linkedRows([
@@ -29,6 +29,33 @@ test('selecting a node marks that tree row and the same node where it appears as
   assert.equal(tree[0].nodes[0].selected, true);
   assert.equal(tree[1].nodes[0].children[0].selected, true);
   assert.equal(tree[1].nodes[0].selected, false);
+});
+
+test('opening the tree from either button shows one tree', () => {
+  assert.deepEqual(treePlacement({ linkedView: 'tree', designerTree: false }), { linked: true, designer: false });
+  assert.deepEqual(treePlacement({ linkedView: '', designerTree: true }), { linked: true, designer: false });
+  assert.deepEqual(treePlacement({ linkedView: 'tree', designerTree: true }), { linked: true, designer: false });
+});
+
+test('a neighbour expands to its own neighbours', () => {
+  const neighbours = new Map([
+    ['c1', [{ id: 'o1', label: 'O1' }]],
+    ['o1', [{ id: 'c1', label: 'Ada Park' }, { id: 'p1', label: 'Wool Sock' }]],
+    ['p1', [{ id: 'o1', label: 'O1' }]],
+  ]);
+  const branch = branchChildren(neighbours, 'o1', ['c1']);
+  assert.equal(branch.alreadyShown, false);
+  assert.deepEqual(branch.children.map(child => child.id), ['c1', 'p1']);
+});
+
+test('a node already on the path is shown but not expanded again', () => {
+  const neighbours = new Map([
+    ['c1', [{ id: 'o1', label: 'O1' }]],
+    ['o1', [{ id: 'c1', label: 'Ada Park' }]],
+  ]);
+  const branch = branchChildren(neighbours, 'c1', ['c1', 'o1']);
+  assert.equal(branch.alreadyShown, true);
+  assert.equal(branch.children.length, 0);
 });
 
 test('the inspector lists the selected item attributes', () => {
