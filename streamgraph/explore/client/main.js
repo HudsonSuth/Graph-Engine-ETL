@@ -9,7 +9,7 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
-import { planGraphLabels, MIN_LABEL_PX } from '../shared/labels.js';
+import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle } from '../shared/labels.js';
 import { edgePathName as slopePathName } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
@@ -109,9 +109,8 @@ function restyleNode(id) {
 function edgePathName() {
   return slopePathName(S.layout.routing || 'auto', S.layout.kind, S.layout.orientation);
 }
-// Relationship text carried by the connector itself. Sigma's edge-label shader places each
-// character on the routed path (including step/taxi corners) and keeps it upright, so the
-// label follows the line as the layout, zoom or orientation changes.
+// Relationship text carried by the connector itself. Labels are drawn horizontally on an
+// overlay so a diagonal connector stays readable; placement still follows the routed midpoint.
 function edgeLabelText(it, st) {
   const base = st.label || it.label || String(it.type || 'link').replace(/_/g, ' ').toLowerCase();
   const q = Number(it.properties?.qty ?? it.properties?.quantity ?? it.properties?.count);
@@ -226,8 +225,8 @@ function createRenderer() {
         STEP_DOWN, STEP_SIDE, STEP_CURVED_DOWN, STEP_CURVED_SIDE, SLOPE_DOWN, SLOPE_SIDE], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
         // and solid links paint their gaps in the link colour via an attribute-driven gapColor.
         layers: [layerDashed({ dashSize: { value: 7, mode: 'pixels' }, gapSize: { value: 5, mode: 'pixels' }, gapColor: { attribute: 'gapColor' } })],
-        // Labels ride the selected path (line / curved / step) and stay upright, so they rotate
-        // with the connector direction and re-place themselves after every layout or zoom.
+        // Sigma's built-in edge labels follow the path tangent. Explore draws horizontal
+        // labels on #edge-label-layer instead, using the same planner boxes.
         label: { fontSizeMode: 'fixed', margin: 4, keepUpright: true, minVisibilityThreshold: 0.35, fullVisibilityThreshold: 0.55 } },
     },
     customNodeState: { isSelected: false, isPath: false },
@@ -243,7 +242,8 @@ function createRenderer() {
         label: { attribute: 'label' },
         labelSize: a => (S.presenting ? 20 : Math.max(MIN_LABEL_PX, a.labelPlanSize || a.labelSize || 14)), // per-type size from the style; presenter mode enlarges labels
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
-        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelShow === 'always' ? 'visible' : 'auto'),
+        labelPosition: a => a.labelPlanPosition || 'right',
+        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelPlanShow === true || a.labelShow === 'always' ? 'visible' : 'auto'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHovered || s.isSelected || s.isHighlighted ? 'topNodes' : 'nodes'),
         backdropVisibility: (a, s) => (s.isHovered ? 'visible' : 'hidden'),
@@ -271,7 +271,7 @@ function createRenderer() {
     settings: { enableNodeDrag: true, enableEdgeEvents: graph.size <= 50000, hideEdgesOnMove: false,
       labelRenderedSizeThreshold: S.style?.settings?.labelRenderedSizeThreshold ?? 6,
       labelDensity: S.style?.settings?.labelDensity ?? 0.85, labelPixelSnapping: true,
-      renderEdgeLabels: true, edgeLabelAnchors: 'allNodes',
+      renderEdgeLabels: false, edgeLabelAnchors: 'allNodes',
       antialiasEdges: true, antiAliasingFeather: 1, minEdgeThickness: 1.6,
       zoomToSizeRatioFunction: r => Math.sqrt(r), itemSizesReference: 'screen', autoRescale: true },
   });
@@ -718,7 +718,7 @@ function fitCamera(ids, animate = true) {
 /** Place node and edge labels in viewport pixels so text stays readable and does not pile up. */
 let labelPlanTimer = null;
 function applyLabelPlan() {
-  if (!renderer || !S.style || S.map.mode === 'map') return;
+  if (!renderer || !S.style || S.map.mode === 'map') { const cv = document.querySelector('#edge-label-layer'); if (cv) cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height); return; }
   const nodes = [], edges = [];
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
@@ -735,10 +735,50 @@ function applyLabelPlan() {
   const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
   const forceEdges = graph.filterEdges(e => { const st = renderer.getEdgeState(e); return st.isHighlighted || st.isPath; });
   const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges });
-  graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX }); });
-  graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX }); });
-  S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size };
+  graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
+  graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
+  S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
+  S.labelPlanDetail = plan;
   renderer.refresh();
+  drawEdgeLabelOverlay(plan, edges);
+}
+function edgeLabelLayer() {
+  let cv = document.querySelector('#edge-label-layer');
+  if (cv) return cv;
+  const host = document.querySelector('main');
+  if (!host) return null;
+  cv = document.createElement('canvas');
+  cv.id = 'edge-label-layer';
+  host.appendChild(cv);
+  return cv;
+}
+function drawEdgeLabelOverlay(plan, edges) {
+  const cv = edgeLabelLayer(); if (!cv || !renderer) return;
+  const host = document.querySelector('#canvas') || cv.parentElement, w = host.clientWidth, h = host.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  if (S.map.mode === 'map') return;
+  const byId = new Map(edges.map(e => [e.id, e]));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const [id, rec] of plan.edges) {
+    if (!rec.show) continue;
+    const e = byId.get(id); if (!e) continue;
+    const angle = rec.angle ?? edgeLabelAngle(e);
+    const bg = S.style?.colors?.labelBg || 'rgba(15,20,32,0.82)';
+    const fg = S.style?.colors?.text || '#E6EBF5';
+    ctx.save();
+    ctx.translate(rec.box.x + rec.box.w / 2, rec.box.y + rec.box.h / 2);
+    ctx.rotate(angle);
+    ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
+    ctx.fillStyle = bg;
+    ctx.fillRect(-rec.box.w / 2 - 3, -rec.box.h / 2 - 2, rec.box.w + 6, rec.box.h + 4);
+    ctx.fillStyle = fg;
+    ctx.fillText(e.label, 0, 0);
+    ctx.restore();
+  }
 }
 function scheduleLabelPlan() {
   if (labelPlanTimer) return;
@@ -1140,6 +1180,7 @@ async function setMapMode(mode, { fit = false } = {}) {
   $('#map').hidden = mode === 'graph'; $('#map-section').hidden = mode === 'graph';
   renderer?.resize?.(); renderer?.refresh();
   if (mode !== 'graph') { const v = await ensureMap(); v.resize(); S.map.dirty = true; lastMapSync = 0; mapSync(); if (fit) v.fitTo(geoNodesVisible()); }
+  applyLabelPlan();
 }
 function setGrid(kind, resolution) {
   S.map.grid = { kind, resolution: resolution ?? S.map.grid.resolution };
