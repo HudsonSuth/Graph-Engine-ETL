@@ -9,7 +9,7 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
-import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle } from '../shared/labels.js';
+import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, isFarLabelPosition, sigmaLabelPosition } from '../shared/labels.js';
 import { edgePathName as slopePathName } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
@@ -242,8 +242,9 @@ function createRenderer() {
         label: { attribute: 'label' },
         labelSize: a => (S.presenting ? 20 : Math.max(MIN_LABEL_PX, a.labelPlanSize || a.labelSize || 14)), // per-type size from the style; presenter mode enlarges labels
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
-        labelPosition: a => a.labelPlanPosition || 'right',
-        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelPlanShow === true || a.labelShow === 'always' ? 'visible' : 'auto'),
+        labelPosition: a => sigmaLabelPosition(a.labelPlanPosition || 'right'),
+        // Far-tier names are drawn on the overlay; Sigma still reveals them on hover or selection.
+        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false || isFarLabelPosition(a.labelPlanPosition) ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelPlanShow === true || a.labelShow === 'always' ? 'visible' : 'auto'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHovered || s.isSelected || s.isHighlighted ? 'topNodes' : 'nodes'),
         backdropVisibility: (a, s) => (s.isHovered ? 'visible' : 'hidden'),
@@ -740,7 +741,7 @@ function applyLabelPlan() {
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
   S.labelPlanDetail = plan;
   renderer.refresh();
-  drawEdgeLabelOverlay(plan, edges);
+  drawEdgeLabelOverlay(plan, edges, nodes);
 }
 function edgeLabelLayer() {
   let cv = document.querySelector('#edge-label-layer');
@@ -752,7 +753,7 @@ function edgeLabelLayer() {
   host.appendChild(cv);
   return cv;
 }
-function drawEdgeLabelOverlay(plan, edges) {
+function drawEdgeLabelOverlay(plan, edges, nodes = []) {
   const cv = edgeLabelLayer(); if (!cv || !renderer) return;
   const host = document.querySelector('#canvas') || cv.parentElement, w = host.clientWidth, h = host.clientHeight, dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
@@ -761,6 +762,7 @@ function drawEdgeLabelOverlay(plan, edges) {
   ctx.clearRect(0, 0, w, h);
   if (S.map.mode === 'map') return;
   const byId = new Map(edges.map(e => [e.id, e]));
+  const nodeById = new Map(nodes.map(n => [n.id, n]));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   for (const [id, rec] of plan.edges) {
@@ -778,6 +780,15 @@ function drawEdgeLabelOverlay(plan, edges) {
     ctx.fillStyle = fg;
     ctx.fillText(e.label, 0, 0);
     ctx.restore();
+  }
+  const fg = S.style?.colors?.text || '#E6EBF5';
+  for (const [id, rec] of plan.nodes) {
+    if (!rec.show || !isFarLabelPosition(rec.position)) continue;
+    if (S.hovered === id || S.selected.has(id)) continue;
+    const n = nodeById.get(id); if (!n?.label) continue;
+    ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
+    ctx.fillStyle = fg;
+    ctx.fillText(n.label, rec.box.x + rec.box.w / 2, rec.box.y + rec.box.h / 2);
   }
 }
 function scheduleLabelPlan() {

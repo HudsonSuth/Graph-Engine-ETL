@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS } from '../explore/shared/layouts.js';
-import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, edgeLabelAngle, edgeLabelIsHorizontal, MIN_LABEL_PX } from '../explore/shared/labels.js';
+import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, edgeLabelAngle, edgeLabelIsHorizontal, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition } from '../explore/shared/labels.js';
 import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, edgePathName } from '../explore/shared/routing.js';
 
 function demoGraph() {
@@ -101,6 +101,74 @@ test('hierarchy order labels stay visible when there is room above or below the 
   assert.equal(labelsAreReadable(plan), true);
   const positions = new Set([...plan.nodes.values()].filter(r => r.show).map(r => r.position));
   assert.ok(positions.has('above') || positions.has('below'), 'dense order labels use above/below placement');
+});
+
+// Viewport pixels from the demo hierarchy drawing after PR #69 (39 nodes, order row packed ~31 px apart).
+const DEMO_HIERARCHY_NODES = [
+  { id: 'Customer:c1', label: 'Ada Park', x: 191.84, y: 136.04, r: 15.95, size: 15.95 },
+  { id: 'Warehouse:Austin', label: 'Austin', x: 481.89, y: 741.96, r: 14.5, size: 14.5 },
+  { id: 'Category:Bags', label: 'Bags', x: 450.79, y: 741.96, r: 13.05, size: 13.05 },
+  { id: 'Customer:c2', label: 'Ben Ortiz', x: 347.34, y: 136.04, r: 15.95, size: 15.95 },
+  { id: 'Customer:c3', label: 'Cy Mendes', x: 840.41, y: 136.04, r: 13.05, size: 13.05 },
+  { id: 'Product:P4', label: 'Day Pack', x: 481.88, y: 539.99, r: 13.05, size: 13.05 },
+  { id: 'Customer:c4', label: 'Dee Shah', x: 714.47, y: 136.04, r: 13.05, size: 13.05 },
+  { id: 'Customer:c5', label: 'Eli Novak', x: 512.97, y: 136.04, r: 13.05, size: 13.05 },
+  { id: 'Product:P5', label: 'Fleece', x: 840.41, y: 539.99, r: 13.05, size: 13.05 },
+  { id: 'Category:Footwear', label: 'Footwear', x: 300.84, y: 741.96, r: 13.05, size: 13.05 },
+  { id: 'Warehouse:Newark', label: 'Newark', x: 809.32, y: 741.96, r: 14.5, size: 14.5 },
+  { id: 'Order:O1', label: 'O1', x: 176.3, y: 338.01, r: 12.73, size: 12.73 },
+  { id: 'Order:O2', label: 'O2', x: 393.98, y: 338.01, r: 11.6, size: 11.6 },
+  { id: 'Order:O3', label: 'O3 $', x: 809.32, y: 338.01, r: 13.62, size: 13.62 },
+  { id: 'Order:O4', label: 'O4 $', x: 745.57, y: 338.01, r: 15.15, size: 15.15 },
+  { id: 'Order:O5', label: 'O5', x: 456.17, y: 338.01, r: 10.97, size: 10.97 },
+  { id: 'Order:O6', label: 'O6', x: 580.56, y: 338.01, r: 11.69, size: 11.69 },
+  { id: 'Order:O7', label: 'O7 $', x: 933.7, y: 338.01, r: 13.62, size: 13.62 },
+  { id: 'Order:O8', label: 'O8 $', x: 300.68, y: 338.01, r: 15.15, size: 15.15 },
+  { id: 'Order:O9', label: 'O9 $', x: 776.66, y: 338.01, r: 13.62, size: 13.62 },
+  { id: 'Order:O10', label: 'O10', x: 331.78, y: 338.01, r: 10.07, size: 10.07 },
+  { id: 'Order:O11', label: 'O11 $', x: 487.27, y: 338.01, r: 14.11, size: 14.11 },
+  { id: 'Order:O12', label: 'O12', x: 840.41, y: 338.01, r: 12.09, size: 12.09 },
+  { id: 'Order:O13', label: 'O13 $', x: 207.39, y: 338.01, r: 14.25, size: 14.25 },
+  { id: 'Order:O14', label: 'O14 $', x: 683.37, y: 338.01, r: 16.04, size: 16.04 },
+  { id: 'Order:O15', label: 'O15', x: 362.88, y: 338.01, r: 8.55, size: 8.55 },
+  { id: 'Order:O16', label: 'O16 $', x: 518.36, y: 338.01, r: 13.22, size: 13.22 },
+  { id: 'Order:O17', label: 'O17 $', x: 871.51, y: 338.01, r: 14.51, size: 14.51 },
+  { id: 'Order:O18', label: 'O18', x: 238.49, y: 338.01, r: 12.73, size: 12.73 },
+  { id: 'Order:O19', label: 'O19 $', x: 714.47, y: 338.01, r: 15.15, size: 15.15 },
+  { id: 'Order:O20', label: 'O20', x: 425.07, y: 338.01, r: 10.97, size: 10.97 },
+  { id: 'Order:O21', label: 'O21', x: 549.46, y: 338.01, r: 11.69, size: 11.69 },
+  { id: 'Order:O22', label: 'O22 $', x: 902.61, y: 338.01, r: 13.62, size: 13.62 },
+  { id: 'Order:O23', label: 'O23 $', x: 269.59, y: 338.01, r: 15.15, size: 15.15 },
+  { id: 'Category:Outerwear', label: 'Outerwear', x: 840.41, y: 741.96, r: 13.05, size: 13.05 },
+  { id: 'Product:P2', label: 'Rain Shell', x: 714.47, y: 539.99, r: 13.05, size: 13.05 },
+  { id: 'Warehouse:Reno', label: 'Reno', x: 683.37, y: 741.96, r: 14.5, size: 14.5 },
+  { id: 'Product:P1', label: 'Trail Shoe', x: 222.94, y: 539.99, r: 13.05, size: 13.05 },
+  { id: 'Product:P3', label: 'Wool Sock', x: 347.34, y: 539.99, r: 13.05, size: 13.05 },
+];
+
+test('demo hierarchy order labels stay visible when near slots are blocked but far slots have room', () => {
+  const nodes = DEMO_HIERARCHY_NODES.map(n => ({ ...n, fontSize: 13, priority: n.size }));
+  const plan = planGraphLabels({ nodes, edges: [] });
+  const hiddenWanted = ['O9 $', 'O10', 'O12', 'O15', 'O18', 'O21'];
+  for (const label of hiddenWanted) {
+    const node = nodes.find(n => n.label === label);
+    const rec = plan.nodes.get(node.id);
+    assert.equal(rec.show, true, `${label} stayed hidden even though a far slot had room`);
+    assert.ok(rec.fontSize >= MIN_LABEL_PX, `${label} dropped below ${MIN_LABEL_PX}px`);
+  }
+  // Names PR #69 already showed stay visible.
+  for (const label of ['O1', 'O13 $', 'O23 $', 'O8 $', 'O2', 'O20', 'O5', 'O11 $', 'O16 $', 'O6', 'Ada Park', 'Trail Shoe']) {
+    const node = nodes.find(n => n.label === label);
+    assert.equal(plan.nodes.get(node.id).show, true, `${label} disappeared`);
+  }
+  assert.equal(countShownNodeLabels(plan), nodes.length, 'every demo hierarchy node label should show');
+  assert.equal(countLabelOverlaps(plan), 0, 'shown labels overlapped');
+  assert.equal(labelsAreReadable(plan), true);
+  const o18 = plan.nodes.get('Order:O18');
+  assert.equal(isFarLabelPosition(o18.position), true, 'O18 needs a far slot because neighbour glyphs block the near sides');
+  const near = nodeLabelBox(nodes.find(n => n.id === 'Order:O18'), 13, 'above');
+  const far = nodeLabelBox(nodes.find(n => n.id === 'Order:O18'), 13, 'above2');
+  assert.ok(far.y < near.y, 'far above sits further from the order row');
 });
 
 test('edge labels stay horizontal on diagonal connectors', () => {
