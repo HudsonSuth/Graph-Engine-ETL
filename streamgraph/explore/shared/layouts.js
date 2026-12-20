@@ -279,6 +279,7 @@ function hierarchy(nodes, links, o, pinned, prev) {
   if (!o.wrong && nodes.length <= 80) recenterHierarchyParents(pos, primary, o, levels);
   if (!o.wrong && nodes.length <= 80) separateHierarchyRanks(pos, levels, keys, o, gapN);
   if (!o.wrong && nodes.length <= 80) spreadNamedRanks(pos, nodes, o, ['Customer', 'Product']);
+  if (!o.wrong && nodes.length <= 80) reorderRowsByBarycenter(pos, links, o);
   // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
   // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
   // the drawing uses that space, without collapsing the bands or the tidy order.
@@ -542,6 +543,91 @@ export function arrangeForceRows(pos, nodes, links, o = {}) {
       pos.set(id, { x, y: -r * gapY });
     });
   });
+  reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  return pos;
+}
+
+/** Give every row the same even slots across the drawing width. */
+export function evenSpaceAllRows(pos, o = {}) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  const axis = vertical ? 'y' : 'x';
+  let lo = Infinity, hi = -Infinity;
+  for (const p of pos.values()) { lo = Math.min(lo, p[cross]); hi = Math.max(hi, p[cross]); }
+  if (!(hi > lo)) return pos;
+  const rows = new Map();
+  for (const [id, p] of pos) {
+    const key = p[axis].toFixed(3);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push(id);
+  }
+  for (const ids of rows.values()) {
+    if (ids.length < 2) continue;
+    ids.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+    ids.forEach((id, i) => pos.set(id, { ...pos.get(id), [cross]: lo + (hi - lo) * (i / (ids.length - 1)) }));
+  }
+  return pos;
+}
+
+/** Move a mixed leaf row apart by type so category and warehouse routes use separate bands. */
+export function splitMixedForceRows(pos, nodes, links, gapY = 80) {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const rows = new Map();
+  for (const n of nodes) {
+    const p = pos.get(n.id); if (!p) continue;
+    const key = p.y.toFixed(3);
+    if (!rows.has(key)) rows.set(key, []);
+    rows.get(key).push(n.id);
+  }
+  const parents = new Set(links.map(l => l.source));
+  for (const ids of rows.values()) {
+    if (ids.some(id => parents.has(id))) continue;
+    const types = [...new Set(ids.map(id => String(byId.get(id)?.type || '')))];
+    if (types.length < 2) continue;
+    const base = pos.get(ids[0]).y;
+    types.sort().forEach((type, gi) => {
+      const row = ids.filter(id => String(byId.get(id)?.type || '') === type).sort((a, b) => pos.get(a).x - pos.get(b).x);
+      const xs = row.map(id => pos.get(id).x).sort((a, b) => a - b);
+      row.forEach((id, i) => pos.set(id, { x: xs[i], y: base - gi * gapY * 0.62 }));
+    });
+  }
+  return pos;
+}
+
+/** Reorder nodes inside each row so neighbours sit closer and connectors cross less. */
+export function reorderRowsByBarycenter(pos, links, o = {}) {
+  if (!pos?.size || o.wrong || (typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong')) return pos;
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  const axis = vertical ? 'y' : 'x';
+  const adj = new Map();
+  for (const id of pos.keys()) adj.set(id, []);
+  for (const l of links) {
+    if (!pos.has(l.source) || !pos.has(l.target) || l.source === l.target) continue;
+    adj.get(l.source).push(l.target);
+    adj.get(l.target).push(l.source);
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    const rows = new Map();
+    for (const [id, p] of pos) {
+      const key = p[axis].toFixed(3);
+      if (!rows.has(key)) rows.set(key, []);
+      rows.get(key).push(id);
+    }
+    const keys = [...rows.keys()].sort((a, b) => Number(a) - Number(b));
+    if (pass % 2) keys.reverse();
+    for (const key of keys) {
+      const ids = rows.get(key);
+      if (ids.length < 2) continue;
+      const slots = ids.map(id => pos.get(id)[cross]).sort((a, b) => a - b);
+      const scored = ids.map(id => {
+        const nb = (adj.get(id) || []).filter(v => Math.abs(pos.get(v)[axis] - pos.get(id)[axis]) > 1);
+        const score = nb.length ? nb.reduce((s, v) => s + pos.get(v)[cross], 0) / nb.length : pos.get(id)[cross];
+        return [id, score];
+      }).sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1));
+      scored.forEach(([id], i) => pos.set(id, { ...pos.get(id), [cross]: slots[i] }));
+    }
+  }
   return pos;
 }
 

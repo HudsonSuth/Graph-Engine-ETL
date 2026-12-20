@@ -201,12 +201,14 @@ function occupyNode(n, blocks) {
  * edges: [{ id, x1, y1, x2, y2, points, label, fontSize }]
  * returns { nodes: Map id -> { show, fontSize, box, position }, edges: Map id -> { show, fontSize, box, angle } }
  */
-export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX, pad = LABEL_PAD, forceNodes = [], forceEdges = [], blocks = false, wrong = ENV_WRONG } = {}) {
+export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX, pad = LABEL_PAD, forceNodes = [], forceEdges = [], blocks = false, avoid = [], wrong = ENV_WRONG } = {}) {
   if (wrong) return wrongPlanGraphLabels({ nodes, edges, blocks });
   const forceN = new Set(forceNodes), forceE = new Set(forceEdges);
   const placed = [];
   // Node bodies stay occupied so a label cannot sit on top of a neighbouring node.
   for (const n of nodes) placed.push(occupyNode(n, blocks));
+  // Crossings and jumps stay clear so a relationship name cannot hide the intersection.
+  for (const box of avoid) if (box && Number.isFinite(box.x)) placed.push(box);
   const nodeOut = new Map(), edgeOut = new Map();
   const ranked = [...nodes].sort((a, b) => (b.priority || 0) - (a.priority || 0) || String(a.id).localeCompare(String(b.id)));
   for (const n of ranked) {
@@ -248,7 +250,9 @@ export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX
     for (const cand of candidates) {
       if (!overlapsAny(cand, placed, pad)) { box = cand; fit = true; break; }
     }
-    const show = !!e.label && (forced || fit);
+    // A forced label may appear in a free slot, but it still stays off crossings and jumps.
+    const clear = !overlapsAny(box, avoid, pad);
+    const show = !!e.label && clear && (forced || fit);
     edgeOut.set(e.id, { show, fontSize, box, angle });
     if (show) placed.push(box);
   }

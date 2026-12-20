@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS, countAlignedForceEdges } from '../explore/shared/layouts.js';
 import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition, nodeBlockBox } from '../explore/shared/labels.js';
-import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName } from '../explore/shared/routing.js';
+import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName, countDrawnCrossings, insertCrossingHops, countCrossingJumps, crossingAvoidBoxes } from '../explore/shared/routing.js';
+import { reorderRowsByBarycenter } from '../explore/shared/layouts.js';
 
 function demoGraph() {
   const nodes = [
@@ -436,6 +437,68 @@ test('label plan follows live graph changes and drops removed items', () => {
   assert.equal(removed.nodes.has('a'), false, 'removed node stayed in the label plan');
   assert.equal(removed.edges.has('e1'), false, 'removed edge stayed in the label plan');
   assert.equal(removed.nodes.has('b'), true);
+});
+
+test('every crossing of two separate lines gets a jump and a shared bus does not', () => {
+  const crossing = [
+    { id: 'h', source: 'a', target: 'b', points: [{ x: 0, y: 20 }, { x: 80, y: 20 }] },
+    { id: 'v', source: 'c', target: 'd', points: [{ x: 40, y: 0 }, { x: 40, y: 50 }] },
+  ];
+  const counted = countDrawnCrossings(crossing);
+  assert.equal(counted.crossings, 1, 'the crossing counter missed a right-angle crossing');
+  const jumped = insertCrossingHops(crossing);
+  assert.equal(countCrossingJumps(jumped), counted.crossings, 'a crossing was drawn without a jump');
+  assert.ok(jumped.some(route => route.jumps?.some(jump => jump.radius >= 3)), 'the jump has no bridge radius');
+  const bus = [
+    { id: 'left', source: 'p', target: 'c1', points: [{ x: 10, y: 0 }, { x: 10, y: 16 }, { x: 30, y: 16 }, { x: 30, y: 32 }] },
+    { id: 'right', source: 'p', target: 'c2', points: [{ x: 10, y: 0 }, { x: 10, y: 16 }, { x: 60, y: 16 }, { x: 60, y: 32 }] },
+  ];
+  assert.equal(countDrawnCrossings(bus).crossings, 0, 'a shared bus was counted as a crossing');
+  assert.equal(countCrossingJumps(insertCrossingHops(bus)), 0, 'a shared bus received a jump');
+});
+
+test('labels stay off crossings and jumps', () => {
+  const nodes = [
+    { id: 'a', x: 40, y: 40, r: 16, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+    { id: 'b', x: 220, y: 40, r: 16, label: 'Ben Ortiz', name: 'Ben Ortiz', type: 'Customer', fontSize: 13, priority: 1 },
+  ];
+  const routes = [
+    { id: 'h', source: 'a', target: 'b', points: [{ x: 40, y: 120 }, { x: 220, y: 120 }] },
+    { id: 'v', source: 'c', target: 'd', points: [{ x: 130, y: 80 }, { x: 130, y: 170 }] },
+  ];
+  const avoid = crossingAvoidBoxes(routes, 14);
+  const edges = [{ id: 'h', x1: 40, y1: 120, x2: 220, y2: 120, points: routes[0].points, label: 'placed', fontSize: 11 }];
+  const plan = planGraphLabels({ nodes, edges, blocks: true, avoid });
+  const rec = plan.edges.get('h');
+  const hit = avoid.some(box => rec.box.x < box.x + box.w && rec.box.x + rec.box.w > box.x && rec.box.y < box.y + box.h && rec.box.y + rec.box.h > box.y);
+  assert.equal(rec.show, true, 'the relationship label stayed hidden even though a free slot exists');
+  assert.equal(hit, false, 'a shown label sat on a crossing or jump');
+});
+
+test('reordering nodes within rows reduces route crossings', () => {
+  const pos = new Map([
+    ['a', { x: 0, y: 0 }], ['b', { x: 100, y: 0 }],
+    ['c', { x: 100, y: 80 }], ['d', { x: 0, y: 80 }],
+  ]);
+  const links = [{ source: 'a', target: 'c' }, { source: 'b', target: 'd' }];
+  const routesOf = () => links.map((l, i) => ({ id: 'e' + i, source: l.source, target: l.target, points: [pos.get(l.source), pos.get(l.target)] }));
+  const before = countDrawnCrossings(routesOf()).crossings;
+  reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  const after = countDrawnCrossings(routesOf()).crossings;
+  assert.ok(before >= 1, 'the crossed order should start with a crossing');
+  assert.ok(after < before, `reordering did not reduce crossings (${before} -> ${after})`);
+});
+
+test('a same-row connector goes around a block instead of through its name', () => {
+  const source = { x: 40, y: 80 }, target = { x: 260, y: 80 }, middle = { x: 110, y: 62, w: 80, h: 36 };
+  const points = routeEdge(source, target, {
+    routing: 'orthogonal', layoutKind: 'force', orientation: 'down',
+    sourceBox: { x: 16, y: 62, w: 48, h: 36 }, targetBox: { x: 236, y: 62, w: 48, h: 36 },
+    obstacles: [middle],
+  });
+  const hits = points.some((p, i) => i && p.y > middle.y && p.y < middle.y + middle.h && Math.max(points[i - 1].x, p.x) > middle.x && Math.min(points[i - 1].x, p.x) < middle.x + middle.w && Math.abs(points[i - 1].y - p.y) < 1e-6);
+  assert.equal(hits, false, 'a connector ran through a block on the same row');
+  assert.equal(routeIsOrthogonal(points), true);
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {
