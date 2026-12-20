@@ -955,14 +955,20 @@ function projectRoute(points, sourceBlock, targetBlock, scale) {
 function applyLabelPlan() {
   if (!renderer || !S.style || S.map.mode === 'map') { const cv = document.querySelector('#edge-label-layer'); if (cv) cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height); return; }
   const nodes = [], edges = [], connectors = [], routeNodes = [];
-  if (!S.routeScale) S.routeScale = displayScale();
+  if (S.layout.kind === 'embedding' || !S.routeScale) S.routeScale = displayScale();
   const scale = S.routeScale;
+  const embedScale = S.layout.kind === 'embedding' ? embeddingViewScale() : 1;
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
-    const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
+    const fontSize = a.labelSize || 13;
+    const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
+    if (S.layout.kind === 'embedding') {
+      node.fontSize = Math.max(1, fontSize * embedScale);
+      node.block = { x: node.x - node.block.w * embedScale / 2, y: node.y - node.block.h * embedScale / 2, w: node.block.w * embedScale, h: node.block.h * embedScale };
+    }
     nodes.push(node);
     const rx = d.x * scale.sx, ry = d.y * scale.sy;
     routeNodes.push({ id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
@@ -999,6 +1005,13 @@ function applyLabelPlan() {
   });
   const routed = connectors.map(edge => ({ ...edge, source: graph.source(edge.id), target: graph.target(edge.id) }));
   const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true, avoid: crossingAvoidBoxes(routed, 9) });
+  if (S.layout.kind === 'embedding') {
+    const byNode = new Map(nodes.map(n => [n.id, n]));
+    for (const [id, rec] of plan.nodes) {
+      const n = byNode.get(id); if (!n?.block) continue;
+      rec.block = n.block; rec.box = n.block; rec.fontSize = n.fontSize;
+    }
+  }
   graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
@@ -1171,11 +1184,12 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     ctx.globalAlpha = Number.isFinite(opacity) ? opacity : 1;
     ctx.fillStyle = fg;
     ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
-    if (nodeBlockShowsType(n, rec.fontSize)) {
-      ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2 - 6);
+    const typeScale = S.layout.kind === 'embedding' ? embeddingViewScale() : 1;
+    if (nodeBlockShowsType(n, S.layout.kind === 'embedding' ? 13 : rec.fontSize)) {
+      ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2 - 6 * typeScale);
       ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
-      ctx.font = `${Math.max(MIN_LABEL_PX, rec.fontSize - 1)}px system-ui, sans-serif`;
-      ctx.fillText(type, box.x + box.w / 2, box.y + box.h / 2 + 8);
+      ctx.font = `${S.layout.kind === 'embedding' ? Math.max(1, 11 * typeScale) : Math.max(MIN_LABEL_PX, rec.fontSize - 1)}px system-ui, sans-serif`;
+      ctx.fillText(type, box.x + box.w / 2, box.y + box.h / 2 + 8 * typeScale);
     } else {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);
     }
@@ -1231,21 +1245,37 @@ function applyHyperbolicPositions(pos) {
   fitHyperbolicDisk();
   scheduleLabelPlan();
 }
-/** Show the embedding at one pixel per layout unit so separated label boxes stay separated. */
+/** Pixels per embedding layout unit at the current camera zoom. */
+function embeddingViewScale() {
+  if (!renderer) return 1;
+  const origin = renderer.graphToViewport({ x: 0, y: 0 });
+  const unit = renderer.graphToViewport({ x: 100, y: 0 });
+  return Math.abs(unit.x - origin.x) / 100 || 1;
+}
+/** Frame the whole embedding, including edge labels. Boxes and text follow the camera zoom. */
 function fitEmbeddingCamera() {
   if (!renderer) return;
   renderer.refresh();
   const ids = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
   if (!ids.length) return;
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const id of ids) { const x = graph.getNodeAttribute(id, 'x'), y = graph.getNodeAttribute(id, 'y'); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-  const origin = renderer.graphToViewport({ x: 0, y: 0 });
-  const unit = renderer.graphToViewport({ x: 100, y: 0 });
-  const scale = Math.abs(unit.x - origin.x) / 100 || 1;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, maxW = 0, maxH = 0;
+  for (const id of ids) {
+    const x = graph.getNodeAttribute(id, 'x'), y = graph.getNodeAttribute(id, 'y');
+    const box = nodeBlockBox({ x: 0, y: 0, label: graph.getNodeAttribute(id, 'label'), name: graph.getNodeAttribute(id, 'label'), type: graph.getNodeAttribute(id, 'nodeType') || '', fontSize: 13 }, 13);
+    maxW = Math.max(maxW, box.w); maxH = Math.max(maxH, box.h);
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const canvas = renderer.getContainer().querySelector('canvas') || renderer.getContainer();
+  const viewW = Math.max(1, canvas.clientWidth || canvas.width || 900);
+  const viewH = Math.max(1, canvas.clientHeight || canvas.height || 700);
+  const spanX = Math.max(1, x1 - x0 + maxW + 24);
+  const spanY = Math.max(1, y1 - y0 + maxH + 24);
+  const fitScale = Math.min(1, (viewW - 16) / spanX, (viewH - 16) / spanY);
+  const scale = embeddingViewScale();
   const cam = renderer.getCamera().getState();
   const mid = renderer.graphToViewport({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
   const framed = renderer.viewportToFramedGraph(mid);
-  renderer.getCamera().setState({ x: framed.x, y: framed.y, ratio: Math.max(0.02, cam.ratio * scale), angle: 0 });
+  renderer.getCamera().setState({ x: framed.x, y: framed.y, ratio: Math.max(0.02, cam.ratio * scale / fitScale), angle: 0 });
 }
 /** Keep the Poincaré disk framed after layout or a focus move. Node bounds alone can hide the centre. */
 function fitHyperbolicDisk() {
