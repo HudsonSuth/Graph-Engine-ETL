@@ -364,12 +364,22 @@ export function spreadNamedRanks(pos, nodes, o = {}, types = []) {
 export function separateHierarchyRanks(pos, levels, keys, o = {}, gapN = 80) {
   const vertical = o.orientation !== 'left' && o.orientation !== 'right';
   const cross = vertical ? 'x' : 'y';
+  const axis = vertical ? 'y' : 'x';
   for (const k of keys) {
     const ids = [...(levels.get(k) || [])].filter(id => pos.get(id));
-    ids.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
-    for (let i = 1; i < ids.length; i++) {
-      const prev = pos.get(ids[i - 1]), cur = pos.get(ids[i]);
-      if (cur[cross] < prev[cross] + gapN) pos.set(ids[i], { ...cur, [cross]: prev[cross] + gapN });
+    // A wrapped rank occupies more than one row. Separate blocks on the same row only.
+    const rows = new Map();
+    for (const id of ids) {
+      const key = pos.get(id)[axis].toFixed(3);
+      if (!rows.has(key)) rows.set(key, []);
+      rows.get(key).push(id);
+    }
+    for (const row of rows.values()) {
+      row.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+      for (let i = 1; i < row.length; i++) {
+        const prev = pos.get(row[i - 1]), cur = pos.get(row[i]);
+        if (cur[cross] < prev[cross] + gapN) pos.set(row[i], { ...cur, [cross]: prev[cross] + gapN });
+      }
     }
   }
   return pos;
@@ -544,6 +554,11 @@ export function arrangeForceRows(pos, nodes, links, o = {}) {
     });
   });
   reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  // Categories and warehouses are both leaves. Sharing one row makes their connectors cross.
+  if (!(typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong')) {
+    splitMixedForceRows(pos, nodes, links, gapY);
+    reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  }
   return pos;
 }
 

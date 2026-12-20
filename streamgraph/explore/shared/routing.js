@@ -137,6 +137,29 @@ export function routeHierarchyBus(source, target, options = {}) {
 }
 
 /** Orthogonal polyline: every segment is horizontal or vertical, with a stub off each block. */
+/** Move a horizontal bus off a block it crosses, staying between the two rows. */
+function shiftBusOffBlocks(points, aBox, bBox, obstacles) {
+  const horiz = [];
+  for (let i = 1; i < points.length; i++) {
+    if (Math.abs(points[i - 1].y - points[i].y) < 1e-6 && Math.abs(points[i - 1].x - points[i].x) > 1) horiz.push(i);
+  }
+  if (horiz.length !== 1) return null;
+  const i = horiz[0];
+  const hit = obstacles.filter(box => segmentHitsBox(points[i - 1], points[i], box));
+  if (!hit.length) return null;
+  const lo = Math.min(boxCenterY(aBox), boxCenterY(bBox));
+  const hi = Math.max(boxCenterY(aBox), boxCenterY(bBox));
+  const candidates = [Math.min(...hit.map(box => box.y)) - 8, Math.max(...hit.map(box => box.y + box.h)) + 8]
+    .filter(y => y > lo + 6 && y < hi - 6);
+  for (const y of candidates) {
+    const next = points.map(p => ({ ...p }));
+    next[i - 1] = { ...next[i - 1], y };
+    next[i] = { ...next[i], y };
+    if (!polylineHitsObstacles(next, obstacles)) return simplify(next);
+  }
+  return null;
+}
+
 export function routeOrthogonal(source, target, options = {}) {
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
@@ -146,7 +169,7 @@ export function routeOrthogonal(source, target, options = {}) {
     const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
     const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
     if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
-    return plain;
+    return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
   }
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);

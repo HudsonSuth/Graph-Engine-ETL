@@ -243,7 +243,7 @@ test('edge labels stay visible when the midpoint is blocked but a side slot has 
   assert.equal(edgeLabelIsHorizontal(midOnly.edges.get('e1').angle), true);
   assert.ok(countShownEdgeLabels(midOnly) >= 1);
   const boxed = [];
-  for (let i = 0; i < 8; i++) boxed.push({ id: 'p' + i, x: 40 + (i % 4) * 18, y: 40 + Math.floor(i / 4) * 18, r: 10, label: 'Packed ' + i, fontSize: 13, priority: 1 });
+  for (let i = 0; i < 96; i++) boxed.push({ id: 'p' + i, x: 10 + (i % 8) * 16, y: -90 + Math.floor(i / 8) * 16, r: 10, label: 'Packed ' + i, fontSize: 13, priority: 1 });
   const blocked = planGraphLabels({
     nodes: boxed,
     edges: [{ id: 'short', x1: 40, y1: 40, x2: 58, y2: 40, label: 'knows well enough', fontSize: 11 }],
@@ -409,7 +409,7 @@ test('labels reposition after a zoom or drag and stay readable', () => {
 
 test('a crowded edge label appears when the edge or an endpoint asks for it', () => {
   const nodes = [];
-  for (let i = 0; i < 12; i++) nodes.push({ id: 'p' + i, x: 40 + (i % 4) * 16, y: 40 + Math.floor(i / 4) * 16, r: 10, label: 'Packed name ' + i, name: 'Packed name ' + i, type: 'Order', fontSize: 13, priority: 1 });
+  for (let i = 0; i < 96; i++) nodes.push({ id: 'p' + i, x: 10 + (i % 8) * 16, y: -90 + Math.floor(i / 8) * 16, r: 10, label: 'Packed name ' + i, name: 'Packed name ' + i, type: 'Order', fontSize: 13, priority: 1 });
   const edges = [{ id: 'short', x1: 40, y1: 40, x2: 56, y2: 40, label: 'knows well enough to hide', fontSize: 11 }];
   const hidden = planGraphLabels({ nodes, edges });
   assert.equal(hidden.edges.get('short').show, false, 'crowded edge label should start hidden');
@@ -499,6 +499,48 @@ test('a same-row connector goes around a block instead of through its name', () 
   const hits = points.some((p, i) => i && p.y > middle.y && p.y < middle.y + middle.h && Math.max(points[i - 1].x, p.x) > middle.x && Math.min(points[i - 1].x, p.x) < middle.x + middle.w && Math.abs(points[i - 1].y - p.y) < 1e-6);
   assert.equal(hits, false, 'a connector ran through a block on the same row');
   assert.equal(routeIsOrthogonal(points), true);
+});
+
+test('a relationship label uses a farther slot when the near channel is blocked', () => {
+  const nodes = [
+    { id: 'a', x: 40, y: 40, r: 16, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+    { id: 'b', x: 280, y: 40, r: 16, label: 'Ben Ortiz', name: 'Ben Ortiz', type: 'Customer', fontSize: 13, priority: 1 },
+  ];
+  const edge = { id: 'h', x1: 40, y1: 140, x2: 280, y2: 140, points: [{ x: 40, y: 140 }, { x: 280, y: 140 }], label: 'placed', fontSize: 11 };
+  const avoid = [{ x: 130, y: 128, w: 60, h: 24 }];
+  const plan = planGraphLabels({ nodes, edges: [edge], blocks: true, avoid });
+  const rec = plan.edges.get('h');
+  assert.equal(rec.show, true, 'the relationship label stayed hidden even though a farther slot was free');
+  const hit = avoid.some(box => rec.box.x < box.x + box.w && rec.box.x + rec.box.w > box.x && rec.box.y < box.y + box.h && rec.box.y + rec.box.h > box.y);
+  assert.equal(hit, false, 'the recovered label sat on a crossing');
+});
+
+test('a connector between rows goes around a block on the row between them', () => {
+  const source = { x: 40, y: 40 }, target = { x: 220, y: 200 };
+  const middle = { x: 90, y: 100, w: 80, h: 36 };
+  const points = routeEdge(source, target, {
+    routing: 'orthogonal', layoutKind: 'force', orientation: 'down',
+    sourceBox: { x: 16, y: 22, w: 48, h: 36 }, targetBox: { x: 196, y: 182, w: 48, h: 36 },
+    obstacles: [middle],
+  });
+  const hits = points.some((p, i) => {
+    if (!i) return false;
+    const a = points[i - 1];
+    const minx = Math.min(a.x, p.x), maxx = Math.max(a.x, p.x), miny = Math.min(a.y, p.y), maxy = Math.max(a.y, p.y);
+    return maxx > middle.x + 1 && minx < middle.x + middle.w - 1 && maxy > middle.y + 1 && miny < middle.y + middle.h - 1;
+  });
+  assert.equal(hits, false, 'a connector ran through a block on the row between its ends');
+  assert.equal(routeIsOrthogonal(points), true);
+});
+
+test('force leaves put categories and warehouses on separate rows', () => {
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'force', incremental: false, seed: 1234 } });
+  const categoryY = nodes.filter(n => n.type === 'Category').map(n => pos.get(n.id).y);
+  const warehouseY = nodes.filter(n => n.type === 'Warehouse').map(n => pos.get(n.id).y);
+  assert.ok(categoryY.length && warehouseY.length, 'demo graph is missing leaf types');
+  const shared = categoryY.some(y => warehouseY.some(w => Math.abs(y - w) < 1));
+  assert.equal(shared, false, 'categories and warehouses still share one force row');
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {
