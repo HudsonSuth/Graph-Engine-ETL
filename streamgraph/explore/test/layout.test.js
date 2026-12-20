@@ -75,6 +75,7 @@ test('T30c hierarchy keeps the primary tree aligned when a node has an extra par
 test('routing kinds are validated and unknown routing falls back to auto', () => {
   for (const routing of ROUTING_KINDS) assert.equal(layoutOptions({ routing }).routing, routing);
   assert.equal(layoutOptions({ routing: 'nope' }).routing, 'auto');
+  assert.equal(layoutOptions({ routing: 'slope' }).routing, 'slope');
   assert.equal(layoutOptions({}).routing, 'auto');
 });
 
