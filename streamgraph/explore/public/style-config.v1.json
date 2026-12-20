@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "theme": "dark",
-  "nodeDefaults": { "shape": "circle", "size": 7, "label": { "show": "auto", "maxLength": 30, "fontSize": 13 } },
+  "theme": "light",
+  "nodeDefaults": { "shape": "square", "size": 7, "label": { "show": "auto", "maxLength": 30, "fontSize": 13 } },
   "linkDefaults": { "width": 1.15, "color": { "dark": "#62708C", "light": "#7A869B" }, "style": "solid", "arrow": "to", "opacity": 1 },
   "typeOrder": { "Customer": 0, "Order": 1, "Product": 2, "Category": 3, "Warehouse": 4, "Document": 5 },
   "symbols": {
@@ -11,13 +11,13 @@
     "milsymbol": { "property": "sidc" }
   },
   "rules": [
-    { "id": "customers", "when": { "kind": "node", "type": "Customer" }, "apply": { "frame": "circle", "glyph": "user", "size": 9 } },
+    { "id": "customers", "when": { "kind": "node", "type": "Customer" }, "apply": { "frame": "rectangle", "glyph": "user", "size": 9 } },
     { "id": "gold-customers", "when": { "kind": "node", "and": [{ "type": "Customer" }, { "property": "tier", "op": "eq", "value": "gold" }] }, "apply": { "borderColor": { "dark": "#F5C451", "light": "#A16207" }, "borderWidth": 2, "size": 11 } },
     { "id": "orders", "when": { "kind": "node", "type": "Order" }, "apply": { "frame": "rectangle", "glyph": "receipt", "size": { "property": "total", "scale": "log", "domain": [10, 1000], "range": [5, 12] } } },
     { "id": "big-orders", "when": { "kind": "node", "property": "big", "op": "eq", "value": true }, "apply": { "badges": ["$"] } },
-    { "id": "products", "when": { "kind": "node", "type": "Product" }, "apply": { "frame": "diamond", "glyph": "package", "size": 9 } },
-    { "id": "categories", "when": { "kind": "node", "type": "Category" }, "apply": { "frame": "triangle", "glyph": "tag", "size": 9 } },
-    { "id": "warehouses", "when": { "kind": "node", "type": "Warehouse" }, "apply": { "frame": "hexagon", "glyph": "warehouse", "size": 10 } },
+    { "id": "products", "when": { "kind": "node", "type": "Product" }, "apply": { "frame": "rectangle", "glyph": "package", "size": 9 } },
+    { "id": "categories", "when": { "kind": "node", "type": "Category" }, "apply": { "frame": "rectangle", "glyph": "tag", "size": 9 } },
+    { "id": "warehouses", "when": { "kind": "node", "type": "Warehouse" }, "apply": { "frame": "rectangle", "glyph": "warehouse", "size": 10 } },
     { "id": "documents", "when": { "kind": "node", "type": "Document" }, "apply": { "frame": "rectangle", "glyph": "file-text", "size": 9 } },
     { "id": "low-stock", "when": { "kind": "node", "and": [{ "type": "Product" }, { "property": "stock", "op": "<=", "value": 5 }] }, "apply": { "color": { "dark": "#FF5C5C", "light": "#B91C1C" } } },
     { "id": "placed-links", "when": { "kind": "link", "type": "PLACED" }, "apply": { "color": { "dark": "#5B9BFF", "light": "#1F5FD1" }, "width": 1.1, "label": "placed" } },

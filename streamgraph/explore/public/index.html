@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StreamGraph Explore</title>
@@ -32,7 +32,7 @@
     <label><input type="checkbox" id="pin-on-drag" checked> Pin on drag</label>
     <label>Spacing <input type="range" id="spacing" min="0" max="10" step="1"></label>
     <label>Hierarchy <select id="orientation"><option>down</option><option>up</option><option>left</option><option>right</option></select></label>
-    <label class="small" title="Edge routing: slope = straight diagonal segments; auto uses slope. Orthogonal and rounded stay available.">Connectors <select id="edge-routing"><option value="auto">Auto (slope)</option><option value="slope">Slope</option><option value="straight">Straight</option><option value="orthogonal">Orthogonal</option><option value="rounded">Rounded orthogonal</option></select></label>
+    <label class="small" title="Edge routing: slope = straight diagonal segments; auto uses slope. Orthogonal and rounded stay available.">Connectors <select id="edge-routing"><option value="auto">Auto (orthogonal)</option><option value="slope">Slope</option><option value="straight">Straight</option><option value="orthogonal">Orthogonal</option><option value="rounded">Rounded orthogonal</option></select></label>
     <button id="roots-from-selection">Use selection as roots</button>
     <div class="row small"><label title="Seed for force / community / structural layouts: the same seed always gives the same drawing">Seed <input type="number" id="layout-seed" min="1" step="1" style="width:5.5em"></label></div>
     <label class="small" title="Timeline layout: date property (empty = eventTime / updatedAt)">Time property <input id="layout-time" list="layout-time-list" placeholder="eventTime" style="width:8em"></label>

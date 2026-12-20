@@ -258,7 +258,7 @@ function hierarchy(nodes, links, o, pinned, prev) {
       const arr = levels.get(k).map(id => [id, bc(id)]).sort((a, b) => a[1] - b[1]).map(x => x[0]); levels.set(k, arr); arr.forEach((id, i) => idx.set(id, i));
     }
   }
-  const pos = new Map(), gapL = u * 3, gapN = u * 1.5;
+  const pos = new Map(), gapL = u * 3.2, gapN = u * 2.2;
   const tidy = tidyHierarchyX(nodes, levels, keys, level, adj, primary, idx);
   for (const k of keys) { const arr = levels.get(k); arr.forEach((id, i) => {
     const a = tidy ? tidy.get(id) * gapN : (i - (arr.length - 1) / 2) * gapN, b = (k - keys[0]) * gapL;
@@ -269,6 +269,9 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // horizontal spans after the tidy-tree pass. Median sweeps pull those nodes toward every neighbour
   // while the level bands stay put, so connectors stay short enough to follow.
   if (!o.wrong) refineHierarchy(pos, nodes, links, level, o, gapN);
+  // A crowded rank cannot hold a readable block for every node on one line. Odd nodes step
+  // onto a second band so names stay separate after the camera fits the drawing.
+  if (!o.wrong) wrapCrowdedHierarchyLevels(pos, levels, keys, o, gapL);
   // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
   // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
   // the drawing uses that space, without collapsing the bands or the tidy order.
@@ -310,6 +313,27 @@ export function layoutAspect(pos, ids) {
   const box = bbox(pos, ids);
   const w = box.x1 - box.x0, h = box.y1 - box.y0;
   return { w, h, aspect: w > 0 ? h / w : 0, diag: box.diag };
+}
+
+/** Split a crowded hierarchy rank onto two bands so rectangular blocks do not cover each other. */
+export function wrapCrowdedHierarchyLevels(pos, levels, keys, o = {}, gapL = 80, maxPerRow = 5) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const dir = o.orientation === 'up' || o.orientation === 'right' ? 1 : -1;
+  for (const k of keys) {
+    const arr = [...(levels.get(k) || [])].sort((a, b) => {
+      const pa = pos.get(a), pb = pos.get(b);
+      if (!pa || !pb) return 0;
+      return vertical ? pa.x - pb.x : pa.y - pb.y;
+    });
+    if (arr.length <= maxPerRow) continue;
+    arr.forEach((id, i) => {
+      if (i % 2 === 0) return;
+      const p = pos.get(id); if (!p) return;
+      if (vertical) pos.set(id, { ...p, y: p.y + dir * gapL * 0.42 });
+      else pos.set(id, { ...p, x: p.x + dir * gapL * 0.42 });
+    });
+  }
+  return pos;
 }
 
 function hierarchyAxis(o) { return o.orientation === 'left' || o.orientation === 'right' ? 'y' : 'x'; }
@@ -501,7 +525,7 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
     const r = rng(1);
     for (const n of nodes) if (!pins.has(n.id)) pos.set(n.id, { x: (r() - 0.5) * 4000, y: (r() - 0.5) * 4000 });
   } else if (o.kind === 'force' && pos) {
-    separateNodes(pos, nodes.map(n => n.id), Math.max(2, unit(o) * 0.12), pins);
+    separateNodes(pos, nodes.map(n => n.id), Math.max(2, unit(o) * 0.22), pins);
   }
   for (const id of pins) { const p = prevMap.get(id); if (p && pos.has(id)) pos.set(id, { x: p.x, y: p.y }); }
   return pos;

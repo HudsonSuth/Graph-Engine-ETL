@@ -1,4 +1,4 @@
-:root { --background:#0F1420; --panel:#161D2C; --text:#E6EBF5; --muted:#8A95AB; --link:#46516A; --dim:#2A3142; --select:#fff; --hover:#FFD166; }
+:root { --background:#F7F8FB; --panel:#FFFFFF; --text:#111827; --muted:#5B6475; --link:#B8C0CF; --dim:#E3E7EE; --select:#111827; --hover:#D97706; }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--background); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { display: grid; grid-template: "h h h" 46px "l m r" 1fr "f f f" 26px / 230px 1fr 260px; }
@@ -9,8 +9,8 @@ header { grid-area: h; display: flex; gap: 8px; align-items: center; padding: 0 
 aside { overflow: auto; background: var(--panel); padding: 8px 12px; }
 #left { grid-area: l; border-right: 1px solid var(--dim); } #right { grid-area: r; border-left: 1px solid var(--dim); }
 main { grid-area: m; position: relative; min-width: 0; }
-#canvas { position: absolute; inset: 0; }
-#edge-label-layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+#canvas { position: absolute; inset: 8px; outline: 1px solid var(--muted); outline-offset: 0; background: var(--background); }
+#edge-label-layer { position: absolute; inset: 8px; pointer-events: none; z-index: 2; }
 #boot-status { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; color: var(--muted); background: var(--background); pointer-events: none; }
 body[data-ready="1"] #boot-status { display: none; }
 footer { grid-area: f; display: flex; gap: 18px; align-items: center; padding: 0 12px; background: var(--panel); color: var(--muted); font-size: 12px; border-top: 1px solid var(--dim); white-space: nowrap; overflow: hidden; }

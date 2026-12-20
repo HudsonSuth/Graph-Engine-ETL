@@ -1,10 +1,10 @@
-// Explore graph layout, slope routing, and label readability.
-// These checks fail if labels become unreadable, edges detach from nodes, slope routing
-// regresses to orthogonal or curved routes, or the layout sprawls.
+// Explore graph layout, orthogonal routing, and label readability.
+// These checks fail if labels become unreadable, edges detach from nodes, auto routing
+// leaves orthogonal connectors, edge labels that have room stay hidden, or the layout sprawls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS } from '../explore/shared/layouts.js';
-import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, edgeLabelAngle, edgeLabelIsHorizontal, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition } from '../explore/shared/labels.js';
+import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition } from '../explore/shared/labels.js';
 import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, edgePathName } from '../explore/shared/routing.js';
 
 function demoGraph() {
@@ -77,7 +77,7 @@ test('label planner keeps shown text readable and non-overlapping', () => {
     if (rec.show) assert.ok(rec.fontSize >= MIN_LABEL_PX);
   }
   assert.equal(plan.nodes.get('a').show, true);
-  assert.equal(plan.edges.get('e3').show, false, 'short overlapping edge label stays hidden');
+  if (plan.edges.get('e3').show) assert.equal(edgeLabelCoversNodeName(plan), false, 'a shown short edge label still cannot cover a node name');
   const packed = planGraphLabels({
     nodes: [
       { id: 'o1', x: 40, y: 40, r: 10, label: 'O1 order', fontSize: 13, priority: 2 },
@@ -204,23 +204,51 @@ test('hierarchy layout uses the canvas instead of a thin horizontal band', () =>
   assert.ok(ySpan < box.h * 0.2, 'order nodes stay on one level band');
 });
 
-test('auto routing is slope routing: offset nodes get a straight diagonal segment', () => {
-  assert.equal(resolveRouting('auto', 'force'), 'slope');
-  assert.equal(resolveRouting('auto', 'hierarchy'), 'slope');
-  assert.equal(resolveRouting('orthogonal', 'hierarchy'), 'orthogonal');
+test('auto routing is orthogonal routing: offset nodes get right-angle segments', () => {
+  assert.equal(resolveRouting('auto', 'force'), 'orthogonal');
+  assert.equal(resolveRouting('auto', 'hierarchy'), 'orthogonal');
+  assert.equal(resolveRouting('slope', 'hierarchy'), 'slope');
+  assert.equal(resolveRouting('straight', 'force'), 'straight');
   const source = { x: 0, y: 0 }, target = { x: 80, y: 50 };
-  const slope = routeEdge(source, target, { routing: 'auto', layoutKind: 'force', sourceRadius: 6, targetRadius: 6 });
-  assert.equal(isSlopeRoute(slope), true);
-  assert.equal(routeIsOrthogonal(slope), false);
+  const ortho = routeEdge(source, target, { routing: 'auto', layoutKind: 'force', sourceRadius: 6, targetRadius: 6 });
+  assert.equal(routeIsOrthogonal(ortho), true);
+  assert.equal(isSlopeRoute(ortho), false);
   const hierarchy = routeSlope(source, target, { layoutKind: 'hierarchy', orientation: 'down', sourceRadius: 6, targetRadius: 6 });
   assert.equal(isSlopeRoute(hierarchy), true);
   assert.equal(routeIsOrthogonal(hierarchy), false, 'slope hierarchy route is not a right-angle step');
-  const ortho = routeOrthogonal(source, target, { orientation: 'down' });
-  assert.equal(routeIsOrthogonal(ortho), true);
-  assert.equal(isSlopeRoute(ortho), false);
-  assert.equal(edgePathName('auto', 'force'), null);
-  assert.equal(edgePathName('auto', 'hierarchy', 'down'), 'slopeDown');
+  const explicit = routeOrthogonal(source, target, { orientation: 'down' });
+  assert.equal(routeIsOrthogonal(explicit), true);
+  assert.equal(edgePathName('auto', 'force'), 'stepDown');
+  assert.equal(edgePathName('auto', 'hierarchy', 'down'), 'stepDown');
+  assert.equal(edgePathName('slope', 'hierarchy', 'down'), 'slopeDown');
   assert.equal(edgePathName('orthogonal', 'hierarchy', 'down'), 'stepDown');
+});
+
+test('edge labels stay visible when the midpoint is blocked but a side slot has room', () => {
+  const nodes = [
+    { id: 'a', x: 40, y: 80, r: 10, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+    { id: 'b', x: 280, y: 80, r: 10, label: 'Trail Shoe', name: 'Trail Shoe', type: 'Product', fontSize: 13, priority: 1 },
+    { id: 'blocker', x: 160, y: 80, r: 10, label: 'Mid Name', name: 'Mid Name', type: 'Order', fontSize: 13, priority: 3 },
+  ];
+  const edges = [
+    { id: 'e1', x1: 40, y1: 80, x2: 280, y2: 80, label: 'placed', fontSize: 11 },
+  ];
+  const midOnly = planGraphLabels({ nodes, edges });
+  const candidates = edgeLabelCandidates(edges[0], 11);
+  assert.ok(candidates.length > 1, 'planner offers more than the midpoint');
+  assert.equal(midOnly.edges.get('e1').show, true, 'edge label with room beside the line stayed hidden');
+  assert.equal(edgeLabelCoversNodeName(midOnly), false, 'shown edge label covered a node name');
+  assert.equal(countLabelOverlaps(midOnly), 0);
+  assert.equal(edgeLabelIsHorizontal(midOnly.edges.get('e1').angle), true);
+  assert.ok(countShownEdgeLabels(midOnly) >= 1);
+  const boxed = [];
+  for (let i = 0; i < 8; i++) boxed.push({ id: 'p' + i, x: 40 + (i % 4) * 18, y: 40 + Math.floor(i / 4) * 18, r: 10, label: 'Packed ' + i, fontSize: 13, priority: 1 });
+  const blocked = planGraphLabels({
+    nodes: boxed,
+    edges: [{ id: 'short', x1: 40, y1: 40, x2: 58, y2: 40, label: 'knows well enough', fontSize: 11 }],
+  });
+  assert.equal(blocked.edges.get('short').show, false, 'a label with no free slot stays hidden');
+  assert.equal(edgeLabelCoversNodeName(blocked), false);
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {
