@@ -5,7 +5,7 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 
-export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle'];
+export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
 // 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
@@ -802,6 +802,33 @@ function radial(nodes, links, o) {
   return pos;
 }
 
+function symmetric(nodes, links, o) {
+  const pos = new Map();
+  const byType = new Map();
+  for (const node of nodes) {
+    const type = node.type || '';
+    if (!byType.has(type)) byType.set(type, []);
+    byType.get(type).push(node.id);
+  }
+  const rank = { Customer: 0, Order: 1, Product: 2, Category: 3, Warehouse: 4 };
+  const types = [...byType.keys()].sort((a, b) => (rank[a] ?? 9) - (rank[b] ?? 9) || a.localeCompare(b));
+  const gapX = 220, gapY = 170, perRow = 8;
+  let row = 0;
+  for (const type of types) {
+    const ids = byType.get(type).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (let start = 0; start < ids.length; start += perRow) {
+      const slice = ids.slice(start, start + perRow);
+      const y = -row * gapY;
+      slice.forEach((id, i) => {
+        const offset = i - (slice.length - 1) / 2;
+        pos.set(id, { x: offset * gapX, y });
+      });
+      row++;
+    }
+  }
+  return pos;
+}
+
 function circular(nodes, links, o) {
   const byId = new Map(nodes.map(n => [n.id, n])), u = unit(o), pos = new Map();
   const { adj } = adjacency(nodes, links);
@@ -895,6 +922,7 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   else if (o.kind === 'timeline') pos = timeline(nodes, links, o);
   else if (o.kind === 'geo') pos = geographic(nodes, links, o);
   else if (o.kind === 'community') pos = groupInABox(nodes, links, o);
+  else if (o.kind === 'symmetric') pos = symmetric(nodes, links, o);
   else pos = structural(nodes, links, o);
   const layoutWrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
   if (layoutWrong) {

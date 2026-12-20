@@ -92,6 +92,32 @@ test('circular connectors curve away from the middle instead of filling the circ
   assert.ok(Math.hypot(circularRoute[1].x - 40, circularRoute[1].y - 20) > 4, 'circular connectors did not curve away from the chord');
 });
 
+test('symmetric layout mirrors matching nodes across the centre', () => {
+  const nodes = [
+    { id: 'root', type: 'Product', label: 'Root' },
+    { id: 'l1', type: 'Order', label: 'L1' }, { id: 'r1', type: 'Order', label: 'R1' },
+    { id: 'l2', type: 'Customer', label: 'Left' }, { id: 'r2', type: 'Customer', label: 'Right' },
+  ];
+  const links = [
+    { source: 'l2', target: 'l1' }, { source: 'l1', target: 'root' },
+    { source: 'r2', target: 'r1' }, { source: 'r1', target: 'root' },
+  ];
+  const pos = computeLayout({ nodes, links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const cx = pos.get('root').x;
+  assert.ok(Math.abs((pos.get('l1').x - cx) + (pos.get('r1').x - cx)) < 1e-6, 'matching orders were not mirrored');
+  assert.ok(Math.abs(pos.get('l1').y - pos.get('r1').y) < 1e-6, 'matching orders were not level');
+  assert.ok(Math.abs((pos.get('l2').x - cx) + (pos.get('r2').x - cx)) < 1e-6, 'matching customers were not mirrored');
+  const demo = demoGraph();
+  const placed = computeLayout({ nodes: demo.nodes, links: demo.links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const ids = demo.nodes.map(n => n.id);
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = placed.get(ids[i]), b = placed.get(ids[j]);
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 140, 'symmetric blocks overlapped');
+    }
+  }
+});
+
 test('every layout kind still returns finite positions', () => {
   const { nodes, links } = demoGraph();
   for (const kind of LAYOUT_KINDS) {
