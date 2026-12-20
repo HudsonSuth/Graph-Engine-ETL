@@ -21,4 +21,6 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*side slot has room/);
   assert.match(out, /✖ [^\n]*horizontal/);
   assert.match(out, /✖ [^\n]*thin horizontal band/);
+  assert.match(out, /✖ [^\n]*siblings share one orthogonal bus/);
+  assert.match(out, /✖ [^\n]*aligns neighbours onto rows or columns/);
 });

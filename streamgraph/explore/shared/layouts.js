@@ -258,7 +258,7 @@ function hierarchy(nodes, links, o, pinned, prev) {
       const arr = levels.get(k).map(id => [id, bc(id)]).sort((a, b) => a[1] - b[1]).map(x => x[0]); levels.set(k, arr); arr.forEach((id, i) => idx.set(id, i));
     }
   }
-  const pos = new Map(), gapL = u * 3.2, gapN = u * 2.2;
+  const pos = new Map(), gapL = u * 4.4, gapN = u * 2.6;
   const tidy = tidyHierarchyX(nodes, levels, keys, level, adj, primary, idx);
   for (const k of keys) { const arr = levels.get(k); arr.forEach((id, i) => {
     const a = tidy ? tidy.get(id) * gapN : (i - (arr.length - 1) / 2) * gapN, b = (k - keys[0]) * gapL;
@@ -269,14 +269,81 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // horizontal spans after the tidy-tree pass. Median sweeps pull those nodes toward every neighbour
   // while the level bands stay put, so connectors stay short enough to follow.
   if (!o.wrong) refineHierarchy(pos, nodes, links, level, o, gapN);
-  // A crowded rank cannot hold a readable block for every node on one line. Odd nodes step
-  // onto a second band so names stay separate after the camera fits the drawing.
-  if (!o.wrong) wrapCrowdedHierarchyLevels(pos, levels, keys, o, gapL);
+  // A crowded rank cannot hold a readable block for every node on one line. Small drawings
+  // wrap onto even rows; large trees keep the original two-band stagger so level bands stay tight.
+  if (!o.wrong) wrapCrowdedHierarchyLevels(pos, levels, keys, o, gapL, nodes.length <= 80 ? 20 : 5, nodes.length <= 80);
+  // Leaf ranks sit under the products. Spread them across the drawing width so the
+  // blocks keep a clear gap after the camera fits the wider order rows.
+  if (!o.wrong && nodes.length <= 80) evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o);
+  if (!o.wrong && nodes.length <= 80) recenterHierarchyParents(pos, primary, o, levels);
+  if (!o.wrong && nodes.length <= 80) separateHierarchyRanks(pos, levels, keys, o, gapN);
   // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
   // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
   // the drawing uses that space, without collapsing the bands or the tidy order.
   if (!o.wrong) spreadHierarchyLevels(pos, nodes, o);
   return { pos, level };
+}
+
+/** Spread ranks that have no primary children across the current drawing width. */
+export function evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o = {}) {
+  const parents = new Set(primary.values());
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  let lo = Infinity, hi = -Infinity;
+  for (const n of nodes) { const p = pos.get(n.id); if (!p) continue; lo = Math.min(lo, p[cross]); hi = Math.max(hi, p[cross]); }
+  if (!(hi > lo)) return pos;
+  for (const k of keys) {
+    const ids = (levels.get(k) || []).filter(id => !parents.has(id));
+    if (ids.length < 2 || ids.length !== (levels.get(k) || []).length) continue;
+    ids.sort((a, b) => (pos.get(a)?.[cross] ?? 0) - (pos.get(b)?.[cross] ?? 0));
+    ids.forEach((id, i) => {
+      const p = pos.get(id); if (!p) return;
+      const even = lo + (hi - lo) * (i / (ids.length - 1));
+      pos.set(id, { ...p, [cross]: even });
+    });
+  }
+  return pos;
+}
+
+/** Push same-rank blocks apart when recentring leaves them closer than one slot. */
+export function separateHierarchyRanks(pos, levels, keys, o = {}, gapN = 80) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  for (const k of keys) {
+    const ids = [...(levels.get(k) || [])].filter(id => pos.get(id));
+    ids.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+    for (let i = 1; i < ids.length; i++) {
+      const prev = pos.get(ids[i - 1]), cur = pos.get(ids[i]);
+      if (cur[cross] < prev[cross] + gapN) pos.set(ids[i], { ...cur, [cross]: prev[cross] + gapN });
+    }
+  }
+  return pos;
+}
+
+/** Keep each primary parent centred over its children after a row wrap. */
+export function recenterHierarchyParents(pos, primary, o = {}, levels = null, rootsOnly = false) {
+  const kids = new Map();
+  for (const [child, parent] of primary) {
+    if (!kids.has(parent)) kids.set(parent, []);
+    kids.get(parent).push(child);
+  }
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  const depth = id => { let d = 0, cur = id; while (primary.has(cur) && d < 64) { cur = primary.get(cur); d++; } return d; };
+  const rankOf = new Map();
+  if (levels) for (const [k, ids] of levels) for (const id of ids) rankOf.set(id, ids);
+  const parents = [...kids.keys()].filter(id => !rootsOnly || !primary.has(id)).sort((a, b) => depth(b) - depth(a));
+  for (const id of parents) {
+    const p = pos.get(id); if (!p) continue;
+    const xs = kids.get(id).map(c => pos.get(c)?.[cross]).filter(Number.isFinite);
+    if (!xs.length) continue;
+    const target = xs.reduce((s, x) => s + x, 0) / xs.length;
+    const rank = rankOf.get(id) || [];
+    const clash = rank.some(other => other !== id && Math.abs((pos.get(other)?.[cross] ?? Infinity) - target) < 1);
+    if (clash) continue;
+    pos.set(id, { ...p, [cross]: target });
+  }
+  return pos;
 }
 
 /** Target level-span / cross-span so a hierarchy drawing fills a typical Explore canvas. */
@@ -315,8 +382,8 @@ export function layoutAspect(pos, ids) {
   return { w, h, aspect: w > 0 ? h / w : 0, diag: box.diag };
 }
 
-/** Split a crowded hierarchy rank onto two bands so rectangular blocks do not cover each other. */
-export function wrapCrowdedHierarchyLevels(pos, levels, keys, o = {}, gapL = 80, maxPerRow = 5) {
+/** Split a crowded hierarchy rank onto extra bands so rectangular blocks do not cover each other. */
+export function wrapCrowdedHierarchyLevels(pos, levels, keys, o = {}, gapL = 80, maxPerRow = 12, evenRows = true) {
   const vertical = o.orientation !== 'left' && o.orientation !== 'right';
   const dir = o.orientation === 'up' || o.orientation === 'right' ? 1 : -1;
   for (const k of keys) {
@@ -326,14 +393,76 @@ export function wrapCrowdedHierarchyLevels(pos, levels, keys, o = {}, gapL = 80,
       return vertical ? pa.x - pb.x : pa.y - pb.y;
     });
     if (arr.length <= maxPerRow) continue;
-    arr.forEach((id, i) => {
-      if (i % 2 === 0) return;
-      const p = pos.get(id); if (!p) return;
-      if (vertical) pos.set(id, { ...p, y: p.y + dir * gapL * 0.42 });
-      else pos.set(id, { ...p, x: p.x + dir * gapL * 0.42 });
-    });
+    if (!evenRows) {
+      arr.forEach((id, i) => {
+        if (i % 2 === 0) return;
+        const p = pos.get(id); if (!p) return;
+        if (vertical) pos.set(id, { ...p, y: p.y + dir * gapL * 0.42 });
+        else pos.set(id, { ...p, x: p.x + dir * gapL * 0.42 });
+      });
+      continue;
+    }
+    const rows = Math.ceil(arr.length / maxPerRow);
+    const per = Math.ceil(arr.length / rows);
+    const axis = vertical ? 'y' : 'x';
+    const cross = vertical ? 'x' : 'y';
+    const all = arr.map(id => pos.get(id)?.[cross]).filter(Number.isFinite);
+    const lo = Math.min(...all), hi = Math.max(...all);
+    for (let r = 0; r < rows; r++) {
+      const slice = arr.slice(r * per, (r + 1) * per);
+      if (!slice.length) continue;
+      slice.forEach((id, i) => {
+        const p = pos.get(id); if (!p) return;
+        const even = slice.length === 1 ? (lo + hi) / 2 : lo + (hi - lo) * (i / (slice.length - 1));
+        pos.set(id, { ...p, [cross]: even, [axis]: p[axis] + dir * r * gapL * 0.62 });
+      });
+    }
   }
   return pos;
+}
+
+/**
+ * After a force pass, open gaps between blocks and snap nearly aligned neighbours
+ * onto a shared row or column so orthogonal connectors can run straight.
+ * Incremental placement skips this so existing nodes stay put.
+ */
+export function spaceAndAlignForce(pos, nodes, links, o = {}, pinned = new Set()) {
+  if (!pos || nodes.length < 2) return pos;
+  if (nodes.length > 400) return pos;
+  const ids = nodes.map(n => n.id);
+  const minDist = Math.max(14, unit(o) * 0.35);
+  separateNodes(pos, ids, minDist, pinned);
+  const { adj } = adjacency(nodes, links);
+  for (let iter = 0; iter < 2; iter++) {
+    const next = new Map();
+    for (const id of ids) {
+      const p = pos.get(id); if (!p) continue;
+      if (pinned.has(id)) { next.set(id, { ...p }); continue; }
+      let x = p.x, y = p.y, nx = 1, ny = 1;
+      for (const v of adj.get(id) || []) {
+        const q = pos.get(v); if (!q) continue;
+        const dx = Math.abs(q.x - p.x), dy = Math.abs(q.y - p.y);
+        if (dx <= dy * 0.38) { x += q.x; nx++; }
+        else if (dy <= dx * 0.38) { y += q.y; ny++; }
+      }
+      next.set(id, { x: x / nx, y: y / ny });
+    }
+    for (const id of ids) if (!pinned.has(id) && next.has(id)) pos.set(id, next.get(id));
+    separateNodes(pos, ids, minDist, pinned);
+  }
+  return pos;
+}
+
+/** Count force edges whose ends share a row or a column after alignment. */
+export function countAlignedForceEdges(pos, links, eps = 1.5) {
+  let aligned = 0, total = 0;
+  for (const l of links) {
+    const a = pos.get(l.source), b = pos.get(l.target);
+    if (!a || !b || l.source === l.target) continue;
+    total++;
+    if (Math.abs(a.x - b.x) <= eps || Math.abs(a.y - b.y) <= eps) aligned++;
+  }
+  return { aligned, total, fraction: total ? aligned / total : 1 };
 }
 
 function hierarchyAxis(o) { return o.orientation === 'left' || o.orientation === 'right' ? 'y' : 'x'; }
@@ -524,6 +653,8 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   if (layoutWrong) {
     const r = rng(1);
     for (const n of nodes) if (!pins.has(n.id)) pos.set(n.id, { x: (r() - 0.5) * 4000, y: (r() - 0.5) * 4000 });
+  } else if (o.kind === 'force' && pos && !(o.incremental && prevMap.size)) {
+    spaceAndAlignForce(pos, nodes, links, o, pins);
   } else if (o.kind === 'force' && pos) {
     separateNodes(pos, nodes.map(n => n.id), Math.max(2, unit(o) * 0.22), pins);
   }

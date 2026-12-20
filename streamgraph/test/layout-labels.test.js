@@ -3,9 +3,9 @@
 // leaves orthogonal connectors, edge labels that have room stay hidden, or the layout sprawls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS } from '../explore/shared/layouts.js';
+import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS, countAlignedForceEdges } from '../explore/shared/layouts.js';
 import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition, nodeBlockBox } from '../explore/shared/labels.js';
-import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName } from '../explore/shared/routing.js';
+import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName } from '../explore/shared/routing.js';
 
 function demoGraph() {
   const nodes = [
@@ -299,6 +299,65 @@ test('force default connectors stay orthogonal with right-angle turns, and force
   assert.equal(room.edges.get('room').show, true, 'a force edge label with room stayed hidden');
   assert.equal(edgeLabelCoversNodeName(room), false, 'the force edge label covered a node name');
   assert.ok(countShownEdgeLabels(plan) >= 6, `only ${countShownEdgeLabels(plan)} force edge labels showed`);
+});
+
+test('hierarchy tree rows stay even and siblings share one orthogonal bus', () => {
+  const nodes = [
+    { id: 'c1', type: 'Customer', label: 'Ada Park' }, { id: 'c2', type: 'Customer', label: 'Ben Ortiz' },
+    { id: 'o1', type: 'Order', label: 'O1' }, { id: 'o2', type: 'Order', label: 'O2' }, { id: 'o3', type: 'Order', label: 'O3' },
+    { id: 'o4', type: 'Order', label: 'O4' }, { id: 'o5', type: 'Order', label: 'O5' }, { id: 'o6', type: 'Order', label: 'O6' },
+    { id: 'p1', type: 'Product', label: 'Trail Shoe' }, { id: 'p2', type: 'Product', label: 'Rain Shell' },
+    { id: 'k1', type: 'Category', label: 'Footwear' }, { id: 'k2', type: 'Category', label: 'Bags' }, { id: 'k3', type: 'Category', label: 'Outerwear' },
+    { id: 'w1', type: 'Warehouse', label: 'Reno' }, { id: 'w2', type: 'Warehouse', label: 'Austin' }, { id: 'w3', type: 'Warehouse', label: 'Newark' },
+  ];
+  const links = [
+    { source: 'c1', target: 'o1' }, { source: 'c1', target: 'o2' }, { source: 'c1', target: 'o3' },
+    { source: 'c2', target: 'o4' }, { source: 'c2', target: 'o5' }, { source: 'c2', target: 'o6' },
+    { source: 'o1', target: 'p1' }, { source: 'o2', target: 'p1' }, { source: 'o3', target: 'p1' },
+    { source: 'o4', target: 'p2' }, { source: 'o5', target: 'p2' }, { source: 'o6', target: 'p2' },
+    { source: 'p1', target: 'k1' }, { source: 'p2', target: 'k3' }, { source: 'p1', target: 'k2' },
+    { source: 'p1', target: 'w1' }, { source: 'p2', target: 'w2' }, { source: 'p2', target: 'w3' },
+  ];
+  const pos = computeLayout({ nodes, links, options: { kind: 'hierarchy', incremental: false, orientation: 'down' } });
+  const rowYs = type => [...new Set(nodes.filter(n => n.type === type).map(n => +pos.get(n.id).y.toFixed(4)))];
+  assert.equal(rowYs('Customer').length, 1, 'customers stay on one even row');
+  assert.equal(rowYs('Product').length, 1, 'products stay on one even row');
+  const leafYs = [...rowYs('Category'), ...rowYs('Warehouse')];
+  assert.ok(leafYs.length <= 2, `leaf ranks split across ${leafYs.length} rows`);
+  const parent = pos.get('c1');
+  const kids = ['o1', 'o2', 'o3'].map(id => pos.get(id));
+  const buses = kids.map(kid => {
+    const points = routeHierarchyBus(
+      { x: parent.x, y: parent.y },
+      { x: kid.x, y: kid.y },
+      { orientation: 'down', layoutKind: 'hierarchy', sourceBox: { x: parent.x - 20, y: parent.y - 12, w: 40, h: 24 }, targetBox: { x: kid.x - 16, y: kid.y - 12, w: 32, h: 24 } },
+    );
+    assert.equal(routeIsOrthogonal(points), true);
+    const horizontal = points.filter((p, i) => i && Math.abs(p.y - points[i - 1].y) < 1e-6 && Math.abs(p.x - points[i - 1].x) > 1e-6);
+    if (!horizontal.length) {
+      assert.ok(Math.abs(parent.x - kid.x) < 1e-6, 'a sibling connector is missing the horizontal bus');
+      return null;
+    }
+    return horizontal[0].y;
+  }).filter(y => y != null);
+  assert.ok(buses.length >= 2, 'offset siblings should drop from a horizontal bus');
+  assert.ok(Math.max(...buses) - Math.min(...buses) < 1e-6, 'siblings do not share one bus channel');
+  const routed = routeEdge({ x: parent.x, y: parent.y }, { x: kids[1].x, y: kids[1].y }, { routing: 'auto', layoutKind: 'hierarchy', orientation: 'down' });
+  assert.equal(routeIsOrthogonal(routed), true);
+});
+
+test('force layout opens gaps and aligns neighbours onto rows or columns', () => {
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'force', incremental: false, seed: 1234 } });
+  const ids = nodes.map(n => n.id);
+  let minNN = Infinity;
+  for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++) {
+    const a = pos.get(ids[i]), b = pos.get(ids[j]);
+    minNN = Math.min(minNN, Math.hypot(a.x - b.x, a.y - b.y));
+  }
+  assert.ok(minNN >= 13.5, `force blocks stayed crowded: min distance ${minNN}`);
+  const aligned = countAlignedForceEdges(pos, links, 2.5);
+  assert.ok(aligned.fraction >= 0.2, `only ${aligned.aligned} of ${aligned.total} force edges share a row or column`);
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {

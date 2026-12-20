@@ -1,5 +1,5 @@
 // Layout worker (SPEC §8.2.6): all layout math runs off the main thread; force layouts stream intermediate positions.
-import { computeLayout, forceSteps, layoutOptions } from '../shared/layouts.js';
+import { computeLayout, forceSteps, layoutOptions, spaceAndAlignForce } from '../shared/layouts.js';
 let current = 0;
 const WATCHDOG_MS = 30000;
 self.onmessage = async ({ data: m }) => {
@@ -22,6 +22,7 @@ self.onmessage = async ({ data: m }) => {
       for (const step of forceSteps(nodes, links, { ...o, incremental: false }, prev, pinned, newIds)) {
         if (current !== runId) return; // cancelled or superseded
         last = step.positions; for (const id of pinned) { const p = prev.get(id); if (p) last.set(id, p); }
+        if (step.done) spaceAndAlignForce(last, nodes, links, o, pinned);
         if (performance.now() - t0 > WATCHDOG_MS) { send(last, step.progress, true, { watchdog: true }); return; }
         send(last, step.progress, step.done);
         await new Promise(r => setTimeout(r, 0)); // yield so cancel messages are seen
