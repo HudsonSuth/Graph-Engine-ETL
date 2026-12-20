@@ -40,7 +40,16 @@ function components(nodes, adj) {
   return comps.sort((a, b) => b.length - a.length);
 }
 function orderKey(o, byId) { return id => { const n = byId.get(id); if (o.orderBy === 'type') return `${n.type ?? ''}\u0000${id}`; if (o.orderBy && o.orderBy !== 'insertion' && n.properties?.[o.orderBy] != null) return String(n.properties[o.orderBy]).padStart(20, '0') + '\u0000' + id; return null; }; }
-function sortIds(ids, o, byId) { const k = orderKey(o, byId); if (o.orderBy === 'insertion' || !o.orderBy) return ids; return [...ids].sort((a, b) => { const ka = k(a), kb = k(b); return ka == null || kb == null ? 0 : ka < kb ? -1 : ka > kb ? 1 : 0; }); }
+function sortIds(ids, o, byId) { const k = orderKey(o, byId); if (o.orderBy === 'insertion' || !o.orderBy) return [...ids].sort((a, b) => a < b ? -1 : a > b ? 1 : 0); return [...ids].sort((a, b) => { const ka = k(a), kb = k(b); if (ka == null || kb == null || ka === kb) return a < b ? -1 : a > b ? 1 : 0; return ka < kb ? -1 : 1; }); }
+
+/** Same drawing for the same graph, regardless of the order nodes and links arrive in. */
+export function canonicalGraphOrder(nodes = [], links = []) {
+  if (typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong') return { nodes, links };
+  return {
+    nodes: [...nodes].sort((a, b) => String(a.id).localeCompare(String(b.id))),
+    links: [...links].sort((a, b) => `${a.source}\0${a.target}`.localeCompare(`${b.source}\0${b.target}`)),
+  };
+}
 
 /**
  * Place new (position-less) nodes: near already-placed neighbours, else in free space outside the current mass (§9.3).
@@ -83,6 +92,7 @@ export function placeNewNodes(nodes, links, pos, { spacing = 5, seed = 7, unitOv
 
 /** Force (organic) layout as a generator: yields intermediate positions so a worker can stream them. */
 export function* forceSteps(nodes, links, o, prev, pinned, newIds) {
+  ({ nodes, links } = canonicalGraphOrder(nodes, links));
   const g = new Graph({ type: 'undirected', multi: false, allowSelfLoops: false });
   const r = o.wrong ? Math.random : rng(Number.isFinite(+o.seed) ? +o.seed : 1234), u = unit(o); // seeded: same seed = same drawing (SPEC §24.4)
   const pos = new Map();
@@ -492,6 +502,7 @@ export function wrapCrowdedHierarchyLevels(pos, levels, keys, o = {}, gapL = 80,
  * Incremental placement skips this so existing nodes stay put.
  */
 export function spaceAndAlignForce(pos, nodes, links, o = {}, pinned = new Set()) {
+  ({ nodes, links } = canonicalGraphOrder(nodes, links));
   if (!pos || nodes.length < 2) return pos;
   if (nodes.length > 400) return pos;
   const ids = nodes.map(n => n.id);
@@ -828,6 +839,7 @@ function structural(nodes, links, o) {
  * returns Map id -> {x,y}. Pinned nodes always keep their previous coordinates (§9.4).
  */
 export function computeLayout({ nodes, links, options, prev, pinned = [], newIds = [] }) {
+  ({ nodes, links } = canonicalGraphOrder(nodes, links));
   const o = layoutOptions(options);
   const prevMap = prev instanceof Map ? prev : new Map(Object.entries(prev || {}));
   const pins = new Set(pinned), fresh = new Set(newIds);

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS, countAlignedForceEdges } from '../explore/shared/layouts.js';
 import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition, nodeBlockBox } from '../explore/shared/labels.js';
-import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName, countDrawnCrossings, insertCrossingHops, countCrossingJumps, crossingAvoidBoxes } from '../explore/shared/routing.js';
+import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName, countDrawnCrossings, insertCrossingHops, countCrossingJumps, crossingAvoidBoxes, crossingsUnchangedByZoom } from '../explore/shared/routing.js';
 import { reorderRowsByBarycenter } from '../explore/shared/layouts.js';
 
 function demoGraph() {
@@ -541,6 +541,17 @@ test('force leaves put categories and warehouses on separate rows', () => {
   assert.ok(categoryY.length && warehouseY.length, 'demo graph is missing leaf types');
   const shared = categoryY.some(y => warehouseY.some(w => Math.abs(y - w) < 1));
   assert.equal(shared, false, 'categories and warehouses still share one force row');
+});
+
+test('zooming a drawing keeps the same crossing count when routes are only rescaled', () => {
+  const routes = [
+    { id: 'a', source: 'a1', target: 'a2', points: [{ x: 0, y: 10 }, { x: 40, y: 10 }] },
+    { id: 'b', source: 'b1', target: 'b2', points: [{ x: 20, y: 0 }, { x: 20, y: 30 }] },
+  ];
+  const zoomed = routes.map(route => ({ ...route, points: route.points.map(p => ({ x: p.x * 1.25 + 8, y: p.y * 1.25 - 4 })) }));
+  assert.equal(countDrawnCrossings(routes).crossings, 1);
+  assert.equal(countDrawnCrossings(zoomed).crossings, countDrawnCrossings(routes).crossings, 'a zoom changed the crossing count');
+  assert.equal(crossingsUnchangedByZoom(routes), true, 'a zoom changed the crossing count');
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {

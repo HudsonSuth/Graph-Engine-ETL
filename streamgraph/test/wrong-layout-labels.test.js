@@ -33,4 +33,5 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*around a block/);
   assert.match(out, /✖ [^\n]*farther slot/);
   assert.match(out, /✖ [^\n]*row between them/);
+  assert.match(out, /✖ [^\n]*zooming a drawing keeps the same crossing count/);
 });
