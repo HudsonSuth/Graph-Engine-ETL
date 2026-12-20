@@ -92,6 +92,47 @@ test('circular connectors curve away from the middle instead of filling the circ
   assert.ok(Math.hypot(circularRoute[1].x - 40, circularRoute[1].y - 20) > 4, 'circular connectors did not curve away from the chord');
 });
 
+test('symmetric layout mirrors matching nodes across the centre', () => {
+  const nodes = [
+    { id: 'root', type: 'Product', label: 'Root' },
+    { id: 'l1', type: 'Order', label: 'L1' }, { id: 'r1', type: 'Order', label: 'R1' },
+    { id: 'l2', type: 'Customer', label: 'Left' }, { id: 'r2', type: 'Customer', label: 'Right' },
+  ];
+  const links = [
+    { source: 'l2', target: 'l1' }, { source: 'l1', target: 'root' },
+    { source: 'r2', target: 'r1' }, { source: 'r1', target: 'root' },
+  ];
+  const pos = computeLayout({ nodes, links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const cx = pos.get('root').x;
+  assert.ok(Math.abs((pos.get('l1').x - cx) + (pos.get('r1').x - cx)) < 1e-6, 'matching orders were not mirrored');
+  assert.ok(Math.abs(pos.get('l1').y - pos.get('r1').y) < 1e-6, 'matching orders were not level');
+  assert.ok(Math.abs((pos.get('l2').x - cx) + (pos.get('r2').x - cx)) < 1e-6, 'matching customers were not mirrored');
+  const demo = demoGraph();
+  const placed = computeLayout({ nodes: demo.nodes, links: demo.links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const ids = demo.nodes.map(n => n.id);
+  for (let i = 0; i < ids.length; i++) {
+    for (let j = i + 1; j < ids.length; j++) {
+      const a = placed.get(ids[i]), b = placed.get(ids[j]);
+      assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 140, 'symmetric blocks overlapped');
+    }
+  }
+});
+
+test('symmetric layout reorders rows so connectors cross less', () => {
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const routes = links.map((link, i) => ({
+    id: 'e' + i, source: link.source, target: link.target,
+    points: routeEdge(pos.get(link.source), pos.get(link.target), { routing: 'orthogonal', layoutKind: 'symmetric', orientation: 'down', sourceRadius: 8, targetRadius: 8 }),
+  }));
+  const crossings = countDrawnCrossings(routes).crossings;
+  const orderRows = new Set(nodes.filter(n => n.type === 'Order').map(n => pos.get(n.id).y.toFixed(3)));
+  assert.equal(orderRows.size, 1, 'symmetric orders left their centred row');
+  const liveRows = new Set(['c1', 'o1', 'p1'].map(id => pos.get(id).y));
+  assert.equal(liveRows.size, 3, 'symmetric rows collapsed onto each other');
+  assert.ok(crossings < 80, `symmetric connectors still cross too often (${crossings})`);
+});
+
 test('every layout kind still returns finite positions', () => {
   const { nodes, links } = demoGraph();
   for (const kind of LAYOUT_KINDS) {
