@@ -3,8 +3,8 @@
 // regresses to orthogonal or curved routes, or the layout sprawls.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeLayout, layoutQuality, edgeAttachPoints, LAYOUT_KINDS } from '../explore/shared/layouts.js';
-import { planGraphLabels, labelsAreReadable, countLabelOverlaps, MIN_LABEL_PX } from '../explore/shared/labels.js';
+import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS } from '../explore/shared/layouts.js';
+import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, edgeLabelAngle, edgeLabelIsHorizontal, MIN_LABEL_PX } from '../explore/shared/labels.js';
 import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, edgePathName } from '../explore/shared/routing.js';
 
 function demoGraph() {
@@ -85,8 +85,55 @@ test('label planner keeps shown text readable and non-overlapping', () => {
     ],
     edges: [],
   });
-  assert.equal(packed.nodes.get('o1').show && packed.nodes.get('o2').show, false, 'packed neighbour labels do not both stay visible');
+  // Right-side placement collides on this tight pair. Above/below placement can show both
+  // names when those boxes fit; shown text still must not overlap.
+  assert.equal(countLabelOverlaps(packed), 0);
   assert.equal(labelsAreReadable(packed), true);
+});
+
+test('hierarchy order labels stay visible when there is room above or below the row', () => {
+  const nodes = [];
+  for (let i = 0; i < 12; i++) nodes.push({ id: 'o' + i, x: 40 + i * 28, y: 80, r: 8, label: 'O' + (i + 1), fontSize: 13, priority: 1 });
+  const plan = planGraphLabels({ nodes, edges: [] });
+  const shown = countShownNodeLabels(plan);
+  assert.ok(shown >= 10, `only ${shown} of 12 order labels stayed visible`);
+  assert.equal(countLabelOverlaps(plan), 0);
+  assert.equal(labelsAreReadable(plan), true);
+  const positions = new Set([...plan.nodes.values()].filter(r => r.show).map(r => r.position));
+  assert.ok(positions.has('above') || positions.has('below'), 'dense order labels use above/below placement');
+});
+
+test('edge labels stay horizontal on diagonal connectors', () => {
+  const diagonal = { id: 'e1', x1: 20, y1: 20, x2: 180, y2: 140, label: 'placed', fontSize: 11 };
+  const steep = { id: 'e2', x1: 40, y1: 10, x2: 70, y2: 190, label: 'contains', fontSize: 11 };
+  assert.equal(edgeLabelAngle(diagonal), 0);
+  assert.equal(edgeLabelIsHorizontal(edgeLabelAngle(diagonal)), true);
+  assert.equal(edgeLabelIsHorizontal(edgeLabelAngle(steep)), true);
+  const plan = planGraphLabels({
+    nodes: [
+      { id: 'a', x: 20, y: 20, r: 8, label: 'Ada Park', fontSize: 13, priority: 2 },
+      { id: 'b', x: 180, y: 140, r: 8, label: 'Trail Shoe', fontSize: 13, priority: 1 },
+    ],
+    edges: [diagonal],
+  });
+  assert.equal(plan.edges.get('e1').angle, 0);
+  assert.equal(edgeLabelIsHorizontal(plan.edges.get('e1').angle), true);
+  assert.equal(edgeLabelIsHorizontal(Math.atan2(120, 160)), false, 'a rotated edge label is not horizontal');
+});
+
+test('hierarchy layout uses the canvas instead of a thin horizontal band', () => {
+  const { nodes, links } = demoGraph();
+  for (let i = 4; i <= 18; i++) {
+    nodes.push({ id: 'o' + i, type: 'Order', label: 'O' + i });
+    links.push({ source: i % 2 ? 'c1' : 'c2', target: 'o' + i });
+    links.push({ source: 'o' + i, target: i % 2 ? 'p1' : 'p2' });
+  }
+  const pos = computeLayout({ nodes, links, options: { kind: 'hierarchy', incremental: false, orientation: 'down' } });
+  const box = layoutAspect(pos, nodes.map(n => n.id));
+  assert.ok(box.aspect > 0.5, `hierarchy stayed in a thin band: height/width ${box.aspect}`);
+  const ys = nodes.filter(n => n.type === 'Order').map(n => pos.get(n.id).y);
+  const ySpan = Math.max(...ys) - Math.min(...ys);
+  assert.ok(ySpan < box.h * 0.2, 'order nodes stay on one level band');
 });
 
 test('auto routing is slope routing: offset nodes get a straight diagonal segment', () => {

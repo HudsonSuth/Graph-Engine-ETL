@@ -269,7 +269,47 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // horizontal spans after the tidy-tree pass. Median sweeps pull those nodes toward every neighbour
   // while the level bands stay put, so connectors stay short enough to follow.
   if (!o.wrong) refineHierarchy(pos, nodes, links, level, o, gapN);
+  // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
+  // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
+  // the drawing uses that space, without collapsing the bands or the tidy order.
+  if (!o.wrong) spreadHierarchyLevels(pos, nodes, o);
   return { pos, level };
+}
+
+/** Target level-span / cross-span so a hierarchy drawing fills a typical Explore canvas. */
+export const HIERARCHY_CANVAS_ASPECT = 0.80;
+
+/**
+ * Stretch a hierarchy drawing along the level axis when it sits in a thin band.
+ * Cross-axis order is unchanged, so parents stay over their children and connectors stay tidy.
+ */
+export function spreadHierarchyLevels(pos, nodes, o = {}, targetAspect = HIERARCHY_CANVAS_ASPECT) {
+  if (!pos || nodes.length < 2) return pos;
+  const levelAxis = o.orientation === 'left' || o.orientation === 'right' ? 'x' : 'y';
+  const crossAxis = levelAxis === 'y' ? 'x' : 'y';
+  let l0 = Infinity, l1 = -Infinity, c0 = Infinity, c1 = -Infinity;
+  for (const n of nodes) {
+    const p = pos.get(n.id); if (!p) continue;
+    l0 = Math.min(l0, p[levelAxis]); l1 = Math.max(l1, p[levelAxis]);
+    c0 = Math.min(c0, p[crossAxis]); c1 = Math.max(c1, p[crossAxis]);
+  }
+  const levelSpan = l1 - l0, crossSpan = c1 - c0;
+  if (!(levelSpan > 0) || !(crossSpan > 0)) return pos;
+  const want = Math.max(levelSpan, crossSpan * targetAspect);
+  if (want <= levelSpan * 1.02) return pos;
+  const k = want / levelSpan, mid = (l0 + l1) / 2;
+  for (const n of nodes) {
+    const p = pos.get(n.id); if (!p) continue;
+    pos.set(n.id, { ...p, [levelAxis]: mid + (p[levelAxis] - mid) * k });
+  }
+  return pos;
+}
+
+/** Height / width of a drawing. Hierarchy uses this to prove the thin band is gone. */
+export function layoutAspect(pos, ids) {
+  const box = bbox(pos, ids);
+  const w = box.x1 - box.x0, h = box.y1 - box.y0;
+  return { w, h, aspect: w > 0 ? h / w : 0, diag: box.diag };
 }
 
 function hierarchyAxis(o) { return o.orientation === 'left' || o.orientation === 'right' ? 'y' : 'x'; }

@@ -10,6 +10,7 @@ aside { overflow: auto; background: var(--panel); padding: 8px 12px; }
 #left { grid-area: l; border-right: 1px solid var(--dim); } #right { grid-area: r; border-left: 1px solid var(--dim); }
 main { grid-area: m; position: relative; min-width: 0; }
 #canvas { position: absolute; inset: 0; }
+#edge-label-layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 #boot-status { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; color: var(--muted); background: var(--background); pointer-events: none; }
 body[data-ready="1"] #boot-status { display: none; }
 footer { grid-area: f; display: flex; gap: 18px; align-items: center; padding: 0 12px; background: var(--panel); color: var(--muted); font-size: 12px; border-top: 1px solid var(--dim); white-space: nowrap; overflow: hidden; }
@@ -72,8 +73,8 @@ ul.er-ps { padding-left: 16px; font-size: 12px; margin: 2px 0; }
 #view-mode { display: inline-flex; }
 #view-mode button.on { background: var(--hover, #3b82f6); color: #fff; }
 #map { position: absolute; inset: 0; }
-body[data-mode="map"] #canvas { visibility: hidden; }
-body[data-mode="split"] #canvas { right: 50%; }
+body[data-mode="map"] #canvas, body[data-mode="map"] #edge-label-layer { visibility: hidden; }
+body[data-mode="split"] #canvas, body[data-mode="split"] #edge-label-layer { right: 50%; }
 body[data-mode="split"] #map { left: 50%; border-left: 2px solid var(--muted, #555); }
 #map .maplibregl-ctrl-attrib { font-size: 11px; }
 body.presenting #map .maplibregl-ctrl-top-right { display: none; }

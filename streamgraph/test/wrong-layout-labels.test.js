@@ -16,4 +16,6 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*compact/);
   assert.match(out, /✖ [^\n]*readable/);
   assert.match(out, /✖ [^\n]*slope routing/);
+  assert.match(out, /✖ [^\n]*horizontal/);
+  assert.match(out, /✖ [^\n]*thin horizontal band/);
 });
