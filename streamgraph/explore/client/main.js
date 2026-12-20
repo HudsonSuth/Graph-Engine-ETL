@@ -246,7 +246,7 @@ function createRenderer() {
       nodes: {
         x: { attribute: 'x' }, y: { attribute: 'y' },
         shape: { attribute: 'shape', defaultValue: 'circle' },
-        size: (a, s) => (a.size || 6) * S.sizeScale * (s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
+        size: (a, s) => (a.size || 6) * S.sizeScale * (S.map.mode === 'graph' ? 1 : s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
         color: (a, s, g) => (a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.color),
         borderColor: (a, s, g) => (s.isSelected ? C().select : a.symbol ? CLEAR : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? C().dim : a.borderColor || a.color),
         ...(withSymbols ? { image: (a, s, g) => (!a.symbol ? null : g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers ? a.imageDim : a.image) } : {}),
@@ -1043,9 +1043,10 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     const n = nodeById.get(id); if (!n) continue;
     const box = rec.block || rec.box;
     const color = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'color') || '#64748B') : '#64748B';
+    const selected = S.selected.has(id);
     ctx.fillStyle = panel;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = selected ? (S.style?.colors?.select || '#D97706') : color;
+    ctx.lineWidth = selected ? 2.5 : 1.5;
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
     if (!rec.show) continue;
