@@ -9,8 +9,8 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
-import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, isFarLabelPosition, sigmaLabelPosition } from '../shared/labels.js';
-import { edgePathName as slopePathName } from '../shared/routing.js';
+import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
+import { edgePathName as slopePathName, routeEdge } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
@@ -37,7 +37,7 @@ const params = new URLSearchParams(location.search);
 // ---------------------------------------------------------------- state
 const S = {
   sizeScale: 1,
-  theme: localStorage.getItem('explore.theme') || params.get('theme') || 'dark',
+  theme: localStorage.getItem('explore.theme') || params.get('theme') || 'light',
   styleConfig: null, style: null,
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
   pinned: new Set(), selected: new Set(), hovered: null,
@@ -97,15 +97,17 @@ function restyleNode(id) {
   if (it.type === 'Entity' && !st.symbol && it.properties?.recordCount > 1) badges.push(`\u00d7${it.properties.recordCount}`); // record-count badge (symbol styles use a count corner)
   const sym = st.symbol ? atlas.get(st.symbol) : null; // null until the symbol image is composed (falls back to the plain shape)
   const base = trunc(displayLabel(it), st.labelMaxLength || 28);
-  graph.mergeNodeAttributes(id, { size: sym ? size * 1.45 : size, color: st.color, shape: sym ? 'square' : st.renderShape, image: sym ? sym.image : null, imageDim: sym ? sym.imageDim : null, symbol: !!sym, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
-    label: (S.style.symbols ? fieldLabel(it, base, S.style.symbols, S.fieldLevel || 0) : base) + (badges.length ? ' ' + badges.join('') : ''),
+  const blockLabel = (S.style.symbols ? fieldLabel(it, base, S.style.symbols, S.fieldLevel || 0) : base) + (badges.length ? ' ' + badges.join('') : '');
+  const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize: st.fontSize || 13 }, st.fontSize || 13);
+  graph.mergeNodeAttributes(id, { size: Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2), color: st.color, shape: 'square', image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
+    label: blockLabel, nodeType: it.type || '',
     labelSize: st.fontSize || 14,
-    borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: st.opacity, labelShow: st.labelVisible,
+    borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
   if (S.enc && (S.enc.size || S.enc.color)) CL.encodeNode(id); // algorithm results mapped to size / colour (SPEC §23.5)
 }
-// Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws slope routes:
-// straight diagonal segments, with short axis stubs on hierarchy so layered drawings stay tidy.
+// Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws orthogonal
+// routes: horizontal and vertical segments with right-angle turns. Slope stays in Connectors.
 function edgePathName() {
   return slopePathName(S.layout.routing || 'auto', S.layout.kind, S.layout.orientation);
 }
@@ -244,7 +246,7 @@ function createRenderer() {
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
         labelPosition: a => sigmaLabelPosition(a.labelPlanPosition || 'right'),
         // Far-tier names are drawn on the overlay; Sigma still reveals them on hover or selection.
-        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : a.labelPlanShow === false || isFarLabelPosition(a.labelPlanPosition) ? 'hidden' : a.labelShow === 'never' ? 'hidden' : a.labelPlanShow === true || a.labelShow === 'always' ? 'visible' : 'auto'),
+        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : 'hidden'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHovered || s.isSelected || s.isHighlighted ? 'topNodes' : 'nodes'),
         backdropVisibility: (a, s) => (s.isHovered ? 'visible' : 'hidden'),
@@ -725,17 +727,18 @@ function applyLabelPlan() {
     if (renderer.getNodeState(id).isHidden) return;
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
-    nodes.push({ id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) });
+    nodes.push({ id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) });
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
   graph.forEachEdge((e, a, s, t) => {
     if (renderer.getEdgeState(e).isHidden) return;
     const A = byId.get(s), B = byId.get(t); if (!A || !B || !a.label) return;
-    edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, label: a.label, fontSize: a.labelSize || 11 });
+    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8) });
+    edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, points, label: a.label, fontSize: a.labelSize || 11 });
   });
   const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
   const forceEdges = graph.filterEdges(e => { const st = renderer.getEdgeState(e); return st.isHighlighted || st.isPath; });
-  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges });
+  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true });
   graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
@@ -765,12 +768,36 @@ function drawEdgeLabelOverlay(plan, edges, nodes = []) {
   const nodeById = new Map(nodes.map(n => [n.id, n]));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  const fg = S.style?.colors?.text || '#111827';
+  const panel = S.style?.colors?.panel || '#FFFFFF';
+  for (const [id, rec] of plan.nodes) {
+    const n = nodeById.get(id); if (!n) continue;
+    const box = rec.block || rec.box;
+    const color = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'color') || '#64748B') : '#64748B';
+    ctx.fillStyle = panel;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.fillRect(box.x, box.y, box.w, box.h);
+    ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+    if (!rec.show) continue;
+    if (S.hovered === id || S.selected.has(id)) continue;
+    const name = nodeBlockName(n), type = nodeBlockType(n);
+    ctx.fillStyle = fg;
+    ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
+    if (nodeBlockShowsType(n, rec.fontSize)) {
+      ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2 - 6);
+      ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
+      ctx.font = `${Math.max(MIN_LABEL_PX, rec.fontSize - 1)}px system-ui, sans-serif`;
+      ctx.fillText(type, box.x + box.w / 2, box.y + box.h / 2 + 8);
+    } else {
+      ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);
+    }
+  }
   for (const [id, rec] of plan.edges) {
     if (!rec.show) continue;
     const e = byId.get(id); if (!e) continue;
     const angle = rec.angle ?? edgeLabelAngle(e);
-    const bg = S.style?.colors?.labelBg || 'rgba(15,20,32,0.82)';
-    const fg = S.style?.colors?.text || '#E6EBF5';
+    const bg = S.style?.colors?.labelBg || 'rgba(255,255,255,0.88)';
     ctx.save();
     ctx.translate(rec.box.x + rec.box.w / 2, rec.box.y + rec.box.h / 2);
     ctx.rotate(angle);
@@ -780,15 +807,6 @@ function drawEdgeLabelOverlay(plan, edges, nodes = []) {
     ctx.fillStyle = fg;
     ctx.fillText(e.label, 0, 0);
     ctx.restore();
-  }
-  const fg = S.style?.colors?.text || '#E6EBF5';
-  for (const [id, rec] of plan.nodes) {
-    if (!rec.show || !isFarLabelPosition(rec.position)) continue;
-    if (S.hovered === id || S.selected.has(id)) continue;
-    const n = nodeById.get(id); if (!n?.label) continue;
-    ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
-    ctx.fillStyle = fg;
-    ctx.fillText(n.label, rec.box.x + rec.box.w / 2, rec.box.y + rec.box.h / 2);
   }
 }
 function scheduleLabelPlan() {

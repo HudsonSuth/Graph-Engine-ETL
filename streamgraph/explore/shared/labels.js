@@ -9,6 +9,8 @@ export const NODE_LABEL_POSITIONS = ['right', 'above', 'below', 'left'];
 // when a neighbour glyph blocks the four Sigma slots.
 export const NODE_LABEL_FAR_POSITIONS = ['above2', 'below2'];
 export const EDGE_LABEL_ANGLE = 0;
+export const EDGE_LABEL_ALONG = [0.5, 0.4, 0.6, 0.32, 0.68, 0.24, 0.76];
+export const EDGE_LABEL_OFFSETS = [0, 12, -12, 20, -20, 28, -28];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
 
@@ -51,16 +53,88 @@ export function nodeLabelBox(node, fontSize = node.fontSize || 13, position = no
     const y = node.y + r + gap + (position === 'below2' ? farLabelLift(h) : 0);
     return { x: node.x - w / 2, y, w, h };
   }
-  if (position === 'over') return { x: node.x - w / 2, y: node.y - h / 2, w, h };
+  if (position === 'over') return nodeBlockBox(node, fontSize);
   return { x: node.x + r + gap, y: node.y - h / 2, w, h };
 }
 
-/** Horizontal edge-label box centred on the connector midpoint. */
-export function edgeLabelBox(edge, fontSize = edge.fontSize || 11) {
+/** Display name used inside a rectangular block: the node name, plus its type when the data has one. */
+export function nodeBlockName(node) {
+  return String(node.name || node.label || '');
+}
+
+export function nodeBlockType(node) {
+  return node.type ? String(node.type) : '';
+}
+
+/** True when the type line fits inside a block already wide enough for the name. */
+export function nodeBlockShowsType(node, fontSize = node.fontSize || 13) {
+  const type = nodeBlockType(node);
+  if (!type) return false;
+  const nameW = estimateTextWidth(nodeBlockName(node), fontSize);
+  const typeW = estimateTextWidth(type, Math.max(MIN_LABEL_PX, fontSize - 1));
+  return typeW <= Math.max(nameW, 52);
+}
+
+/** Rectangular block around a node, sized for the name and, when it fits, the type. */
+export function nodeBlockBox(node, fontSize = node.fontSize || 13) {
+  const name = nodeBlockName(node);
+  const type = nodeBlockType(node);
+  const typeSize = Math.max(MIN_LABEL_PX, fontSize - 1);
+  const showType = nodeBlockShowsType(node, fontSize);
+  const w = Math.max(34, estimateTextWidth(name, fontSize), showType ? estimateTextWidth(type, typeSize) : 0) + 12;
+  const h = showType ? fontSize + typeSize + 12 : Math.max(24, fontSize + 12);
+  return { x: node.x - w / 2, y: node.y - h / 2, w, h };
+}
+
+function polylinePoints(edge) {
+  if (Array.isArray(edge.points) && edge.points.length >= 2) return edge.points;
+  return [{ x: edge.x1, y: edge.y1 }, { x: edge.x2, y: edge.y2 }];
+}
+
+function pointAlong(points, t) {
+  const segs = [];
+  let total = 0;
+  for (let i = 1; i < points.length; i++) {
+    const len = Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    segs.push(len);
+    total += len;
+  }
+  let dist = Math.max(0, Math.min(1, t)) * (total || 1);
+  for (let i = 0; i < segs.length; i++) {
+    if (dist <= segs[i] || i === segs.length - 1) {
+      const a = points[i], b = points[i + 1];
+      const u = segs[i] ? dist / segs[i] : 0;
+      const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
+      return { x: a.x + dx * u, y: a.y + dy * u, tx: dx / L, ty: dy / L };
+    }
+    dist -= segs[i];
+  }
+  const last = points[points.length - 1];
+  return { x: last.x, y: last.y, tx: 1, ty: 0 };
+}
+
+/** Horizontal edge-label box. Default is the connector midpoint; `at` moves it along or beside the line. */
+export function edgeLabelBox(edge, fontSize = edge.fontSize || 11, at = null) {
   const w = estimateTextWidth(edge.label, fontSize);
   const h = fontSize + 2;
-  const mx = (edge.x1 + edge.x2) / 2, my = (edge.y1 + edge.y2) / 2;
+  const mx = at ? at.x : (edge.x1 + edge.x2) / 2, my = at ? at.y : (edge.y1 + edge.y2) / 2;
   return { x: mx - w / 2, y: my - h / 2, w, h };
+}
+
+/** Candidate boxes along the connector and beside it. Midpoint stays first. */
+export function edgeLabelCandidates(edge, fontSize = edge.fontSize || 11) {
+  const w = estimateTextWidth(edge.label, fontSize);
+  const h = fontSize + 2;
+  const pts = polylinePoints(edge);
+  const out = [];
+  for (const t of EDGE_LABEL_ALONG) {
+    const p = pointAlong(pts, t);
+    const nx = -p.ty, ny = p.tx;
+    for (const o of EDGE_LABEL_OFFSETS) {
+      out.push({ x: p.x + nx * o - w / 2, y: p.y + ny * o - h / 2, w, h });
+    }
+  }
+  return out;
 }
 
 /** Edge labels stay horizontal so they remain readable on diagonal connectors. */
@@ -88,26 +162,38 @@ function preferredPositions(node) {
   return [...NODE_LABEL_POSITIONS, ...NODE_LABEL_FAR_POSITIONS];
 }
 
+function occupyNode(n, blocks) {
+  if (blocks) {
+    const box = nodeBlockBox(n, Math.max(MIN_LABEL_PX, Number(n.fontSize) || 13));
+    return { ...box, owner: n.id };
+  }
+  const r = n.r || 6;
+  return { x: n.x - r, y: n.y - r, w: r * 2, h: r * 2, owner: n.id };
+}
+
 /**
  * Decide which labels to draw.
- * nodes: [{ id, x, y, r, label, fontSize, priority, preferVertical, positions }]
- * edges: [{ id, x1, y1, x2, y2, label, fontSize }]
+ * nodes: [{ id, x, y, r, label, name, type, fontSize, priority, preferVertical, positions }]
+ * edges: [{ id, x1, y1, x2, y2, points, label, fontSize }]
  * returns { nodes: Map id -> { show, fontSize, box, position }, edges: Map id -> { show, fontSize, box, angle } }
  */
-export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX, pad = LABEL_PAD, forceNodes = [], forceEdges = [], wrong = ENV_WRONG } = {}) {
-  if (wrong) return wrongPlanGraphLabels({ nodes, edges });
+export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX, pad = LABEL_PAD, forceNodes = [], forceEdges = [], blocks = false, wrong = ENV_WRONG } = {}) {
+  if (wrong) return wrongPlanGraphLabels({ nodes, edges, blocks });
   const forceN = new Set(forceNodes), forceE = new Set(forceEdges);
   const placed = [];
-  // Node discs stay occupied so a label cannot sit on top of a neighbouring node.
-  for (const n of nodes) {
-    const r = n.r || 6;
-    placed.push({ x: n.x - r, y: n.y - r, w: r * 2, h: r * 2, owner: n.id });
-  }
+  // Node bodies stay occupied so a label cannot sit on top of a neighbouring node.
+  for (const n of nodes) placed.push(occupyNode(n, blocks));
   const nodeOut = new Map(), edgeOut = new Map();
   const ranked = [...nodes].sort((a, b) => (b.priority || 0) - (a.priority || 0) || String(a.id).localeCompare(String(b.id)));
   for (const n of ranked) {
     const fontSize = Math.max(minFont, Number(n.fontSize) || 13);
     const forced = forceN.has(n.id);
+    if (blocks) {
+      const box = nodeBlockBox(n, fontSize);
+      const show = !!(n.label || n.name);
+      nodeOut.set(n.id, { show, fontSize, box, position: 'over', block: box });
+      continue;
+    }
     const blockers = placed.filter(p => p.owner !== n.id);
     let chosen = null;
     for (const position of preferredPositions(n)) {
@@ -122,26 +208,35 @@ export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX
     nodeOut.set(n.id, { show, fontSize, box: chosen.box, position: chosen.position });
     if (show) placed.push(chosen.box);
   }
+  if (blocks) {
+    for (const rec of nodeOut.values()) if (rec.show) placed.push(rec.box);
+  }
   const rankedEdges = [...edges].sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1) || String(a.id).localeCompare(String(b.id)));
   for (const e of rankedEdges) {
     const fontSize = Math.max(minFont, Number(e.fontSize) || 11);
-    const box = edgeLabelBox(e, fontSize);
     const angle = edgeLabelAngle(e);
-    const len = Math.hypot(e.x2 - e.x1, e.y2 - e.y1);
     const forced = forceE.has(e.id);
-    const tooShort = len < box.w + 10;
-    const show = !!e.label && (forced || (!tooShort && !overlapsAny(box, placed, pad)));
+    const candidates = edgeLabelCandidates(e, fontSize);
+    let box = candidates[0] || edgeLabelBox(e, fontSize);
+    let fit = false;
+    for (const cand of candidates) {
+      if (!overlapsAny(cand, placed, pad)) { box = cand; fit = true; break; }
+    }
+    const show = !!e.label && (forced || fit);
     edgeOut.set(e.id, { show, fontSize, box, angle });
     if (show) placed.push(box);
   }
   return { nodes: nodeOut, edges: edgeOut };
 }
 
-/** Deliberately unreadable: every label is shown at a tiny size, including collisions. */
-export function wrongPlanGraphLabels({ nodes = [], edges = [] } = {}) {
+/** Deliberately unreadable: node labels collide at a tiny size, and edge labels stay hidden even when there is room. */
+export function wrongPlanGraphLabels({ nodes = [], edges = [], blocks = false } = {}) {
   const nodeOut = new Map(), edgeOut = new Map();
-  for (const n of nodes) nodeOut.set(n.id, { show: !!n.label, fontSize: 5, box: nodeLabelBox(n, 5, 'right'), position: 'right' });
-  for (const e of edges) edgeOut.set(e.id, { show: !!e.label, fontSize: 5, box: edgeLabelBox(e, 5), angle: edgeLabelAngle(e, { wrong: true }) });
+  for (const n of nodes) {
+    const box = blocks ? nodeBlockBox(n, 5) : nodeLabelBox(n, 5, 'right');
+    nodeOut.set(n.id, { show: !!n.label || !!n.name, fontSize: 5, box, position: blocks ? 'over' : 'right' });
+  }
+  for (const e of edges) edgeOut.set(e.id, { show: false, fontSize: 5, box: edgeLabelBox(e, 5), angle: edgeLabelAngle(e, { wrong: true }) });
   return { nodes: nodeOut, edges: edgeOut };
 }
 
@@ -170,4 +265,21 @@ export function countShownNodeLabels(plan) {
   let n = 0;
   for (const rec of plan.nodes.values()) if (rec.show) n++;
   return n;
+}
+
+/** Count shown edge labels. */
+export function countShownEdgeLabels(plan) {
+  let n = 0;
+  for (const rec of plan.edges.values()) if (rec.show) n++;
+  return n;
+}
+
+/** True when a shown edge label covers a shown node name. */
+export function edgeLabelCoversNodeName(plan, pad = LABEL_PAD) {
+  const names = [...plan.nodes.values()].filter(r => r.show).map(r => r.box);
+  for (const rec of plan.edges.values()) {
+    if (!rec.show) continue;
+    if (overlapsAny(rec.box, names, pad)) return true;
+  }
+  return false;
 }

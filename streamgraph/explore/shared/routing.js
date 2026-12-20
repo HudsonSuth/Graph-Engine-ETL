@@ -1,16 +1,16 @@
-// Edge routing for the Explore graph view. Slope routing draws straight segments at arbitrary
-// slopes (a diagonal, or a short axis stub plus a diagonal). Orthogonal routing stays available
-// as an explicit option. Map mode does not use these routes.
+// Edge routing for the Explore graph view. Auto draws orthogonal connectors: horizontal and
+// vertical segments with right-angle turns. Slope, straight, and rounded stay explicit choices.
+// Map mode does not use these routes.
 
 export const ROUTING_KINDS = ['auto', 'slope', 'straight', 'orthogonal', 'rounded'];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
 
-/** auto uses slope routing for every graph layout. Orthogonal stays an explicit choice. */
+/** auto uses orthogonal routing for every graph layout. Slope stays an explicit choice. */
 export function resolveRouting(routing = 'auto', _layoutKind = 'force') {
-  if (ENV_WRONG) return 'orthogonal';
+  if (ENV_WRONG) return 'slope';
   if (routing === 'orthogonal' || routing === 'rounded' || routing === 'straight' || routing === 'slope') return routing;
-  return 'slope';
+  return 'orthogonal';
 }
 
 function rimPoint(from, to, radius) {

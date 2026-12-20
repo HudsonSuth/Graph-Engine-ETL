@@ -21,8 +21,8 @@ export const THEMES = {
   light: { background: '#F7F8FB', panel: '#FFFFFF', text: '#111827', muted: '#5B6475', link: '#B8C0CF', dim: '#E3E7EE', select: '#111827', hover: '#D97706', labelBg: 'rgba(255,255,255,0.8)' },
 };
 export const DEFAULT_STYLE = {
-  version: 1, theme: 'dark',
-  nodeDefaults: { shape: 'circle', size: 6, color: null, borderColor: null, borderWidth: 0, label: { show: 'auto', maxLength: 28, fontSize: 12 }, opacity: 1 },
+  version: 1, theme: 'light',
+  nodeDefaults: { shape: 'square', size: 6, color: null, borderColor: null, borderWidth: 0, label: { show: 'auto', maxLength: 28, fontSize: 12 }, opacity: 1 },
   linkDefaults: { width: 1, color: null, style: 'solid', arrow: 'to', opacity: 0.8, label: null },
   rules: [], legend: { show: true, title: 'Types' },
   highlight: { dimOthers: true, dimStrength: 0.85 },
@@ -43,7 +43,7 @@ export function compileStyle(input, { theme: themeOverride } = {}) {
   if (typeof cfg === 'string') { try { cfg = JSON.parse(cfg); } catch (e) { warnings.push(`style config is not valid JSON: ${e.message}`); cfg = {}; } }
   if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) { warnings.push('style config must be an object'); cfg = {}; }
   if (cfg.version !== STYLE_VERSION) warnings.push(`style config version ${cfg.version} is not ${STYLE_VERSION}; reading it as v${STYLE_VERSION}`);
-  const theme = themeOverride || (cfg.theme === 'light' || cfg.theme === 'dark' ? cfg.theme : (cfg.theme != null && warnings.push(`unknown theme ${cfg.theme}`), 'dark'));
+  const theme = themeOverride || (cfg.theme === 'light' || cfg.theme === 'dark' ? cfg.theme : (cfg.theme != null && warnings.push(`unknown theme ${cfg.theme}`), 'light'));
   const T = THEMES[theme], palette = PALETTES[theme];
   const nd = { ...DEFAULT_STYLE.nodeDefaults, ...(isObj(cfg.nodeDefaults) ? cfg.nodeDefaults : {}) };
   const ld = { ...DEFAULT_STYLE.linkDefaults, ...(isObj(cfg.linkDefaults) ? cfg.linkDefaults : {}) };
