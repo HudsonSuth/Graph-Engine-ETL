@@ -422,7 +422,7 @@ function onLayoutMessage({ data: m }) {
     const w = layoutWaiters.splice(0); w.forEach(f => f());
     const fit = S.lastLayoutFull && S.map.mode !== 'map';
     const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
-    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
+    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit && S.layout.kind === 'embedding') fitEmbeddingCamera(); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
   }
 }
 function runLayout({ full = false } = {}) {
@@ -438,7 +438,7 @@ function runLayout({ full = false } = {}) {
   const needProps = S.layout.levelProperty || (S.layout.orderBy && !['type', 'insertion'].includes(S.layout.orderBy)) || (kindNow === 'community' && S.layout.groupBy && S.layout.groupBy !== 'louvain' && S.layout.groupBy !== 'encoding');
   // Phase 2 layouts (SPEC §24.4): time for timeline, lat/lon for geo, group for group-in-a-box (current categorical colour, else Louvain in the worker)
   const encGroup = kindNow === 'community' && (S.layout.groupBy === 'encoding' || !S.layout.groupBy) && S.enc?.color?.kind === 'categorical' ? S.enc.color.values : null;
-  const nodes = visible.map(id => { const a = graph.getNodeAttributes(id), it = a.item, n = { id, type: a.type, ...(needProps ? { properties: it.properties } : {}) };
+  const nodes = visible.map(id => { const a = graph.getNodeAttributes(id), it = a.item, n = { id, type: a.type, label: a.label, ...(needProps ? { properties: it.properties } : {}) };
     if (kindNow === 'timeline') { const raw = S.layout.timeProperty ? it.properties?.[S.layout.timeProperty] : it.eventTime ?? it.properties?.date ?? it.properties?.time ?? it.updatedAt; const t = typeof raw === 'number' ? (raw < 1e11 ? raw * 1000 : raw) : Date.parse(raw); if (Number.isFinite(t)) n.time = t; }
     else if (kindNow === 'geo') { const g = geoOf(it); if (g) n.geo = { lat: g.lat, lon: g.lon }; }
     else if (encGroup) { const v = encGroup.get(id); if (v != null) n.group = v; }
@@ -1230,6 +1230,22 @@ function applyHyperbolicPositions(pos) {
   renderer?.refresh();
   fitHyperbolicDisk();
   scheduleLabelPlan();
+}
+/** Show the embedding at one pixel per layout unit so separated label boxes stay separated. */
+function fitEmbeddingCamera() {
+  if (!renderer) return;
+  renderer.refresh();
+  const ids = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
+  if (!ids.length) return;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const id of ids) { const x = graph.getNodeAttribute(id, 'x'), y = graph.getNodeAttribute(id, 'y'); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  const origin = renderer.graphToViewport({ x: 0, y: 0 });
+  const unit = renderer.graphToViewport({ x: 100, y: 0 });
+  const scale = Math.abs(unit.x - origin.x) / 100 || 1;
+  const cam = renderer.getCamera().getState();
+  const mid = renderer.graphToViewport({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
+  const framed = renderer.viewportToFramedGraph(mid);
+  renderer.getCamera().setState({ x: framed.x, y: framed.y, ratio: Math.max(0.02, cam.ratio * scale), angle: 0 });
 }
 /** Keep the Poincaré disk framed after layout or a focus move. Node bounds alone can hide the centre. */
 function fitHyperbolicDisk() {

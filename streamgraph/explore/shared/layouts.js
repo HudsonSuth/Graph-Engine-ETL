@@ -6,8 +6,9 @@ import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 import { nodeBlockBox } from './labels.js';
 import { layoutHyperbolic } from './hyperbolic.js';
+import { embedGraph, scaleEmbedding, separateEmbeddingBoxes } from './embedding.js';
 
-export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric', 'hyperbolic'];
+export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric', 'hyperbolic', 'embedding'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
 // 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
@@ -1022,6 +1023,11 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   else if (o.kind === 'community') pos = groupInABox(nodes, links, o);
   else if (o.kind === 'symmetric') pos = symmetric(nodes, links, o);
   else if (o.kind === 'hyperbolic') pos = layoutHyperbolic(nodes, links, o);
+  else if (o.kind === 'embedding') {
+    // Separation is applied after embedGraph so the reusable coordinates stay the raw MDS projection.
+    pos = scaleEmbedding(embedGraph(nodes, links, { seed: o.seed }), 24);
+    separateEmbeddingBoxes(pos, nodes, pins);
+  }
   else pos = structural(nodes, links, o);
   const layoutWrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
   if (layoutWrong) {
