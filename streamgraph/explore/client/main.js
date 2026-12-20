@@ -10,6 +10,7 @@ import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
+import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -966,8 +967,9 @@ function applyLabelPlan() {
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
     if (S.layout.kind === 'embedding') {
-      node.fontSize = Math.max(1, fontSize * embedScale);
-      node.block = { x: node.x - node.block.w * embedScale / 2, y: node.y - node.block.h * embedScale / 2, w: node.block.w * embedScale, h: node.block.h * embedScale };
+      const metrics = embeddingLabelMetrics(fontSize, node.block, embedScale);
+      node.fontSize = metrics.fontSize;
+      node.block = { x: node.x - metrics.w / 2, y: node.y - metrics.h / 2, w: metrics.w, h: metrics.h };
     }
     nodes.push(node);
     const rx = d.x * scale.sx, ry = d.y * scale.sy;
@@ -1268,9 +1270,7 @@ function fitEmbeddingCamera() {
   const canvas = renderer.getContainer().querySelector('canvas') || renderer.getContainer();
   const viewW = Math.max(1, canvas.clientWidth || canvas.width || 900);
   const viewH = Math.max(1, canvas.clientHeight || canvas.height || 700);
-  const spanX = Math.max(1, x1 - x0 + maxW + 24);
-  const spanY = Math.max(1, y1 - y0 + maxH + 24);
-  const fitScale = Math.min(1, (viewW - 16) / spanX, (viewH - 16) / spanY);
+  const fitScale = embeddingFitScale({ x0, x1, y0, y1, maxW, maxH, viewW, viewH });
   const scale = embeddingViewScale();
   const cam = renderer.getCamera().getState();
   const mid = renderer.graphToViewport({ x: (x0 + x1) / 2, y: (y0 + y1) / 2 });
