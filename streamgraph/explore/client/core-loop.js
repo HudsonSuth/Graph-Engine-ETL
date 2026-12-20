@@ -3,6 +3,8 @@
 // automatic recompute when the filter changes, lasso + box selection, bulk operations, context menus and shortcuts.
 // main.js passes its state and helpers in through installCoreLoop(ctx); nothing here touches the server directly
 // except through the /api/explore endpoints.
+import { borderWeightFor, opacityFor } from '../shared/encoding.js';
+
 let X = null; // context from main.js
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -29,7 +31,8 @@ export function installCoreLoop(ctx) {
   X = ctx; const { S } = X;
   S.core = { config: ctx.config || null, scope: 'full', hops: 1, last: null, streaming: 0, tool: null, paths: null, isolate: null, isolateLinks: null, auto: true, sig: {}, timer: null, menu: null, runs: 0, pending: 0 };
   S.manualHidden = S.manualHidden || new Set();
-  S.enc = { size: null, color: null, edge: null };
+  S.enc = { size: null, color: null, edge: null, opacity: null, border: null };
+  S.communityGroups = S.communityGroups !== false;
   bindPanel(); bindKeys(); bindLasso(); bindMenu();
 }
 
@@ -166,7 +169,9 @@ export async function runAlgo(algo = $('#algo').value, { params = readParams(), 
     const t0 = performance.now(), r = await X.api('/api/explore/algo/run', { algo, params, scope });
     r.clientMs = performance.now() - t0; r.scopeKind = scopeKind; r.request = { algo, params, scopeKind };
     S.core.result = r; S.core.runs++;
+    if (algo === 'louvain' || algo === 'leiden') { S.communityResult = r; renderEncLegend(); }
     renderResult(r);
+    X.scheduleLabelPlan?.();
     for (const ch of channels || []) mapTo(ch, r);
     return r;
   } catch (e) { X.toast(`${algo} failed: ${e.message}`); return null; }
@@ -183,22 +188,25 @@ function renderResult(r) {
 export function mapTo(ch, r = X.S.core.result) {
   const { S } = X; if (!r) return X.toast('Run an algorithm first');
   if (r.level === 'link' && ch !== 'edge') return X.toast('This result is per link: map it to edge width');
+  if ((ch === 'opacity' || ch === 'border') && r.kind !== 'numeric') return X.toast('Opacity and border weight are for numeric results');
   const values = new Map(Object.entries(r.values));
   let min = Infinity, max = -Infinity; for (const v of values.values()) { if (v < min) min = v; if (v > max) max = v; }
   const enc = { algo: r.algo, runId: r.runId, kind: r.kind, level: r.level, values, min, max, request: r.request, count: r.count };
   if (r.kind === 'categorical') { const sizes = new Map(); for (const v of values.values()) sizes.set(v, (sizes.get(v) || 0) + 1); enc.sizes = sizes; enc.maxSize = Math.max(1, ...sizes.values()); }
   S.enc[ch] = enc; S.core.sig[ch] = scopeSig(r.request.scopeKind);
   if (ch === 'edge') X.graph.forEachEdge(X.restyleEdge); else X.graph.forEachNode(X.restyleNode);
-  X.renderer()?.refresh(); renderEncLegend();
+  X.renderer()?.refresh(); renderEncLegend(); X.scheduleLabelPlan?.();
   document.body.dataset.enc = Object.entries(S.enc).filter(([, v]) => v).map(([k, v]) => `${k}:${v.algo}`).join(',');
 }
-export function clearEncodings() { const { S } = X; S.enc = { size: null, color: null, edge: null }; X.restyleAll(); renderEncLegend(); delete document.body.dataset.enc; }
+export function clearEncodings() { const { S } = X; S.enc = { size: null, color: null, edge: null, opacity: null, border: null }; S.communityResult = null; X.restyleAll(); renderEncLegend(); X.scheduleLabelPlan?.(); delete document.body.dataset.enc; }
 const tOf = (enc, v) => (enc.max > enc.min ? (v - enc.min) / (enc.max - enc.min) : 0.5);
 export function encodeNode(id) {
-  const { S, graph } = X; if (!S.enc || (!S.enc.size && !S.enc.color)) return;
+  const { S, graph } = X; if (!S.enc || (!S.enc.size && !S.enc.color && !S.enc.opacity && !S.enc.border)) return;
   const a = graph.getNodeAttributes(id), patch = {};
   if (S.enc.size) { const e = S.enc.size, v = e.values.get(id); patch.size = v == null ? 3 : e.kind === 'categorical' ? 4 + 14 * Math.sqrt((e.sizes.get(v) || 1) / e.maxSize) : 4 + 16 * Math.sqrt(tOf(e, v)); patch.encSize = v ?? null; }
   if (S.enc.color) { const e = S.enc.color, v = e.values.get(id); const c = v == null ? NOVALUE : e.kind === 'categorical' ? (v < CATEGORICAL.length ? CATEGORICAL[v] : OTHER) : rampColor(tOf(e, v)); patch.color = c; patch.encColor = c; if (!a.symbol) patch.borderColor = c; else patch.borderColor = c; }
+  if (S.enc.opacity) { const e = S.enc.opacity, v = e.values.get(id); patch.encOpacity = opacityFor(v, e.min, e.max); }
+  if (S.enc.border) { const e = S.enc.border, v = e.values.get(id); patch.encBorder = borderWeightFor(v, e.min, e.max); }
   graph.mergeNodeAttributes(id, patch);
 }
 export function encodeEdge(id) {
@@ -218,6 +226,9 @@ export function renderEncLegend() {
   }
   if (S.enc.size) { const e = S.enc.size; parts.push(`<div class="enc-h">Size = ${esc(e.algo)}</div><div class="enc-row small"><span>● ${fmt(e.kind === 'categorical' ? 1 : e.min)}</span><span style="font-size:18px">●</span><span>${fmt(e.kind === 'categorical' ? e.maxSize : e.max)}${e.kind === 'categorical' ? ' members' : ''}</span></div>`); }
   if (S.enc.edge) { const e = S.enc.edge; parts.push(`<div class="enc-h">Edge width = ${esc(e.algo)}${e.level === 'node' ? ' (mean of ends)' : ''}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
+  if (S.enc.opacity) { const e = S.enc.opacity; parts.push(`<div class="enc-h">Opacity = ${esc(e.algo)}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
+  if (S.enc.border) { const e = S.enc.border; parts.push(`<div class="enc-h">Border weight = ${esc(e.algo)}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
+  if (S.communityResult && S.communityGroups !== false) parts.push(`<div class="enc-h">Groups = ${esc(S.communityResult.algo)} (${S.communityResult.count})</div>`);
   el.innerHTML = parts.join(''); el.hidden = !parts.length;
 }
 /** filter-change hook from applyVisibility(): re-run encodings whose scope depends on the filter / visible set */
@@ -379,7 +390,7 @@ export function stageMenu(x, y) {
     '-',
     { label: `Show hidden (${S.manualHidden.size})`, key: 'unhide', disabled: !S.manualHidden.size, run: () => bulk.unhideAll() },
     { label: 'Clear isolate / path filter', key: 'clearfilter', disabled: !S.neighborhood && !S.core.isolate, run: () => bulk.clearFilter() },
-    { label: 'Clear analysis colours / sizes', key: 'clearenc', disabled: !S.enc.size && !S.enc.color && !S.enc.edge, run: () => clearEncodings() },
+    { label: 'Clear analysis colours / sizes', key: 'clearenc', disabled: !S.enc.size && !S.enc.color && !S.enc.edge && !S.enc.opacity && !S.enc.border && !S.communityResult, run: () => clearEncodings() },
     { label: 'Relayout', key: 'relayout', run: () => X.runLayout({ full: true }) },
     { label: 'Keyboard shortcuts', key: 'help', hint: '?', run: () => $('#help-dialog').showModal() },
   ]);
@@ -391,7 +402,9 @@ function bindPanel() {
   $('#algo').innerHTML = Object.entries(defs || {}).map(([k, d]) => `<option value="${k}" data-kind="${d.kind}" data-level="${d.level}">${esc(d.title.split(' (')[0])}</option>`).join('') || $('#algo').innerHTML;
   $('#algo').onchange = renderParams; renderParams();
   $('#algo-run').onclick = () => runAlgo(undefined, { ask: true });
-  for (const ch of ['size', 'color', 'edge']) $(`#algo-map-${ch}`).onclick = async () => { if (!X.S.core.result || X.S.core.result.algo !== $('#algo').value || X.S.core.result.scopeKind !== $('#algo-scope').value) await runAlgo(); mapTo(ch); };
+  for (const ch of ['size', 'color', 'edge', 'opacity', 'border']) { const button = $(`#algo-map-${ch}`); if (button) button.onclick = async () => { if (!X.S.core.result || X.S.core.result.algo !== $('#algo').value || X.S.core.result.scopeKind !== $('#algo-scope').value) await runAlgo(); mapTo(ch); }; }
+  const groupsToggle = $('#algo-groups');
+  if (groupsToggle) groupsToggle.onchange = () => { X.S.communityGroups = groupsToggle.checked; renderEncLegend(); X.scheduleLabelPlan?.(); };
   $('#algo-clear').onclick = clearEncodings;
   $('#algo-auto').onchange = e => { X.S.core.auto = e.target.checked; };
   $('#algo-result').onclick = e => { const t = e.target.closest('[data-id]'); if (t && X.graph.hasNode(t.dataset.id)) { X.select(t.dataset.id); X.focusNode(t.dataset.id); } };

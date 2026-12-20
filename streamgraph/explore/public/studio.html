@@ -33,7 +33,8 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     <section id="algo-section"><h2>Measure</h2>
       <div class="row small"><select id="algo" aria-label="Measure"><option value="degree" data-kind="numeric">Degree</option></select><select id="algo-scope" aria-label="Run on" title="What to run it on"><option value="all">whole graph</option><option value="filter">current filter (server)</option><option value="visible">what is shown</option><option value="selection">selection</option></select></div>
       <div id="algo-params" class="row small"></div>
-      <div class="row small"><button id="algo-run" title="Run the measure (A)">Run</button><span class="muted">show as</span><button id="algo-map-size">Size</button><button id="algo-map-color">Colour</button><button id="algo-map-edge">Link width</button></div>
+      <div class="row small"><button id="algo-run" title="Run the measure (A)">Run</button><span class="muted">show as</span><button id="algo-map-size">Size</button><button id="algo-map-color">Colour</button><button id="algo-map-edge">Link width</button><button id="algo-map-opacity">Opacity</button><button id="algo-map-border">Border weight</button></div>
+      <div class="row small"><label title="Draw Louvain or Leiden communities as groups"><input type="checkbox" id="algo-groups" checked> Community groups</label></div>
       <div class="row small"><label title="Run again when the filter or what is shown changes"><input type="checkbox" id="algo-auto" checked> Re-run when the view changes</label><button id="algo-clear">Clear</button></div>
       <div id="algo-cost" class="muted small"></div><div id="algo-result"></div>
     </section>

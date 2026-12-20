@@ -17,6 +17,7 @@ import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
 import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
+import { communityBoxes } from '../shared/encoding.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
@@ -112,7 +113,7 @@ function restyleNode(id) {
     labelSize: fontSize,
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
-  if (S.enc && (S.enc.size || S.enc.color)) CL.encodeNode(id); // algorithm results mapped to size / colour (SPEC §23.5)
+  if (S.enc && (S.enc.size || S.enc.color || S.enc.opacity || S.enc.border)) CL.encodeNode(id); // algorithm results mapped to size / colour / opacity / border
 }
 // Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws orthogonal
 // routes: horizontal and vertical segments with right-angle turns. Slope stays in Connectors.
@@ -1099,6 +1100,25 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   ctx.textBaseline = 'middle';
   const fg = S.style?.colors?.text || '#111827';
   const panel = S.style?.colors?.panel || '#FFFFFF';
+  if (S.communityGroups !== false && S.communityResult?.values) {
+    const members = [];
+    for (const [id, rec] of plan.nodes) {
+      const box = rec.block || rec.box; if (!box) continue;
+      members.push({ id, x: box.x + box.w / 2, y: box.y + box.h / 2, w: box.w, h: box.h });
+    }
+    for (const group of communityBoxes(members, S.communityResult.values)) {
+      ctx.fillStyle = 'rgba(78, 121, 167, 0.10)';
+      ctx.strokeStyle = 'rgba(78, 121, 167, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.fillRect(group.x, group.y, group.w, group.h);
+      ctx.strokeRect(group.x + 0.5, group.y + 0.5, group.w - 1, group.h - 1);
+      ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
+      ctx.font = '11px system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${group.label} (${group.count})`, group.x + 4, group.y + 12);
+      ctx.textAlign = 'center';
+    }
+  }
   if (overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind)) {
     const rounded = resolveRouting(S.layout.routing || 'auto', S.layout.kind) === 'rounded';
     for (const edge of connectors) drawConnector(ctx, edge, rounded);
@@ -1108,13 +1128,20 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     const box = rec.block || rec.box;
     const color = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'color') || '#64748B') : '#64748B';
     const selected = S.selected.has(id);
+    const opacity = graph.hasNode(id) ? graph.getNodeAttribute(id, 'encOpacity') : null;
+    const border = graph.hasNode(id) ? graph.getNodeAttribute(id, 'encBorder') : null;
+    ctx.save();
+    ctx.globalAlpha = Number.isFinite(opacity) ? opacity : 1;
     ctx.fillStyle = panel;
     ctx.strokeStyle = selected ? (S.style?.colors?.select || '#D97706') : color;
-    ctx.lineWidth = selected ? 2.5 : 1.5;
+    ctx.lineWidth = selected ? Math.max(2.5, border || 1.5) : (border || 1.5);
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
+    ctx.restore();
     if (!rec.show) continue;
     const name = nodeBlockName(n), type = nodeBlockType(n);
+    ctx.save();
+    ctx.globalAlpha = Number.isFinite(opacity) ? opacity : 1;
     ctx.fillStyle = fg;
     ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
     if (nodeBlockShowsType(n, rec.fontSize)) {
@@ -1125,6 +1152,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     } else {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);
     }
+    ctx.restore();
   }
   for (const [id, rec] of plan.edges) {
     if (!rec.show) continue;
@@ -1238,7 +1266,7 @@ async function applyViewState(st, { animate = true } = {}) {
 }
 /** re-run the analysis encodings a saved view carries (SPEC §23.5.4) */
 async function applyAnalysis(a) {
-  const had = S.enc.size || S.enc.color || S.enc.edge; S.enc = { size: null, color: null, edge: null };
+  const had = S.enc.size || S.enc.color || S.enc.edge || S.enc.opacity || S.enc.border; S.enc = { size: null, color: null, edge: null, opacity: null, border: null };
   const groups = new Map(); for (const [ch, x] of Object.entries(a || {})) { if (!x?.algo) continue; const k = JSON.stringify([x.algo, x.params || {}, x.scope || 'all']); if (!groups.has(k)) groups.set(k, { x, chs: [] }); groups.get(k).chs.push(ch); }
   for (const { x, chs } of groups.values()) await CL.runAlgo(x.algo, { params: x.params || {}, scopeKind: x.scope || 'all', channels: chs });
   if (had && !groups.size) { restyleAll(); CL.renderEncLegend(); }
@@ -2173,7 +2201,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   createRenderer(); bind(); bindDesigner();
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
-  CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
+  CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
   // Phase 2 scale and readability (SPEC §24): semantic zoom, bundling, loaded/total badge, progress bar, cost estimates
   SC.installScale({ config: coreCfg, S, graph, api, toast, setStatus, applyVisibility, addItems, animateTo, renderer: () => renderer, core: CL });
   window.__explore.scale = SC.api;
