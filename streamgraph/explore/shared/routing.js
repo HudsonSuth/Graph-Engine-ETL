@@ -138,7 +138,10 @@ export function routeHierarchyBus(source, target, options = {}) {
 
 /** Orthogonal polyline: every segment is horizontal or vertical, with a stub off each block. */
 export function routeOrthogonal(source, target, options = {}) {
-  if (options.layoutKind === 'hierarchy') return routeHierarchyBus(source, target, options);
+  if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
+    const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
+    return routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
+  }
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
   const a = rectPort(aBox, boxCenter(bBox));
