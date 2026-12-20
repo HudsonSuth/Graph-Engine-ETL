@@ -7,18 +7,19 @@ export const ROUTING_KINDS = ['auto', 'slope', 'straight', 'orthogonal', 'rounde
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
 const STUB = 10;
 
-/** auto uses orthogonal routing for every graph layout. Slope stays an explicit choice. */
-export function resolveRouting(routing = 'auto', _layoutKind = 'force') {
-  if (ENV_WRONG) return 'slope';
+/** auto uses orthogonal routing for tree layouts. Circular auto uses rim-to-rim routes so the circle is not filled with a grid. */
+export function resolveRouting(routing = 'auto', layoutKind = 'force') {
+  if (ENV_WRONG) return layoutKind === 'circular' ? 'orthogonal' : 'slope';
   if (routing === 'orthogonal' || routing === 'rounded' || routing === 'straight' || routing === 'slope') return routing;
+  if (layoutKind === 'circular') return 'slope';
   return 'orthogonal';
 }
 
-/** Overlay draws the visible orthogonal connectors so Sigma clipping cannot flatten them into diagonals. */
+/** Overlay draws the visible connectors so Sigma clipping cannot flatten them into diagonals. */
 export function overlayDrawsConnectors(routing = 'auto', layoutKind = 'force') {
   if (layoutKind === 'bundle') return true;
   const kind = resolveRouting(routing, layoutKind);
-  return kind === 'orthogonal' || kind === 'rounded';
+  return kind === 'orthogonal' || kind === 'rounded' || layoutKind === 'circular';
 }
 
 function rimPoint(from, to, radius) {
@@ -505,7 +506,24 @@ export function routeEdge(source, target, options = {}) {
     const b = rimPoint(target, source, options.targetRadius || 0);
     return [a, b];
   }
+  if (options.layoutKind === 'circular' && kind === 'slope') return routeCircularCurve(source, target, options);
   return routeSlope(source, target, options);
+}
+
+/** Curve a circular connector away from the middle of the circle. */
+function routeCircularCurve(source, target, options = {}) {
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  const a = rectPort(aBox, boxCenter(bBox));
+  const b = rectPort(bBox, boxCenter(aBox));
+  const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+  const bow = Math.min(90, len * 0.38);
+  const left = { x: mx - (dy / len) * bow, y: my + (dx / len) * bow };
+  const right = { x: mx + (dy / len) * bow, y: my - (dx / len) * bow };
+  const center = options.center || { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 };
+  const control = Math.hypot(left.x - center.x, left.y - center.y) >= Math.hypot(right.x - center.x, right.y - center.y) ? left : right;
+  return [a, control, b];
 }
 
 const axisAligned = (p, q, eps = 1e-6) => Math.abs(p.x - q.x) < eps || Math.abs(p.y - q.y) < eps;

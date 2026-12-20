@@ -58,6 +58,40 @@ test('bundle layout pulls related connectors onto shared paths', () => {
   assert.ok(spread < 2, 'related connectors did not share a path');
 });
 
+test('circular layout places nodes with the same neighbours next to each other', () => {
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'circular', incremental: false, seed: 7 } });
+  const neigh = new Map(nodes.map(n => [n.id, []]));
+  for (const link of links) { neigh.get(link.source)?.push(link.target); neigh.get(link.target)?.push(link.source); }
+  const groups = new Map();
+  for (const node of nodes) {
+    const key = [...neigh.get(node.id)].sort().join('|');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(node.id);
+  }
+  let split = 0;
+  for (const ids of groups.values()) {
+    if (ids.length < 2) continue;
+    const cx = ids.reduce((sum, id) => sum + pos.get(id).x, 0) / ids.length;
+    const cy = ids.reduce((sum, id) => sum + pos.get(id).y, 0) / ids.length;
+    const radius = Math.max(...nodes.map(n => Math.hypot(pos.get(n.id).x - pos.get(ids[0]).x, pos.get(n.id).y - pos.get(ids[0]).y)));
+    const component = nodes.filter(n => Math.hypot(pos.get(n.id).x - cx, pos.get(n.id).y - cy) <= radius * 0.55).map(n => n.id);
+    const ordered = component.sort((a, b) => Math.atan2(pos.get(a).y - cy, pos.get(a).x - cx) - Math.atan2(pos.get(b).y - cy, pos.get(b).x - cx));
+    const idx = ids.map(id => ordered.indexOf(id)).sort((a, b) => a - b);
+    if (idx.some(i => i < 0)) { split++; continue; }
+    const span = idx[idx.length - 1] - idx[0];
+    if (span !== ids.length - 1 && span !== ordered.length - 1) split++;
+  }
+  assert.equal(split, 0, 'nodes with the same neighbours were split around the circle');
+});
+
+test('circular connectors curve away from the middle instead of filling the circle with a grid', () => {
+  assert.equal(resolveRouting('auto', 'circular'), 'slope');
+  const circularRoute = routeEdge({ x: 0, y: 0 }, { x: 80, y: 40 }, { routing: 'auto', layoutKind: 'circular', sourceRadius: 8, targetRadius: 8, center: { x: 40, y: 0 } });
+  assert.equal(circularRoute.length, 3, 'circular connectors stayed on an orthogonal grid');
+  assert.ok(Math.hypot(circularRoute[1].x - 40, circularRoute[1].y - 20) > 4, 'circular connectors did not curve away from the chord');
+});
+
 test('every layout kind still returns finite positions', () => {
   const { nodes, links } = demoGraph();
   for (const kind of LAYOUT_KINDS) {
