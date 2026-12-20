@@ -118,6 +118,19 @@ test('symmetric layout mirrors matching nodes across the centre', () => {
   }
 });
 
+test('symmetric layout reorders rows so connectors cross less', () => {
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'symmetric', incremental: false, seed: 7 } });
+  const routes = links.map((link, i) => ({
+    id: 'e' + i, source: link.source, target: link.target,
+    points: routeEdge(pos.get(link.source), pos.get(link.target), { routing: 'orthogonal', layoutKind: 'symmetric', orientation: 'down', sourceRadius: 8, targetRadius: 8 }),
+  }));
+  const crossings = countDrawnCrossings(routes).crossings;
+  const orderRows = new Set(nodes.filter(n => n.type === 'Order').map(n => pos.get(n.id).y.toFixed(3)));
+  assert.equal(orderRows.size, 1, 'symmetric orders left their centred row');
+  assert.ok(crossings < 80, `symmetric connectors still cross too often (${crossings})`);
+});
+
 test('every layout kind still returns finite positions', () => {
   const { nodes, links } = demoGraph();
   for (const kind of LAYOUT_KINDS) {

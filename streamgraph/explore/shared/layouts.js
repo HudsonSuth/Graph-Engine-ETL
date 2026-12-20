@@ -4,6 +4,7 @@ import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
+import { nodeBlockBox } from './labels.js';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
@@ -813,17 +814,120 @@ function symmetric(nodes, links, o) {
   const rank = { Customer: 0, Order: 1, Product: 2, Category: 3, Warehouse: 4 };
   const types = [...byType.keys()].sort((a, b) => (rank[a] ?? 9) - (rank[b] ?? 9) || a.localeCompare(b));
   const gapX = 220, gapY = 170, perRow = 8;
-  let row = 0;
-  for (const type of types) {
-    const ids = byType.get(type).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    for (let start = 0; start < ids.length; start += perRow) {
-      const slice = ids.slice(start, start + perRow);
-      const y = -row * gapY;
-      slice.forEach((id, i) => {
-        const offset = i - (slice.length - 1) / 2;
-        pos.set(id, { x: offset * gapX, y });
-      });
-      row++;
+  const place = orderFor => {
+    let row = 0;
+    for (const type of types) {
+      const ids = orderFor(type);
+      for (let start = 0; start < ids.length; start += perRow) {
+        const slice = ids.slice(start, start + perRow);
+        const y = -row * gapY;
+        slice.forEach((id, i) => {
+          const offset = i - (slice.length - 1) / 2;
+          pos.set(id, { x: offset * gapX, y });
+        });
+        row++;
+      }
+    }
+  };
+  place(type => byType.get(type).slice().sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)));
+  if (o.wrong || (typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong')) return pos;
+  const adj = new Map(nodes.map(n => [n.id, []]));
+  for (const link of links) {
+    if (!adj.has(link.source) || !adj.has(link.target) || link.source === link.target) continue;
+    adj.get(link.source).push(link.target);
+    adj.get(link.target).push(link.source);
+  }
+  for (let pass = 0; pass < 6; pass++) {
+    place(type => byType.get(type).slice().sort((a, b) => {
+      const score = id => {
+        const nb = (adj.get(id) || []).filter(v => pos.has(v));
+        return nb.length ? nb.reduce((sum, v) => sum + pos.get(v).x, 0) / nb.length : pos.get(id).x;
+      };
+      return score(a) - score(b) || (a < b ? -1 : 1);
+    }));
+    reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  }
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const crossingsOf = () => {
+    const blocks = nodes.map(n => {
+      const p = pos.get(n.id);
+      return { id: n.id, x: p.x, y: p.y, block: nodeBlockBox({ ...n, x: p.x, y: p.y, name: n.label, fontSize: 13 }) };
+    });
+    const blockById = new Map(blocks.map(b => [b.id, b]));
+    return countDrawnCrossings(links.filter(link => blockById.has(link.source) && blockById.has(link.target)).map((link, i) => {
+      const a = blockById.get(link.source), b = blockById.get(link.target);
+      return { id: 'e' + i, source: link.source, target: link.target, points: routeEdge(a, b, { routing: 'orthogonal', layoutKind: 'symmetric', orientation: 'down', sourceBox: a.block, targetBox: b.block, obstacles: blocks.map(n => n.block), sourceId: link.source, targetId: link.target }) };
+    })).crossings;
+  };
+  const customerOf = id => (adj.get(id) || []).find(v => byId.get(v)?.type === 'Customer' && pos.has(v));
+  const orders = nodes.filter(n => n.type === 'Order').map(n => n.id);
+  if (orders.length) {
+    orders.sort((a, b) => {
+      const ca = customerOf(a), cb = customerOf(b);
+      const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
+      return xa - xb || (a < b ? -1 : 1);
+    });
+    const orderY = [...new Set(orders.map(id => pos.get(id).y))].sort((a, b) => b - a);
+    let cursor = 0;
+    for (const y of orderY) {
+      const count = orders.filter(id => pos.get(id).y === y).length;
+      const slice = orders.slice(cursor, cursor + count);
+      slice.forEach((id, i) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
+      cursor += count;
+    }
+    reorderRowsByBarycenter(pos, links, { orientation: 'down' });
+  }
+  const permute = ids => {
+    if (ids.length <= 1) return [ids];
+    const out = [];
+    for (let i = 0; i < ids.length; i++) for (const rest of permute(ids.slice(0, i).concat(ids.slice(i + 1)))) out.push([ids[i], ...rest]);
+    return out;
+  };
+  for (let pass = 0; pass < 2; pass++) {
+    const rows = new Map();
+    for (const [id, p] of pos) {
+      if (!rows.has(p.y)) rows.set(p.y, []);
+      rows.get(p.y).push(id);
+    }
+    for (const ids of rows.values()) {
+      if (ids.length < 2 || ids.length > 6) continue;
+      const slots = ids.map(id => pos.get(id).x).sort((a, b) => a - b);
+      let best = crossingsOf(), bestOrder = ids.slice().sort((a, b) => pos.get(a).x - pos.get(b).x);
+      const customerRow = ids.every(id => byId.get(id)?.type === 'Customer');
+      for (const order of permute(ids)) {
+        order.forEach((id, i) => pos.set(id, { ...pos.get(id), x: slots[i] }));
+        if (customerRow && orders.length) {
+          const ranked = orders.slice().sort((a, b) => {
+            const ca = customerOf(a), cb = customerOf(b);
+            const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
+            return xa - xb || (a < b ? -1 : 1);
+          });
+          const orderY = [...new Set(ranked.map(id => pos.get(id).y))].sort((a, b) => b - a);
+          let cursor = 0;
+          for (const y of orderY) {
+            const count = ranked.filter(id => pos.get(id).y === y).length;
+            ranked.slice(cursor, cursor + count).forEach((id, i, slice) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
+            cursor += count;
+          }
+        }
+        const next = crossingsOf();
+        if (next < best) { best = next; bestOrder = order.slice(); }
+      }
+      bestOrder.forEach((id, i) => pos.set(id, { ...pos.get(id), x: slots[i] }));
+      if (customerRow && orders.length) {
+        const ranked = orders.slice().sort((a, b) => {
+          const ca = customerOf(a), cb = customerOf(b);
+          const xa = ca ? pos.get(ca).x : pos.get(a).x, xb = cb ? pos.get(cb).x : pos.get(b).x;
+          return xa - xb || (a < b ? -1 : 1);
+        });
+        const orderY = [...new Set(ranked.map(id => pos.get(id).y))].sort((a, b) => b - a);
+        let cursor = 0;
+        for (const y of orderY) {
+          const count = ranked.filter(id => pos.get(id).y === y).length;
+          ranked.slice(cursor, cursor + count).forEach((id, i, slice) => pos.set(id, { x: (i - (slice.length - 1) / 2) * 220, y }));
+          cursor += count;
+        }
+      }
     }
   }
   return pos;
