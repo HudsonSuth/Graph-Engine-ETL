@@ -9,8 +9,8 @@ export const NODE_LABEL_POSITIONS = ['right', 'above', 'below', 'left'];
 // when a neighbour glyph blocks the four Sigma slots.
 export const NODE_LABEL_FAR_POSITIONS = ['above2', 'below2'];
 export const EDGE_LABEL_ANGLE = 0;
-export const EDGE_LABEL_ALONG = [0.5, 0.4, 0.6, 0.32, 0.68, 0.24, 0.76];
-export const EDGE_LABEL_OFFSETS = [0, 12, -12, 20, -20, 28, -28];
+export const EDGE_LABEL_ALONG = [0.5, 0.38, 0.62, 0.26, 0.74, 0.18, 0.82];
+export const EDGE_LABEL_OFFSETS = [0, 12, -12, 20, -20, 28, -28, 36, -36, 46, -46];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
 
@@ -121,17 +121,41 @@ export function edgeLabelBox(edge, fontSize = edge.fontSize || 11, at = null) {
   return { x: mx - w / 2, y: my - h / 2, w, h };
 }
 
-/** Candidate boxes along the connector and beside it. Midpoint stays first. */
+function polylineSegments(points) {
+  const segs = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len < 1e-6) continue;
+    segs.push({ a, b, len, horizontal: Math.abs(a.y - b.y) < 1e-6 });
+  }
+  return segs;
+}
+
+function boxAt(p, nx, ny, o, w, h) {
+  return { x: p.x + nx * o - w / 2, y: p.y + ny * o - h / 2, w, h };
+}
+
+/** Candidate boxes along the connector and beside it. Long horizontal runs stay first. */
 export function edgeLabelCandidates(edge, fontSize = edge.fontSize || 11) {
   const w = estimateTextWidth(edge.label, fontSize);
   const h = fontSize + 2;
   const pts = polylinePoints(edge);
   const out = [];
-  for (const t of EDGE_LABEL_ALONG) {
-    const p = pointAlong(pts, t);
-    const nx = -p.ty, ny = p.tx;
-    for (const o of EDGE_LABEL_OFFSETS) {
-      out.push({ x: p.x + nx * o - w / 2, y: p.y + ny * o - h / 2, w, h });
+  const segs = polylineSegments(pts).sort((a, b) => (b.horizontal - a.horizontal) || (b.len - a.len));
+  for (const seg of segs) {
+    const dx = seg.b.x - seg.a.x, dy = seg.b.y - seg.a.y, L = seg.len || 1;
+    const tx = dx / L, ty = dy / L, nx = -ty, ny = tx;
+    for (const t of EDGE_LABEL_ALONG) {
+      const p = { x: seg.a.x + dx * t, y: seg.a.y + dy * t };
+      for (const o of EDGE_LABEL_OFFSETS) out.push(boxAt(p, nx, ny, o, w, h));
+    }
+  }
+  if (!out.length) {
+    for (const t of EDGE_LABEL_ALONG) {
+      const p = pointAlong(pts, t);
+      const nx = -p.ty, ny = p.tx;
+      for (const o of EDGE_LABEL_OFFSETS) out.push(boxAt(p, nx, ny, o, w, h));
     }
   }
   return out;
@@ -211,7 +235,9 @@ export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX
   if (blocks) {
     for (const rec of nodeOut.values()) if (rec.show) placed.push(rec.box);
   }
-  const rankedEdges = [...edges].sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1) || String(a.id).localeCompare(String(b.id)));
+  // Shorter relationship names go first so a compact "placed" label can take a free slot
+  // before a longer neighbour claims the same channel.
+  const rankedEdges = [...edges].sort((a, b) => String(a.label || '').length - String(b.label || '').length || Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1) || String(a.id).localeCompare(String(b.id)));
   for (const e of rankedEdges) {
     const fontSize = Math.max(minFont, Number(e.fontSize) || 11);
     const angle = edgeLabelAngle(e);

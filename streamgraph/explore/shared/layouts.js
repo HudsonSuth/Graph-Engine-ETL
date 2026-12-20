@@ -7,7 +7,7 @@ import { ROUTING_KINDS } from './routing.js';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
-// 'auto' draws slope routes: straight diagonal segments. Orthogonal stays an explicit option.
+// 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
 export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false };
 

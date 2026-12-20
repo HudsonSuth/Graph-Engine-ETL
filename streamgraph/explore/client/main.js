@@ -10,7 +10,7 @@ import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
-import { edgePathName as slopePathName, routeEdge } from '../shared/routing.js';
+import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { geoOf } from '../shared/geo-core.js';
@@ -212,7 +212,8 @@ const sizeScaleFor = n => Math.max(0.35, Math.min(1, Math.sqrt(1500 / Math.max(1
 function createRenderer() {
   const C = () => S.style.colors;
   const withSymbols = rendererHasSymbols = !!S.style?.symbols;
-  const edgeColor = (a, s, g) => (s.isPath ? C().hover : g.hasHighlighted && !s.isHighlighted ? C().dim : a.color);
+  const overlayEdges = () => overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind);
+  const edgeColor = (a, s, g) => (overlayEdges() ? 'rgba(0,0,0,0)' : s.isPath ? C().hover : g.hasHighlighted && !s.isHighlighted ? C().dim : a.color);
   renderer = new Sigma(graph, $('#canvas'), {
     primitives: {
       nodes: { shapes: [sdfCircle(), sdfSquare({ cornerRadius: 0.15 }), sdfDiamond(), sdfTriangle()],
@@ -222,8 +223,7 @@ function createRenderer() {
           // symbols (SPEC §20): composed images in a texture atlas, drawn over a transparent square
           ...(withSymbols ? [layerImage({ drawingMode: 'image', imageAttribute: 'image', padding: 0, textureManagerOptions: { size: { mode: 'force', value: S.style.symbols.size }, objectFit: 'contain' } })] : [])] },
       edges: { paths: [pathLine(), pathLoop(), pathCurved(), pathStep(), // original step defines the shared STEP_* constants the edge-label shader references
-        // Orthogonal connectors stay available. Slope connectors are the default: straight diagonals,
-        // with a short axis stub on hierarchy so the long run is a single slope.
+        // Orthogonal connectors are the default. Slope, straight, and rounded stay in Connectors.
         STEP_DOWN, STEP_SIDE, STEP_CURVED_DOWN, STEP_CURVED_SIDE, SLOPE_DOWN, SLOPE_SIDE], extremities: [extremityArrow()], // Attribute-driven dash sizes drop instances in sigma 4.0.6 (verified headless), so dash geometry is constant
         // and solid links paint their gaps in the link colour via an attribute-driven gapColor.
         layers: [layerDashed({ dashSize: { value: 7, mode: 'pixels' }, gapSize: { value: 5, mode: 'pixels' }, gapColor: { attribute: 'gapColor' } })],
@@ -257,7 +257,7 @@ function createRenderer() {
         size: (a, s) => (a.size || 1) * (s.isHighlighted || s.isPath ? 2 : 1),
         color: edgeColor,
         gapColor: (a, s, g) => (a.dashed && !s.isPath ? 'rgba(0,0,0,0)' : edgeColor(a, s, g)),
-        head: { attribute: 'head', defaultValue: 'none' }, tail: { attribute: 'tail', defaultValue: 'none' },
+        head: (a, s) => (overlayEdges() ? 'none' : a.head || 'none'), tail: (a, s) => (overlayEdges() ? 'none' : a.tail || 'none'),
         parallelPath: 'curved',
         label: { attribute: 'label' },
         labelColor: { attribute: 'labelColor', defaultValue: '#E6EBF5' },
@@ -722,18 +722,23 @@ function fitCamera(ids, animate = true) {
 let labelPlanTimer = null;
 function applyLabelPlan() {
   if (!renderer || !S.style || S.map.mode === 'map') { const cv = document.querySelector('#edge-label-layer'); if (cv) cv.getContext('2d')?.clearRect(0, 0, cv.width, cv.height); return; }
-  const nodes = [], edges = [];
+  const nodes = [], edges = [], connectors = [];
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
-    nodes.push({ id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) });
+    const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize: a.labelSize || 13, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
+    node.block = nodeBlockBox(node, node.fontSize);
+    nodes.push(node);
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
   graph.forEachEdge((e, a, s, t) => {
     if (renderer.getEdgeState(e).isHidden) return;
-    const A = byId.get(s), B = byId.get(t); if (!A || !B || !a.label) return;
-    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8) });
+    const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
+    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8), sourceBox: A.block, targetBox: B.block });
+    const st = renderer.getEdgeState(e);
+    connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
+    if (!a.label) return;
     edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, points, label: a.label, fontSize: a.labelSize || 11 });
   });
   const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
@@ -743,8 +748,9 @@ function applyLabelPlan() {
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
   S.labelPlanDetail = plan;
+  S.connectorPlan = connectors;
   renderer.refresh();
-  drawEdgeLabelOverlay(plan, edges, nodes);
+  drawEdgeLabelOverlay(plan, edges, nodes, connectors);
 }
 function edgeLabelLayer() {
   let cv = document.querySelector('#edge-label-layer');
@@ -756,7 +762,52 @@ function edgeLabelLayer() {
   host.appendChild(cv);
   return cv;
 }
-function drawEdgeLabelOverlay(plan, edges, nodes = []) {
+function drawArrowHead(ctx, points, color) {
+  if (!points || points.length < 2) return;
+  const b = points[points.length - 1], a = points[points.length - 2];
+  const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1;
+  const ux = dx / L, uy = dy / L, px = -uy, py = ux;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(b.x, b.y);
+  ctx.lineTo(b.x - ux * 8 + px * 3.5, b.y - uy * 8 + py * 3.5);
+  ctx.lineTo(b.x - ux * 8 - px * 3.5, b.y - uy * 8 - py * 3.5);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawConnector(ctx, edge, rounded) {
+  const points = edge.points; if (!points || points.length < 2) return;
+  const color = edge.highlight ? (S.style?.colors?.hover || '#D97706') : (edge.color || S.style?.colors?.link || '#7A869B');
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.4, edge.width || 1.4);
+  ctx.lineJoin = 'miter';
+  ctx.lineCap = 'butt';
+  if (edge.dashed) ctx.setLineDash([7, 5]);
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  if (rounded && points.length > 2) {
+    for (let i = 1; i < points.length - 1; i++) {
+      const prev = points[i - 1], cur = points[i], next = points[i + 1];
+      const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y) || 1, d2 = Math.hypot(next.x - cur.x, next.y - cur.y) || 1;
+      const r = Math.min(8, d1 / 2, d2 / 2);
+      const p1 = { x: cur.x - (cur.x - prev.x) / d1 * r, y: cur.y - (cur.y - prev.y) / d1 * r };
+      const p2 = { x: cur.x + (next.x - cur.x) / d2 * r, y: cur.y + (next.y - cur.y) / d2 * r };
+      ctx.lineTo(p1.x, p1.y);
+      ctx.quadraticCurveTo(cur.x, cur.y, p2.x, p2.y);
+    }
+    const last = points[points.length - 1];
+    ctx.lineTo(last.x, last.y);
+  } else {
+    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+  }
+  ctx.stroke();
+  if (edge.arrow) drawArrowHead(ctx, points, color);
+  ctx.restore();
+}
+
+function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   const cv = edgeLabelLayer(); if (!cv || !renderer) return;
   const host = document.querySelector('#canvas') || cv.parentElement, w = host.clientWidth, h = host.clientHeight, dpr = window.devicePixelRatio || 1;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
@@ -770,6 +821,10 @@ function drawEdgeLabelOverlay(plan, edges, nodes = []) {
   ctx.textBaseline = 'middle';
   const fg = S.style?.colors?.text || '#111827';
   const panel = S.style?.colors?.panel || '#FFFFFF';
+  if (overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind)) {
+    const rounded = resolveRouting(S.layout.routing || 'auto', S.layout.kind) === 'rounded';
+    for (const edge of connectors) drawConnector(ctx, edge, rounded);
+  }
   for (const [id, rec] of plan.nodes) {
     const n = nodeById.get(id); if (!n) continue;
     const box = rec.block || rec.box;

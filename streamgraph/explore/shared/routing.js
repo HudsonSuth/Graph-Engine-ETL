@@ -5,6 +5,7 @@
 export const ROUTING_KINDS = ['auto', 'slope', 'straight', 'orthogonal', 'rounded'];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
+const STUB = 10;
 
 /** auto uses orthogonal routing for every graph layout. Slope stays an explicit choice. */
 export function resolveRouting(routing = 'auto', _layoutKind = 'force') {
@@ -13,9 +14,69 @@ export function resolveRouting(routing = 'auto', _layoutKind = 'force') {
   return 'orthogonal';
 }
 
+/** Overlay draws the visible orthogonal connectors so Sigma clipping cannot flatten them into diagonals. */
+export function overlayDrawsConnectors(routing = 'auto', layoutKind = 'force') {
+  const kind = resolveRouting(routing, layoutKind);
+  return kind === 'orthogonal' || kind === 'rounded';
+}
+
 function rimPoint(from, to, radius) {
   const dx = to.x - from.x, dy = to.y - from.y, d = Math.hypot(dx, dy) || 1;
   return { x: from.x + (dx / d) * radius, y: from.y + (dy / d) * radius };
+}
+
+function nodeBox(node, radius = 0, box = null) {
+  if (box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.w) && Number.isFinite(box.h)) return box;
+  const r = Math.max(0, radius || 0);
+  return { x: node.x - r, y: node.y - r, w: r * 2, h: r * 2 };
+}
+
+function boxCenter(box) {
+  return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
+}
+
+/** Port on the rectangle side that faces the other node. */
+export function rectPort(box, toward) {
+  const c = boxCenter(box);
+  const dx = toward.x - c.x, dy = toward.y - c.y;
+  if (Math.abs(dy) * Math.max(box.w, 1) >= Math.abs(dx) * Math.max(box.h, 1)) {
+    return { x: c.x, y: dy >= 0 ? box.y + box.h : box.y, side: dy >= 0 ? 's' : 'n' };
+  }
+  return { x: dx >= 0 ? box.x + box.w : box.x, y: c.y, side: dx >= 0 ? 'e' : 'w' };
+}
+
+function stubFrom(port, stub = STUB) {
+  if (port.side === 'n') return { x: port.x, y: port.y - stub };
+  if (port.side === 's') return { x: port.x, y: port.y + stub };
+  if (port.side === 'w') return { x: port.x - stub, y: port.y };
+  return { x: port.x + stub, y: port.y };
+}
+
+function simplify(points) {
+  const out = [];
+  for (const p of points) {
+    const prev = out[out.length - 1];
+    if (prev && Math.hypot(prev.x - p.x, prev.y - p.y) < 1e-6) continue;
+    const before = out[out.length - 2];
+    if (before && prev && ((Math.abs(before.x - prev.x) < 1e-6 && Math.abs(prev.x - p.x) < 1e-6) || (Math.abs(before.y - prev.y) < 1e-6 && Math.abs(prev.y - p.y) < 1e-6))) {
+      out[out.length - 1] = p;
+      continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+function channelY(aBox, bBox, a, b) {
+  if (aBox.y + aBox.h + STUB <= bBox.y) return (aBox.y + aBox.h + bBox.y) / 2;
+  if (bBox.y + bBox.h + STUB <= aBox.y) return (bBox.y + bBox.h + aBox.y) / 2;
+  return (a.y + b.y) / 2;
+}
+
+function channelX(aBox, bBox, a, b) {
+  if (aBox.x + aBox.w + STUB <= bBox.x) return (aBox.x + aBox.w + bBox.x) / 2;
+  if (bBox.x + bBox.w + STUB <= aBox.x) return (bBox.x + bBox.w + aBox.x) / 2;
+  return (a.x + b.x) / 2;
 }
 
 /**
@@ -39,17 +100,26 @@ export function routeSlope(source, target, { sourceRadius = 0, targetRadius = 0,
   return [a, { x: a.x + dir * s, y: a.y }, { x: b.x - dir * s, y: b.y }, b];
 }
 
-/** Orthogonal step polyline: every segment is horizontal or vertical. */
-export function routeOrthogonal(source, target, { sourceRadius = 0, targetRadius = 0, orientation = 'down' } = {}) {
-  const a = rimPoint(source, target, sourceRadius);
-  const b = rimPoint(target, source, targetRadius);
-  const vertical = orientation !== 'left' && orientation !== 'right';
-  if (vertical) {
-    const midY = (a.y + b.y) / 2;
-    return [a, { x: a.x, y: midY }, { x: b.x, y: midY }, b];
+/** Orthogonal polyline: every segment is horizontal or vertical, with a stub off each block. */
+export function routeOrthogonal(source, target, options = {}) {
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  const a = rectPort(aBox, boxCenter(bBox));
+  const b = rectPort(bBox, boxCenter(aBox));
+  const aStub = stubFrom(a);
+  const bStub = stubFrom(b);
+  const aVert = a.side === 'n' || a.side === 's';
+  const bVert = b.side === 'n' || b.side === 's';
+  if (aVert && bVert) {
+    const midY = channelY(aBox, bBox, aStub, bStub);
+    return simplify([a, aStub, { x: aStub.x, y: midY }, { x: bStub.x, y: midY }, bStub, b]);
   }
-  const midX = (a.x + b.x) / 2;
-  return [a, { x: midX, y: a.y }, { x: midX, y: b.y }, b];
+  if (!aVert && !bVert) {
+    const midX = channelX(aBox, bBox, aStub, bStub);
+    return simplify([a, aStub, { x: midX, y: aStub.y }, { x: midX, y: bStub.y }, bStub, b]);
+  }
+  if (aVert) return simplify([a, aStub, { x: aStub.x, y: bStub.y }, bStub, b]);
+  return simplify([a, aStub, { x: bStub.x, y: aStub.y }, bStub, b]);
 }
 
 export function routeEdge(source, target, options = {}) {
@@ -90,6 +160,18 @@ export function routeIsOrthogonal(points) {
     if (!axisAligned(points[i - 1], points[i])) return false;
   }
   return true;
+}
+
+/** True when an offset pair still has a visible right-angle elbow, not a single diagonal. */
+export function routeHasRightAngle(points) {
+  if (!routeIsOrthogonal(points) || points.length < 3) return false;
+  let elbows = 0;
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const abH = Math.abs(a.y - b.y) < 1e-6, bcH = Math.abs(b.y - c.y) < 1e-6;
+    if (abH !== bcH) elbows++;
+  }
+  return elbows > 0;
 }
 
 /** Sigma path name for the current layout + routing choice. null means the built-in straight path. */
