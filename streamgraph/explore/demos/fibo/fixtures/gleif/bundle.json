@@ -1,0 +1,889 @@
+{
+  "records": [
+    {
+      "type": "lei-records",
+      "id": "6SHGI4ZSSLCXXQSBB395",
+      "attributes": {
+        "lei": "6SHGI4ZSSLCXXQSBB395",
+        "entity": {
+          "legalName": {
+            "name": "CITIGROUP INC.",
+            "language": "en"
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "CORPORATION TRUST CENTER 1209 ORANGE ST"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": "c/o THE CORPORATION TRUST COMPANY",
+            "city": "WILMINGTON",
+            "region": "US-DE",
+            "country": "US",
+            "postalCode": "19801"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "388 GREENWICH STREET"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "NEW YORK",
+            "region": "US-NY",
+            "country": "US",
+            "postalCode": "10013"
+          },
+          "registeredAt": {
+            "id": "RA000602",
+            "other": null
+          },
+          "registeredAs": "2154254",
+          "jurisdiction": "US-DE",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "XTIQ",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "1988-03-08T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": []
+        },
+        "registration": {
+          "initialRegistrationDate": "2012-06-06T15:53:00Z",
+          "lastUpdateDate": "2026-04-20T22:35:37Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-05-27T14:10:35Z",
+          "managingLou": "529900T8BM49AURSDO55",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000602",
+            "other": null
+          },
+          "validatedAs": "2154254",
+          "otherValidationAuthorities": [
+            {
+              "validatedAt": {
+                "id": "RA000628"
+              },
+              "validatedAs": "1688862"
+            }
+          ]
+        },
+        "bic": null,
+        "mic": null,
+        "ocid": "us_de/2154254",
+        "qcc": null,
+        "gem": "E100000135826",
+        "permid": "8589934316",
+        "openSupplyHub": null,
+        "spglobal": [
+          "391687"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-parent-reporting-exception"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-parent-reporting-exception"
+          }
+        },
+        "direct-children": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-child-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-children"
+          }
+        },
+        "ultimate-children": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-child-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-children"
+          }
+        },
+        "managed-funds": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managed-fund-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managed-funds"
+          }
+        },
+        "isins": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/isins"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395"
+      }
+    },
+    {
+      "type": "lei-records",
+      "id": "549300PSHWOM1D1JVL23",
+      "attributes": {
+        "lei": "549300PSHWOM1D1JVL23",
+        "entity": {
+          "legalName": {
+            "name": "CITICORP LLC",
+            "language": "en"
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "CORPORATION TRUST CENTER 1209 ORANGE ST"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": "c/o THE CORPORATION TRUST COMPANY",
+            "city": "WILMINGTON",
+            "region": "US-DE",
+            "country": "US",
+            "postalCode": "19801"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "388 GREENWICH STREET"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "NEW YORK",
+            "region": "US-NY",
+            "country": "US",
+            "postalCode": "10013"
+          },
+          "registeredAt": {
+            "id": "RA000602",
+            "other": null
+          },
+          "registeredAs": "3911630",
+          "jurisdiction": "US-DE",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "HZEH",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "2005-01-13T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": []
+        },
+        "registration": {
+          "initialRegistrationDate": "2016-05-05T01:54:00Z",
+          "lastUpdateDate": "2026-05-08T10:04:51Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-05-27T14:10:34Z",
+          "managingLou": "529900T8BM49AURSDO55",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000602",
+            "other": null
+          },
+          "validatedAs": "3911630",
+          "otherValidationAuthorities": [
+            {
+              "validatedAt": {
+                "id": "RA000665"
+              },
+              "validatedAs": "0001336397"
+            }
+          ]
+        },
+        "bic": null,
+        "mic": null,
+        "ocid": "us_de/3911630",
+        "qcc": null,
+        "gem": null,
+        "permid": "4297188446",
+        "openSupplyHub": null,
+        "spglobal": [
+          "173007"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/ultimate-parent"
+          }
+        },
+        "direct-children": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/direct-child-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23/direct-children"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23"
+      }
+    },
+    {
+      "type": "lei-records",
+      "id": "E57ODZWZ7FF32TWEFA76",
+      "attributes": {
+        "lei": "E57ODZWZ7FF32TWEFA76",
+        "entity": {
+          "legalName": {
+            "name": "Citibank, National Association",
+            "language": "en"
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "5800 S Corporate Place"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Sioux Falls",
+            "region": "US-SD",
+            "country": "US",
+            "postalCode": "57108"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "5800 S Corporate Place"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Sioux Falls",
+            "region": "US-SD",
+            "country": "US",
+            "postalCode": "57108"
+          },
+          "registeredAt": {
+            "id": "RA000744",
+            "other": null
+          },
+          "registeredAs": "7213",
+          "jurisdiction": "US",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "62VJ",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "1812-06-16T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": []
+        },
+        "registration": {
+          "initialRegistrationDate": "2012-06-06T15:53:00Z",
+          "lastUpdateDate": "2026-04-20T22:38:53Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-05-27T14:17:49Z",
+          "managingLou": "529900T8BM49AURSDO55",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000744",
+            "other": null
+          },
+          "validatedAs": "7213",
+          "otherValidationAuthorities": []
+        },
+        "bic": [
+          "CITIAEADXXX",
+          "CITIAUSXXXX",
+          "CITIBDDXXXX",
+          "CITIBHBXXXX",
+          "CITIBRSPXXX",
+          "CITIBSNAXXX",
+          "CITICATTBCH",
+          "CITICHZZXXX",
+          "CITICMCXXXX",
+          "CITIDOSDXXX",
+          "CITIDZALXXX",
+          "CITIECE1XXX",
+          "CITIEGCXXXX",
+          "CITIGB22XXX",
+          "CITIGB2LBLK",
+          "CITIGB2LBUL",
+          "CITIGB2LCB2",
+          "CITIGB2LCBC",
+          "CITIGB2LCBP",
+          "CITIGB2LCFP",
+          "CITIGB2LCFX",
+          "CITIGB2LCLR",
+          "CITIGB2LCLS",
+          "CITIGB2LCOM",
+          "CITIGB2LCTI",
+          "CITIGB2LCUK",
+          "CITIGB2LEFX",
+          "CITIGB2LEIU",
+          "CITIGB2LFND",
+          "CITIGB2LGAT",
+          "CITIGB2LGID",
+          "CITIGB2LGRE",
+          "CITIGB2LICE",
+          "CITIGB2LIFP",
+          "CITIGB2LIMP",
+          "CITIGB2LJAT",
+          "CITIGB2LMC1",
+          "CITIGB2LMC2",
+          "CITIGB2LMC3",
+          "CITIGB2LMSA",
+          "CITIGB2LPBG",
+          "CITIGB2LPMT",
+          "CITIGB2LPPA",
+          "CITIGB2LSDD",
+          "CITIGB2LSWP",
+          "CITIGB2LTAS",
+          "CITIGB2LXXX",
+          "CITIGB2PAAM",
+          "CITIGB2PABA",
+          "CITIGB2PAGF",
+          "CITIGB2PAUK",
+          "CITIGB2PAVI",
+          "CITIGB2PAZI",
+          "CITIGB2PBEA",
+          "CITIGB2PBTS",
+          "CITIGB2PCAM",
+          "CITIGB2PCAT",
+          "CITIGB2PCGM",
+          "CITIGB2PCPR",
+          "CITIGB2PDFA",
+          "CITIGB2PESM",
+          "CITIGB2PGBX",
+          "CITIGB2PIDB",
+          "CITIGB2PIKA",
+          "CITIGB2PIML",
+          "CITIGB2PINV",
+          "CITIGB2PMAK",
+          "CITIGB2PMCA",
+          "CITIGB2PMEL",
+          "CITIGB2PMIR",
+          "CITIGB2PNAN",
+          "CITIGB2POPH",
+          "CITIGB2POPR",
+          "CITIGB2PORB",
+          "CITIGB2PPIO",
+          "CITIGB2PQIA",
+          "CITIGB2PQIL",
+          "CITIGB2PRAM",
+          "CITIGB2PSLI",
+          "CITIGB2PSUN",
+          "CITIGB2PTEC",
+          "CITIGB2PTMG",
+          "CITIGB2PTNA",
+          "CITIGB2PWEI",
+          "CITIGB2PXXX",
+          "CITIGB2PYAR",
+          "CITIGTGCXXX",
+          "CITIHKHXXXX",
+          "CITIHTP1XXX",
+          "CITIILITXXX",
+          "CITIINBXXXX",
+          "CITIITMXXXX",
+          "CITIJESXEFX",
+          "CITIJESXLPN",
+          "CITIJESXXXX",
+          "CITIJMK1XXX",
+          "CITIJOAXXXX",
+          "CITIKENAXXX",
+          "CITIKWKWXXX",
+          "CITILBBEXXX",
+          "CITILKLXXXX",
+          "CITILRL1XXX",
+          "CITIMOMXXXX",
+          "CITINZ2XXXX",
+          "CITIPAPAXXX",
+          "CITIPHMXXXX",
+          "CITIPKKXXXX",
+          "CITIPRSJXXX",
+          "CITIPYP1XXX",
+          "CITIQAQAXXX",
+          "CITISGSGXXX",
+          "CITISVS1XXX",
+          "CITITHBXXXX",
+          "CITITNTXXXX",
+          "CITITW2PXXX",
+          "CITIUS33XXX",
+          "CITIUYMMXXX",
+          "CITIVNVXXXX",
+          "CITIZAJXXXX"
+        ],
+        "mic": [
+          "CBNL"
+        ],
+        "ocid": null,
+        "qcc": null,
+        "gem": "E100000181249",
+        "permid": "5000035789",
+        "openSupplyHub": null,
+        "spglobal": [
+          "998257"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/ultimate-parent"
+          }
+        },
+        "direct-children": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/direct-child-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/direct-children"
+          }
+        },
+        "branches": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/branch-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/branches"
+          }
+        },
+        "managed-funds": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/managed-fund-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/managed-funds"
+          }
+        },
+        "isins": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76/isins"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76"
+      }
+    },
+    {
+      "type": "lei-records",
+      "id": "549300WRCUOJHM095L81",
+      "attributes": {
+        "lei": "549300WRCUOJHM095L81",
+        "entity": {
+          "legalName": {
+            "name": "CITIFINANCIAL MANAGEMENT CORPORATION",
+            "language": "en"
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "14700 CITICORP DRIVE"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "HAGERSTOWN",
+            "region": "US-MD",
+            "country": "US",
+            "postalCode": "21742"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "2405 YORK ROAD SUITE 201",
+              "LUTHERVILLE"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": "c/o THE CORPORATION TRUST INCORPORATED",
+            "city": "TIMONIUM",
+            "region": "US-MD",
+            "country": "US",
+            "postalCode": "21093"
+          },
+          "registeredAt": {
+            "id": "RA000614",
+            "other": null
+          },
+          "registeredAs": "D00336164",
+          "jurisdiction": "US-MD",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "HLR4",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "1971-03-02T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": []
+        },
+        "registration": {
+          "initialRegistrationDate": "2016-05-05T01:56:00Z",
+          "lastUpdateDate": "2026-05-13T12:43:16Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-05-27T14:17:48Z",
+          "managingLou": "529900T8BM49AURSDO55",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000614",
+            "other": null
+          },
+          "validatedAs": "D00336164",
+          "otherValidationAuthorities": []
+        },
+        "bic": null,
+        "mic": null,
+        "ocid": "us_md/D00336164",
+        "qcc": null,
+        "gem": null,
+        "permid": "5000194331",
+        "openSupplyHub": null,
+        "spglobal": [
+          "334372487"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81/ultimate-parent"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81"
+      }
+    }
+  ],
+  "relationships": [
+    {
+      "childLei": "549300PSHWOM1D1JVL23",
+      "parentLei": "6SHGI4ZSSLCXXQSBB395",
+      "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+      "raw": {
+        "type": "relationship-records",
+        "id": "549300PSHWOM1D1JVL23|LEI|IS_DIRECTLY_CONSOLIDATED_BY|44|b0caf15245960cb923e5c93d623fef5fa10a18ef9a109595912004a2b5200f23|",
+        "attributes": {
+          "validFrom": "2026-05-08T16:00:00Z",
+          "validTo": null,
+          "relationship": {
+            "startNode": {
+              "id": "549300PSHWOM1D1JVL23",
+              "type": "LEI"
+            },
+            "endNode": {
+              "id": "6SHGI4ZSSLCXXQSBB395",
+              "type": "LEI"
+            },
+            "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+            "status": "ACTIVE",
+            "periods": [
+              {
+                "startDate": "2025-01-01T00:00:00Z",
+                "endDate": "2025-12-31T00:00:00Z",
+                "type": "ACCOUNTING_PERIOD"
+              },
+              {
+                "startDate": "2017-10-02T00:00:00Z",
+                "type": "RELATIONSHIP_PERIOD"
+              }
+            ]
+          },
+          "registration": {
+            "initialRegistrationDate": "2016-05-05T00:00:00Z",
+            "lastUpdateDate": "2026-05-08T10:04:51Z",
+            "status": "PUBLISHED",
+            "nextRenewalDate": "2027-05-27T14:10:34Z",
+            "managingLou": "529900T8BM49AURSDO55",
+            "corroborationLevel": "FULLY_CORROBORATED",
+            "corroborationDocuments": "ACCOUNTS_FILING",
+            "corroborationReference": "https://www.sec.gov/Archives/edgar/data/831001/000083100126000011/citi-exh2101x12312025.htm"
+          },
+          "extension": {
+            "deletedAt": null
+          }
+        },
+        "relationships": {
+          "start-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23"
+            }
+          },
+          "end-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395"
+            }
+          }
+        }
+      }
+    },
+    {
+      "childLei": "E57ODZWZ7FF32TWEFA76",
+      "parentLei": "549300PSHWOM1D1JVL23",
+      "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+      "raw": {
+        "type": "relationship-records",
+        "id": "E57ODZWZ7FF32TWEFA76|LEI|IS_DIRECTLY_CONSOLIDATED_BY|48|7029f477d270208629b1ede54139aa2de0ef079e44df5effe2959f7277b12fac|",
+        "attributes": {
+          "validFrom": "2026-04-21T00:00:00Z",
+          "validTo": null,
+          "relationship": {
+            "startNode": {
+              "id": "E57ODZWZ7FF32TWEFA76",
+              "type": "LEI"
+            },
+            "endNode": {
+              "id": "549300PSHWOM1D1JVL23",
+              "type": "LEI"
+            },
+            "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+            "status": "ACTIVE",
+            "periods": [
+              {
+                "startDate": "2021-01-01T00:00:00Z",
+                "endDate": "2021-12-31T00:00:00Z",
+                "type": "ACCOUNTING_PERIOD"
+              },
+              {
+                "startDate": "2017-10-02T00:00:00Z",
+                "type": "RELATIONSHIP_PERIOD"
+              },
+              {
+                "startDate": "2020-01-01T00:00:00Z",
+                "endDate": "2020-12-31T00:00:00Z",
+                "type": "DOCUMENT_FILING_PERIOD"
+              }
+            ]
+          },
+          "registration": {
+            "initialRegistrationDate": "2012-06-06T00:00:00Z",
+            "lastUpdateDate": "2026-04-20T22:38:53Z",
+            "status": "PUBLISHED",
+            "nextRenewalDate": "2027-05-27T14:17:49Z",
+            "managingLou": "529900T8BM49AURSDO55",
+            "corroborationLevel": "ENTITY_SUPPLIED_ONLY",
+            "corroborationDocuments": "OTHER_OFFICIAL_DOCUMENTS",
+            "corroborationReference": "https://www.sec.gov/ix?doc=/Archives/edgar/data/831001/000083100121000042/c-20201231.htm"
+          },
+          "extension": {
+            "deletedAt": null
+          }
+        },
+        "relationships": {
+          "start-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/E57ODZWZ7FF32TWEFA76"
+            }
+          },
+          "end-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/549300PSHWOM1D1JVL23"
+            }
+          }
+        }
+      }
+    },
+    {
+      "childLei": "549300WRCUOJHM095L81",
+      "parentLei": "6SHGI4ZSSLCXXQSBB395",
+      "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+      "raw": {
+        "type": "relationship-records",
+        "id": "549300WRCUOJHM095L81|LEI|IS_DIRECTLY_CONSOLIDATED_BY|40|408f0d93caeed4899c3d60ceab4a8dc23aef897fa72f20191894cf8dee265bbc|",
+        "attributes": {
+          "validFrom": "2026-05-14T00:00:00Z",
+          "validTo": null,
+          "relationship": {
+            "startNode": {
+              "id": "549300WRCUOJHM095L81",
+              "type": "LEI"
+            },
+            "endNode": {
+              "id": "6SHGI4ZSSLCXXQSBB395",
+              "type": "LEI"
+            },
+            "type": "IS_DIRECTLY_CONSOLIDATED_BY",
+            "status": "ACTIVE",
+            "periods": [
+              {
+                "startDate": "2021-01-01T00:00:00Z",
+                "endDate": "2021-12-31T00:00:00Z",
+                "type": "ACCOUNTING_PERIOD"
+              },
+              {
+                "startDate": "2017-10-02T00:00:00Z",
+                "type": "RELATIONSHIP_PERIOD"
+              }
+            ]
+          },
+          "registration": {
+            "initialRegistrationDate": "2016-05-05T01:56:00Z",
+            "lastUpdateDate": "2026-05-13T12:43:16Z",
+            "status": "PUBLISHED",
+            "nextRenewalDate": "2027-05-27T14:17:48Z",
+            "managingLou": "529900T8BM49AURSDO55",
+            "corroborationLevel": "ENTITY_SUPPLIED_ONLY",
+            "corroborationDocuments": "SUPPORTING_DOCUMENTS",
+            "corroborationReference": null
+          },
+          "extension": {
+            "deletedAt": null
+          }
+        },
+        "relationships": {
+          "start-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/549300WRCUOJHM095L81"
+            }
+          },
+          "end-node": {
+            "links": {
+              "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395"
+            }
+          }
+        }
+      }
+    }
+  ]
+}

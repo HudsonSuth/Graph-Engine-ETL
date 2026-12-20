@@ -1,0 +1,30 @@
+{
+  "retrieved": "2026-12-20",
+  "note": "Small offline excerpt for the FIBO financial demo. Not a full FIBO or GLEIF dump. OpenFIGI is not bundled.",
+  "sources": [
+    {
+      "id": "fibo",
+      "title": "FIBO Examples (EXMP) named individuals",
+      "url": "https://github.com/edmcouncil/fibo/tree/master/EXMP",
+      "license": "MIT",
+      "retrieved": "2026-12-20",
+      "files": [
+        "fibo/DowJonesIndustrialAverageCompanies.rdf",
+        "fibo/FinancialInstitutionExamples.rdf",
+        "fibo/EquitiesExamples.rdf",
+        "fibo/MetadataEXMP.rdf",
+        "fibo/LICENSE"
+      ],
+      "notes": "EDM Council FIBO examples. Copyright notices are in each RDF file and in fibo/LICENSE. FIBO is a trademark of EDM Council; this demo does not imply endorsement."
+    },
+    {
+      "id": "gleif",
+      "title": "GLEIF LEI records and Level 2 direct-parent relationships",
+      "url": "https://api.gleif.org/api/v1/lei-records",
+      "license": "CC0 1.0",
+      "retrieved": "2026-12-20",
+      "files": ["gleif/bundle.json"],
+      "notes": "Citigroup Inc., Citicorp LLC, Citibank N.A., and Citifinancial Management Corporation, plus IS_DIRECTLY_CONSOLIDATED_BY parent links. Public API, no key."
+    }
+  ]
+}

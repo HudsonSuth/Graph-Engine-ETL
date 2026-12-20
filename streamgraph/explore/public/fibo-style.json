@@ -1,0 +1,44 @@
+{
+ "version": 1,
+ "theme": "dark",
+ "nodeDefaults": {
+  "shape": "circle",
+  "size": 7,
+  "label": {
+   "show": "auto",
+   "maxLength": 36,
+   "fontSize": 12
+  }
+ },
+ "linkDefaults": {
+  "width": 1.2,
+  "style": "solid",
+  "arrow": "triangle",
+  "opacity": 0.75
+ },
+ "typeOrder": {
+  "LegalEntity": 0,
+  "FunctionalEntity": 1,
+  "Ownership": 2,
+  "Security": 3,
+  "Identifier": 4
+ },
+ "legend": {
+  "title": "FIBO financial demo (FIBO EXMP MIT + GLEIF CC0)"
+ },
+ "nodeTypes": {
+  "LegalEntity": { "color": "#4C8DFF", "size": 9 },
+  "FunctionalEntity": { "color": "#7C5CFF", "size": 8 },
+  "Ownership": { "color": "#E0A100", "size": 7 },
+  "Security": { "color": "#2BB673", "size": 7 },
+  "Identifier": { "color": "#D0D5DD", "size": 5 }
+ },
+ "linkTypes": {
+  "owns": { "color": "#E0A100", "width": 2 },
+  "has_subsidiary": { "color": "#F97316", "width": 2 },
+  "identified_by": { "color": "#94A3B8" },
+  "identifies": { "color": "#94A3B8" },
+  "played_by": { "color": "#7C5CFF" },
+  "issued_by": { "color": "#2BB673" }
+ }
+}

@@ -1,0 +1,48 @@
+{
+ "mode": "inprocess",
+ "principal": {
+  "id": "local",
+  "roles": [
+   "analyst"
+  ]
+ },
+ "access": {
+  "defaultRead": [
+   "role:analyst"
+  ],
+  "sources": {
+   "fibo": {
+    "read": [
+     "role:analyst"
+    ]
+   },
+   "gleif": {
+    "read": [
+     "role:analyst"
+    ]
+   }
+  }
+ },
+ "streams": [
+  "fibo",
+  "gleif"
+ ],
+ "connectors": [],
+ "views": [],
+ "mcp": {
+  "enabled": true,
+  "http": true,
+  "allowWrites": false,
+  "maxResults": 500,
+  "actAs": "owner",
+  "principal": {
+   "id": "mcp",
+   "roles": [
+    "analyst"
+   ]
+  }
+ },
+ "processor": {
+  "enabled": false
+ }
+}

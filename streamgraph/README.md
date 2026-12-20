@@ -73,12 +73,13 @@ Seeded demos that write the graph have a versioned schema under `ontology/`. SHA
 | `ontology/maritime.schema.json` | AIS vessels, ports, positions and vessel types |
 | `ontology/shop.schema.json` | Retail demo: customers, products, orders, categories and warehouses (the customer file, product file, order feed and inventory table) |
 | `ontology/sanctions.schema.json` | SEC EDGAR, GLEIF, OFAC SDN, BIS Entity List and FCC Covered List |
+| `ontology/fibo.schema.json` | FIBO EXMP legal entities, ownership, identifiers and listed shares, plus a small GLEIF slice |
 
-`version` is semver, starting at `1.0.0`. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX` (`maritime`, `shop` or `sanctions`), or from the server's `tbox` option. A graph with no TBox mapped is not checked.
+`version` is semver, starting at `1.0.0`. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX` (`maritime`, `shop`, `sanctions` or `fibo`), or from the server's `tbox` option. A graph with no TBox mapped is not checked.
 
 `STREAMGRAPH_SHACL` is `off`, `warn` (the default) or `strict`. `enforce` is the same mode as `strict`. In `warn`, the write still happens and the violations are kept on the graph. `GET /api/shacl` on the existing server (bound to `127.0.0.1`) returns that report plus the last sync-out batch report. In `strict`, the node or edge is not written. A Neo4j batch is checked against the same TBox before the driver opens, and a batch with any violation is rejected with `{ code: "shacl", violations: [{ id, shape, message }] }`. An unknown label is a violation when a TBox is selected.
 
-`node src/shacl/report.js --demo shop` (or `npm run shacl:report -- --demo shop`) prints a strict audit of a seeded demo and does not listen on a port. `maritime`, `shop` and `sanctions` are the demo names. The maritime audit covers the AIS loader. Wiki notes imported beside it are a separate ingest and are not part of that closed set.
+`node src/shacl/report.js --demo shop` (or `npm run shacl:report -- --demo shop`) prints a strict audit of a seeded demo and does not listen on a port. `maritime`, `shop`, `sanctions` and `fibo` are the demo names. The maritime audit covers the AIS loader. Wiki notes imported beside it are a separate ingest and are not part of that closed set. `npm run demo:fibo` loads the FIBO financial demo; open `/explore?style=/explore/fibo-style.json`. See [explore/demos/fibo/README.md](explore/demos/fibo/README.md).
 
 ## RDF layer
 
