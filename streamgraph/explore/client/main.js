@@ -11,6 +11,7 @@ import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
+import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -49,6 +50,7 @@ const S = {
   designer: { ...DEFAULT_DESIGNER, ...(JSON.parse(localStorage.getItem('explore.designer') || 'null') || {}) },
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
   pinned: new Set(), selected: new Set(), hovered: null, hoveredEdge: null,
+  projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
@@ -329,6 +331,11 @@ function applyHighlight() {
   scheduleLabelPlan();
 }
 function select(id, additive = false) { if (!additive) S.selected.clear(); if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
+function selectNodes(ids, additive = false) {
+  if (!additive) S.selected.clear();
+  for (const id of ids) if (graph.hasNode(id)) S.selected.add(id);
+  S.pathIds = null; applyHighlight();
+}
 function clearSelection() { S.selected.clear(); S.pathIds = null; applyHighlight(); }
 function selectAllVisible() { if (graph.order > 20000) return toast('Select all is capped at 20,000 visible nodes'); S.selected = new Set(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); applyHighlight(); }
 
@@ -378,6 +385,7 @@ function applyVisibility() {
   if (S.scale) { S.scale.visCount = shown.length - (S.hideIsolated ? 0 : 0); if (SC.onVisibilityChanged(se)) renderer.setEdgesState(se, { isHidden: true }); } // bundling draws these links as curves
   updateLegend(); updateCounts(); S.map.dirty = true;
   if (S.core) { CL.onVisibilityChanged(); CL.updateScopeBadge(); }
+  if (S.projectionOpen) renderProjectionView(projectionApi());
 }
 function toggleType(type) { S.undo.push({ kind: 'filter', hiddenTypes: new Set(S.hiddenTypes) }); if (S.hiddenTypes.has(type)) S.hiddenTypes.delete(type); else S.hiddenTypes.add(type); applyVisibility(); }
 
@@ -716,8 +724,34 @@ function bindDataTree(root) {
   }
   root.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
 }
+function visibleProjectionNodes() {
+  const rows = [];
+  graph.forEachNode((id, a) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    rows.push({ id, label: a.label || id, type: a.nodeType || a.item?.type || '', color: a.color });
+  });
+  return rows;
+}
+function visibleProjectionLinks() {
+  const links = [];
+  graph.forEachEdge((id, attr, source, target) => {
+    if (renderer.getEdgeState(id).isHidden || renderer.getNodeState(source).isHidden || renderer.getNodeState(target).isHidden) return;
+    links.push({ source, target });
+  });
+  return links;
+}
+function projectionApi() {
+  return {
+    S, graph, get renderer() { return renderer; },
+    select, selectNodes, clearSelection,
+    visibleProjectionNodes, visibleProjectionLinks,
+    renderProjectionView: () => renderProjectionView(projectionApi()),
+    setProjectionOpen: open => setProjectionOpen(projectionApi(), open),
+  };
+}
 function syncLinkedSelection() {
   if (S.linkedView) renderLinkedView(S.linkedView);
+  if (S.projectionOpen) renderProjectionView(projectionApi());
   const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
   if (side && !side.hidden && title === 'Table') renderDesignerSide('table');
   if (side && !side.hidden && title === 'Tree') showDataTree();
@@ -857,8 +891,9 @@ function bind() {
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
+  bindProjectionView(projectionApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
-  $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
+  $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); if (S.projectionOpen) renderProjectionView(projectionApi()); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
   $('#layout-group').value = S.layout.groupBy || ''; $('#layout-group').onchange = e => { S.layout.groupBy = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'community') runLayout({ full: true }); };
   $('#spacing').value = S.layout.spacing; $('#spacing').oninput = e => { S.layout.spacing = Number(e.target.value); saveLayout(); };
@@ -1533,7 +1568,7 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode,
+window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setProjectionOpen: open => setProjectionOpen(projectionApi(), open), renderProjectionView: () => renderProjectionView(projectionApi()),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
