@@ -11,6 +11,16 @@ aside { overflow: auto; background: var(--panel); padding: 8px 12px; }
 main { grid-area: m; position: relative; min-width: 0; }
 #canvas { position: absolute; inset: 8px; outline: 1px solid var(--muted); outline-offset: 0; background: var(--background); }
 body.designer-open #canvas, body.designer-open #edge-label-layer { right: 228px; }
+body.matrix-open #canvas, body.matrix-open #edge-label-layer, body.matrix-open #lasso-layer { right: min(54%, 680px); }
+body.designer-open.matrix-open #canvas, body.designer-open.matrix-open #edge-label-layer { right: min(54%, 680px); }
+body.matrix-open { grid-template-columns: 230px 1fr 200px; }
+#matrix-view { position: absolute; top: 8px; right: 8px; bottom: 8px; width: min(52%, 660px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--dim); padding: 8px; z-index: 3; }
+#matrix-view[hidden] { display: none; }
+.matrix-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
+.matrix-toolbar strong { font-size: 13px; }
+#matrix-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--background); border: 1px solid var(--dim); }
+#matrix-canvas { display: block; cursor: pointer; }
+#matrix-note { margin: 6px 0 0; }
 body.projection-open #canvas, body.projection-open #edge-label-layer, body.projection-open #lasso-layer { right: min(48%, 560px); }
 body.designer-open.projection-open #canvas, body.designer-open.projection-open #edge-label-layer { right: min(48%, 560px); }
 #projection-view { position: absolute; top: 8px; right: 8px; bottom: 8px; width: min(46%, 540px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--dim); padding: 8px; z-index: 3; }
