@@ -80,6 +80,10 @@ Seeded demos that write the graph have a versioned schema under `ontology/`. SHA
 
 `node src/shacl/report.js --demo shop` (or `npm run shacl:report -- --demo shop`) prints a strict audit of a seeded demo and does not listen on a port. `maritime`, `shop` and `sanctions` are the demo names. The maritime audit covers the AIS loader. Wiki notes imported beside it are a separate ingest and are not part of that closed set.
 
+## RDF layer
+
+Graph facts can be read as RDF triples on top of the JSON-LD already used by the TBox, the wiki, and the explorer export. `src/rdf/layer.js` imports and exports JSON-LD while keeping the caller's `@context`, and it writes N-Triples and Turtle with `n3`. A link from a graph node to a document, image, email, or other media artifact is stored as an edge and exported as triples with provenance. Access rules still apply: a field the caller cannot see is left out of the triples. AllegroGraph stays optional. See [docs/rdf.md](docs/rdf.md).
+
 A removed class, or a property that becomes required, is a MAJOR change. Adding a class is MINOR. `checkVersionBump` in `src/shacl/tbox.js` reports `ok: false` when the new `version` is too low. Datatype and relationship-range edits are not classified yet; bump the minor version when you change one. `STREAMGRAPH_SHACL=broken` and `STREAMGRAPH_SHACL=open` are test switches. `broken` accepts every record. `open` ignores unknown labels and relationship ranges. The test suite fails when either switch is on.
 
 ## LLM models: bring your own model (phases L0–L1)
