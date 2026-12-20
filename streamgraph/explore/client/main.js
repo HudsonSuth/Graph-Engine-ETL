@@ -844,7 +844,7 @@ function projectRoute(points, sourceBlock, targetBlock, scale) {
   const end = rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]);
   projected[0] = { ...projected[0], x: start.x, y: start.y, side: start.side };
   projected[projected.length - 1] = { ...projected[projected.length - 1], x: end.x, y: end.y, side: end.side };
-  if (projected.length > 2) {
+  if (projected.length > 2 && S.layout.kind !== 'circular') {
     if (Math.abs(projected[1].x - projected[0].x) < Math.abs(projected[1].y - projected[0].y)) projected[1] = { ...projected[1], x: projected[0].x };
     else projected[1] = { ...projected[1], y: projected[0].y };
     const n = projected.length;
@@ -884,7 +884,7 @@ function applyLabelPlan() {
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
     let points = bundled?.get(e);
     if (!points) {
-      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
+      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null });
       points = projectRoute(routed, A.block, B.block, scale);
     }
     const st = renderer.getEdgeState(e);
@@ -953,6 +953,8 @@ function drawConnector(ctx, edge, rounded) {
     }
     const last = points[points.length - 1];
     ctx.lineTo(last.x, last.y);
+  } else if (S.layout.kind === 'circular' && points.length === 3) {
+    ctx.quadraticCurveTo(points[1].x, points[1].y, points[2].x, points[2].y);
   } else if (rounded && points.length > 2) {
     for (let i = 1; i < points.length - 1; i++) {
       const prev = points[i - 1], cur = points[i], next = points[i + 1];

@@ -85,6 +85,13 @@ test('circular layout places nodes with the same neighbours next to each other',
   assert.equal(split, 0, 'nodes with the same neighbours were split around the circle');
 });
 
+test('circular connectors curve away from the middle instead of filling the circle with a grid', () => {
+  assert.equal(resolveRouting('auto', 'circular'), 'slope');
+  const circularRoute = routeEdge({ x: 0, y: 0 }, { x: 80, y: 40 }, { routing: 'auto', layoutKind: 'circular', sourceRadius: 8, targetRadius: 8, center: { x: 40, y: 0 } });
+  assert.equal(circularRoute.length, 3, 'circular connectors stayed on an orthogonal grid');
+  assert.ok(Math.hypot(circularRoute[1].x - 40, circularRoute[1].y - 20) > 4, 'circular connectors did not curve away from the chord');
+});
+
 test('every layout kind still returns finite positions', () => {
   const { nodes, links } = demoGraph();
   for (const kind of LAYOUT_KINDS) {
