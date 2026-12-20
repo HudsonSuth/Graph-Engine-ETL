@@ -184,7 +184,7 @@ test('B12 MCP: list_algorithms, run_algorithm (top-k + scope), get_algorithm_res
   await Promise.all([server.connect(x), client.connect(y)]);
   const call = async (name, args) => { const r = await client.callTool({ name, arguments: args }); return r.isError ? { error: r.content[0].text } : resultJson(r); };
   try {
-    const l = await call('list_algorithms', {}); assert.deepEqual(l.algorithms.map(a => a.name).sort(), ['betweenness', 'components', 'degree', 'jaccard', 'leiden', 'louvain', 'pagerank', 'shortest_path']);
+    const l = await call('list_algorithms', {}); assert.deepEqual(l.algorithms.map(a => a.name).sort(), ['betweenness', 'closeness', 'components', 'degree', 'eigenvector', 'jaccard', 'leiden', 'louvain', 'pagerank', 'shortest_path']);
     const d = await call('run_algorithm', { algo: 'degree', top: 2 });
     assert.deepEqual(d.top.map(t => t.id), ['c0', 'a1']); assert.ok(!('values' in d));
     const lei = await call('run_algorithm', { algo: 'leiden', scope: { kind: 'filter', types: ['Person'] } });

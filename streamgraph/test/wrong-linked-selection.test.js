@@ -12,5 +12,7 @@ test('linked selection suite fails when rows stay unmarked or the inspector drop
   assert.notEqual(result.status, 0, 'suite must fail with LAYOUT_IMPL=wrong');
   const out = `${result.stdout}\n${result.stderr}`;
   assert.match(out, /✖ [^\n]*marks the same item/);
+  assert.match(out, /✖ [^\n]*data tree groups nodes/);
+  assert.match(out, /✖ [^\n]*marks that tree row/);
   assert.match(out, /✖ [^\n]*inspector lists/);
 });
