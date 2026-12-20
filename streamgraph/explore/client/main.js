@@ -14,6 +14,7 @@ import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCros
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
+import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
@@ -40,6 +41,7 @@ const S = {
   sizeScale: 1,
   theme: localStorage.getItem('explore.theme') || params.get('theme') || 'light',
   styleConfig: null, style: null,
+  designer: { ...DEFAULT_DESIGNER, ...(JSON.parse(localStorage.getItem('explore.designer') || 'null') || {}) },
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
   pinned: new Set(), selected: new Set(), hovered: null, hoveredEdge: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
@@ -97,12 +99,15 @@ function restyleNode(id) {
   const badges = [...(st.badges || []), ...(alert ? ['\u26a0'] : [])];
   if (it.type === 'Entity' && !st.symbol && it.properties?.recordCount > 1) badges.push(`\u00d7${it.properties.recordCount}`); // record-count badge (symbol styles use a count corner)
   const sym = st.symbol ? atlas.get(st.symbol) : null; // null until the symbol image is composed (falls back to the plain shape)
-  const base = trunc(displayLabel(it), st.labelMaxLength || 28);
+  const templated = formatComputed(S.designer?.labelTemplate || '{label}', it) || displayLabel(it);
+  const base = trunc(templated, st.labelMaxLength || 28);
+  const drawn = templateFor(S.designer, it.type);
   const blockLabel = (S.style.symbols ? fieldLabel(it, base, S.style.symbols, S.fieldLevel || 0) : base) + (badges.length ? ' ' + badges.join('') : '');
-  const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize: st.fontSize || 13 }, st.fontSize || 13);
-  graph.mergeNodeAttributes(id, { size: Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2), color: st.color, shape: 'square', image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
+  const fontSize = drawn?.fontSize || st.fontSize || 13;
+  const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize }, fontSize);
+  graph.mergeNodeAttributes(id, { size: Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2), color: drawn?.color || st.color, shape: drawn?.shape || 'square', image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
     label: blockLabel, nodeType: it.type || '',
-    labelSize: st.fontSize || 14,
+    labelSize: fontSize,
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
   if (S.enc && (S.enc.size || S.enc.color)) CL.encodeNode(id); // algorithm results mapped to size / colour (SPEC §23.5)
@@ -122,7 +127,8 @@ function edgeLabelText(it, st) {
 function restyleEdge(id) {
   if (!graph.hasEdge(id)) return;
   const it = graph.getEdgeAttribute(id, 'item'), st = S.style.linkStyle(it);
-  graph.mergeEdgeAttributes(id, { size: st.width, color: st.color, head: st.arrow === 'to' || st.arrow === 'both' ? 'arrow' : 'none', tail: st.arrow === 'both' ? 'arrow' : 'none',
+  const drawn = edgeTemplateFor(S.designer, it.type);
+  graph.mergeEdgeAttributes(id, { size: st.width, color: drawn?.color || st.color, head: st.arrow === 'to' || st.arrow === 'both' ? 'arrow' : 'none', tail: st.arrow === 'both' ? 'arrow' : 'none',
     dashed: st.dash === 'dashed' || st.dash === 'dotted', label: edgeLabelText(it, st), path: edgePathName(),
     labelColor: S.style.colors.text, labelSize: 11, labelPosition: 'over', labelBackgroundColor: S.style.colors.labelBg, labelBackgroundPadding: 3 });
   if (S.enc?.edge) CL.encodeEdge(id);
@@ -285,10 +291,10 @@ function createRenderer() {
   // when it rests (right-click / hover on links still works whenever the view is still) (SPEC §23.8)
   { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting('enableEdgeEvents', true), 250); }); }
   renderer.getCamera().on('updated', scheduleLabelPlan);
-  renderer.on('enterNode', ({ node }) => { S.hovered = node; scheduleLabelPlan(); });
-  renderer.on('leaveNode', () => { S.hovered = null; scheduleLabelPlan(); });
-  renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; scheduleLabelPlan(); });
-  renderer.on('leaveEdge', () => { S.hoveredEdge = null; scheduleLabelPlan(); });
+  renderer.on('enterNode', ({ node }) => { S.hovered = node; showDesignerTip(node); scheduleLabelPlan(); });
+  renderer.on('leaveNode', () => { S.hovered = null; hideDesignerTip(); scheduleLabelPlan(); });
+  renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
+  renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey));
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
@@ -330,6 +336,7 @@ function nodeHidden(id) {
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
   if (S.er.view !== 'all') { const isEnt = it.type === 'Entity' && String(id).startsWith('er:'); if (S.er.view === 'records' ? isEnt : (!isEnt && S.er.recEntity.has(id))) return true; }
   if (S.where.length && !S.where.every(w => whereOk(w, it))) return true;
+  if (!designerAllows(S.designer, it, id)) return true;
   if (S.nbSet && !S.nbSet.has(id)) return true;
   for (const set of S.collapsed.values()) if (set.has(id)) return true;
   if (S.timeCut != null) { const t = itemTime(it); if (t != null && t > S.timeCut) return true; }
@@ -648,6 +655,103 @@ function frame(now) {
 // ---------------------------------------------------------------- wiring
 function setTheme(t) { if (S.map.view) { S.map.view.colors = MAP_COLORS[t] || MAP_COLORS.dark; if (S.map.view.basemap === 'offline') S.map.view.setBasemap('offline').then(() => { S.map.dirty = true; lastMapSync = 0; }); else S.map.view.recomputeGrid(); }
   S.theme = t; localStorage.setItem('explore.theme', t); applyStyleConfig(S.styleConfig, false); $('#theme').textContent = t === 'dark' ? '☀ Light' : '☾ Dark'; }
+function saveDesigner() { localStorage.setItem('explore.designer', JSON.stringify(S.designer)); }
+function designerTypes() {
+  const nodes = new Set(), edges = new Set();
+  graph.forEachNode((id, a) => { if (a.item?.type) nodes.add(a.item.type); });
+  graph.forEachEdge((e, a) => { if (a.item?.type) edges.add(a.item.type); });
+  return { nodes: [...nodes].sort(), edges: [...edges].sort() };
+}
+function fillDesignerControls() {
+  const types = designerTypes();
+  const nodeSel = $('#dz-node-type'), edgeSel = $('#dz-edge-type'), filterSel = $('#dz-filter-type'), tagSel = $('#dz-tag-filter');
+  if (!nodeSel) return;
+  nodeSel.innerHTML = types.nodes.map(t => `<option>${t}</option>`).join('');
+  edgeSel.innerHTML = types.edges.map(t => `<option>${t}</option>`).join('');
+  filterSel.innerHTML = `<option value="">All types</option>` + types.nodes.map(t => `<option ${t === S.designer.filterType ? 'selected' : ''}>${t}</option>`).join('');
+  const tags = [...new Set(Object.values(S.designer.tags || {}).flat())].sort();
+  tagSel.innerHTML = `<option value="">All tags</option>` + tags.map(t => `<option ${t === S.designer.tagFilter ? 'selected' : ''}>${t}</option>`).join('');
+  $('#dz-label').value = S.designer.labelTemplate || '{label}';
+  $('#dz-tooltip').value = S.designer.tooltipTemplate || '{label} · {type}';
+}
+function showDesignerTip(id) {
+  const tip = $('#designer-tip');
+  if (!tip || !id) return;
+  const item = graph.hasNode(id) ? graph.getNodeAttribute(id, 'item') : graph.hasEdge(id) ? graph.getEdgeAttribute(id, 'item') : null;
+  const text = formatComputed(S.designer.tooltipTemplate || '{label} · {type}', item);
+  if (!text) { tip.hidden = true; return; }
+  tip.hidden = false;
+  tip.textContent = text;
+  const host = document.querySelector('main').getBoundingClientRect();
+  const node = graph.hasNode(id) ? renderer.getNodeDisplayData(id) : null;
+  const vp = node ? renderer.framedGraphToViewport({ x: node.x, y: node.y }) : { x: 24, y: 24 };
+  tip.style.left = `${Math.max(8, vp.x + 12)}px`;
+  tip.style.top = `${Math.max(8, vp.y + 12)}px`;
+  void host;
+}
+function hideDesignerTip() { const tip = $('#designer-tip'); if (tip) tip.hidden = true; }
+function renderDesignerSide(kind) {
+  const side = $('#designer-side'), body = $('#designer-side-body');
+  if (!side || !body) return;
+  document.body.classList.add('designer-open');
+  side.hidden = false;
+  $('#designer-side-title').textContent = kind === 'tree' ? 'Tree' : kind === 'table' ? 'Table' : 'Chart';
+  const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
+  if (kind === 'table') {
+    body.innerHTML = `<table><thead><tr><th>Name</th><th>Type</th></tr></thead><tbody>${visible.map(id => `<tr><td><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></td><td>${graph.getNodeAttribute(id, 'nodeType') || ''}</td></tr>`).join('')}</tbody></table>`;
+  } else if (kind === 'tree') {
+    const groups = new Map();
+    for (const id of visible) {
+      const type = graph.getNodeAttribute(id, 'nodeType') || graph.getNodeAttribute(id, 'item')?.type || 'Item';
+      if (!groups.has(type)) groups.set(type, []);
+      groups.get(type).push(id);
+    }
+    body.innerHTML = [...groups.entries()].map(([type, ids]) => `<details open><summary>${type} (${ids.length})</summary><ul>${ids.map(id => `<li><button type="button" data-id="${id}">${graph.getNodeAttribute(id, 'label')}</button></li>`).join('')}</ul></details>`).join('');
+  } else {
+    const rows = chartCounts(visible.map(id => graph.getNodeAttribute(id, 'item')));
+    const max = Math.max(1, ...rows.map(r => r[1]));
+    body.innerHTML = rows.map(([type, n]) => `<div class="dz-bar"><span>${type}</span><i style="width:${Math.round(120 * n / max)}px"></i><b>${n}</b></div>`).join('') || '<p class="muted small">Nothing visible.</p>';
+  }
+  for (const b of body.querySelectorAll('button[data-id]')) b.onclick = () => select(b.dataset.id);
+  renderer?.resize?.();
+  scheduleLabelPlan();
+}
+function bindDesigner() {
+  if (!$('#designer-section')) return;
+  fillDesignerControls();
+  $('#dz-apply-template').onclick = () => {
+    const type = $('#dz-node-type').value;
+    if (type) S.designer.templates[type] = { shape: $('#dz-shape').value, fontSize: Number($('#dz-font').value) || 13, color: $('#dz-color').value };
+    const edgeType = $('#dz-edge-type').value;
+    if (edgeType) S.designer.edgeTemplates[edgeType] = { color: $('#dz-edge-color').value };
+    S.designer.labelTemplate = $('#dz-label').value || '{label}';
+    S.designer.tooltipTemplate = $('#dz-tooltip').value || '{label} · {type}';
+    saveDesigner(); restyleAll(); applyVisibility();
+  };
+  $('#dz-filter-type').onchange = e => { S.designer.filterType = e.target.value; saveDesigner(); applyVisibility(); };
+  const applyProp = () => { S.designer.filterProperty = $('#dz-filter-prop').value.trim(); S.designer.filterValue = $('#dz-filter-value').value.trim(); saveDesigner(); applyVisibility(); };
+  $('#dz-filter-prop').onchange = applyProp;
+  $('#dz-filter-value').onchange = applyProp;
+  $('#dz-search').oninput = e => {
+    const q = e.target.value.trim().toLowerCase();
+    S.designer.filterProperty = q ? 'label' : '';
+    S.designer.filterValue = q;
+    applyVisibility();
+    if (q) searchView(q);
+  };
+  $('#dz-tag-add').onclick = () => {
+    for (const id of S.selected) S.designer.tags = addTag(S.designer.tags, id, $('#dz-tag').value);
+    saveDesigner(); fillDesignerControls(); applyVisibility();
+  };
+  $('#dz-tag-filter').onchange = e => { S.designer.tagFilter = e.target.value; saveDesigner(); applyVisibility(); };
+  $('#dz-chart').onclick = () => renderDesignerSide('chart');
+  $('#dz-tree').onclick = () => renderDesignerSide('tree');
+  $('#dz-table').onclick = () => {
+    const studioTable = document.querySelector('#x-drawer .dtabs button[data-d="table"]');
+    if (studioTable) studioTable.click();
+    else renderDesignerSide('table');
+  };
+}
 function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
@@ -1946,7 +2050,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   await loadStyle();
   await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  createRenderer(); bind();
+  createRenderer(); bind(); bindDesigner();
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
@@ -1973,6 +2077,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   requestAnimationFrame(() => requestAnimationFrame(() => { S.metrics.firstFrameAt = performance.now(); }));
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
+  fillDesignerControls();
   // Alert history and the model catalog are not needed for the first graph frame.
   requestAnimationFrame(() => {
     installAlerts({ $, toast, ensureMap, setMapMode, mapView: () => S.map.view, send: sendJson });

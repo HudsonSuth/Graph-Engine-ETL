@@ -10,6 +10,13 @@ aside { overflow: auto; background: var(--panel); padding: 8px 12px; }
 #left { grid-area: l; border-right: 1px solid var(--dim); } #right { grid-area: r; border-left: 1px solid var(--dim); }
 main { grid-area: m; position: relative; min-width: 0; }
 #canvas { position: absolute; inset: 8px; outline: 1px solid var(--muted); outline-offset: 0; background: var(--background); }
+body.designer-open #canvas, body.designer-open #edge-label-layer { right: 228px; }
+#designer-side { position: absolute; top: 8px; right: 8px; bottom: 8px; width: 212px; overflow: auto; background: var(--panel); border: 1px solid var(--dim); padding: 8px; z-index: 3; }
+#designer-side h2 { margin: 0 0 8px; font-size: 13px; }
+#designer-tip { position: absolute; z-index: 5; max-width: 240px; padding: 4px 6px; background: var(--panel); border: 1px solid var(--dim); pointer-events: none; font-size: 12px; }
+.dz-bar { display: flex; align-items: center; gap: 6px; margin: 3px 0; }
+.dz-bar i { display: block; height: 10px; background: var(--hover); }
+#designer-section label { display: block; margin: 3px 0; }
 #edge-label-layer { position: absolute; inset: 8px; pointer-events: none; z-index: 2; }
 #boot-status { position: absolute; inset: 0; display: grid; place-items: center; z-index: 4; color: var(--muted); background: var(--background); pointer-events: none; }
 body[data-ready="1"] #boot-status { display: none; }
