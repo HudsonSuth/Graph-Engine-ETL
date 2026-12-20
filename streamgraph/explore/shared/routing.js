@@ -140,7 +140,13 @@ export function routeHierarchyBus(source, target, options = {}) {
 export function routeOrthogonal(source, target, options = {}) {
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
-    return routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
+    const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
+    const obstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
+    if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
+    const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+    const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+    if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
+    return plain;
   }
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
@@ -162,9 +168,304 @@ export function routeOrthogonal(source, target, options = {}) {
   return simplify([a, aStub, { x: bStub.x, y: aStub.y }, bStub, b]);
 }
 
+function busShift(edgeType = '') {
+  const kind = String(edgeType).toUpperCase();
+  if (kind.includes('STOCK')) return 7;
+  if (kind.includes('CATEGORY')) return -7;
+  if (kind.includes('CONTAIN')) return 5;
+  return 0;
+}
+function clampBus(y, lo, hi) {
+  const pad = 4;
+  if (hi - lo < pad * 2) return (lo + hi) / 2;
+  return Math.min(hi - pad, Math.max(lo + pad, y));
+}
+function boxCenterY(box) { return box.y + box.h / 2; }
+function boxCenterX(box) { return box.x + box.w / 2; }
+
+function segmentHitsBox(p, q, box, pad = 3) {
+  const x0 = box.x - pad, y0 = box.y - pad, x1 = box.x + box.w + pad, y1 = box.y + box.h + pad;
+  if (Math.abs(p.y - q.y) < 1e-6) {
+    if (p.y <= y0 || p.y >= y1) return false;
+    const lo = Math.min(p.x, q.x), hi = Math.max(p.x, q.x);
+    return hi > x0 && lo < x1;
+  }
+  if (Math.abs(p.x - q.x) < 1e-6) {
+    if (p.x <= x0 || p.x >= x1) return false;
+    const lo = Math.min(p.y, q.y), hi = Math.max(p.y, q.y);
+    return hi > y0 && lo < y1;
+  }
+  return false;
+}
+
+function polylineHitsObstacles(points, obstacles) {
+  for (let i = 1; i < points.length; i++) {
+    for (const box of obstacles) if (segmentHitsBox(points[i - 1], points[i], box)) return true;
+  }
+  return false;
+}
+
+function rowBands(boxes, vertical) {
+  const items = boxes.map(box => ({ box, c: vertical ? boxCenterY(box) : boxCenterX(box), half: vertical ? box.h / 2 : box.w / 2 }));
+  items.sort((a, b) => a.c - b.c);
+  const rows = [];
+  for (const item of items) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(item.c - row.c) <= Math.max(10, item.half)) {
+      row.boxes.push(item.box);
+      row.c = (row.c * (row.boxes.length - 1) + item.c) / row.boxes.length;
+      row.lo = Math.min(row.lo, vertical ? item.box.y : item.box.x);
+      row.hi = Math.max(row.hi, vertical ? item.box.y + item.box.h : item.box.x + item.box.w);
+    } else {
+      rows.push({
+        c: item.c,
+        boxes: [item.box],
+        lo: vertical ? item.box.y : item.box.x,
+        hi: vertical ? item.box.y + item.box.h : item.box.x + item.box.w,
+      });
+    }
+  }
+  return rows;
+}
+
+function nearestRow(rows, box, vertical) {
+  const c = vertical ? boxCenterY(box) : boxCenterX(box);
+  let best = 0, dist = Infinity;
+  rows.forEach((row, i) => { const d = Math.abs(row.c - c); if (d < dist) { dist = d; best = i; } });
+  return best;
+}
+
+function gutterX(rows, from, to, prefer, vertical) {
+  const lo = Math.min(from, to), hi = Math.max(from, to);
+  const candidates = [prefer];
+  for (let i = lo; i <= hi; i++) {
+    const boxes = [...rows[i].boxes].sort((a, b) => (vertical ? a.x - b.x : a.y - b.y));
+    if (!boxes.length) continue;
+    candidates.push((vertical ? boxes[0].x : boxes[0].y) - 16);
+    for (let k = 1; k < boxes.length; k++) {
+      const prev = boxes[k - 1], cur = boxes[k];
+      candidates.push(vertical ? (prev.x + prev.w + cur.x) / 2 : (prev.y + prev.h + cur.y) / 2);
+    }
+    const last = boxes[boxes.length - 1];
+    candidates.push(vertical ? last.x + last.w + 16 : last.y + last.h + 16);
+  }
+  let best = prefer, bestScore = Infinity;
+  for (const x of candidates) {
+    let clear = true;
+    for (let i = lo; i <= hi; i++) {
+      for (const box of rows[i].boxes) {
+        if (vertical) {
+          if (x > box.x - 4 && x < box.x + box.w + 4) clear = false;
+        } else if (x > box.y - 4 && x < box.y + box.h + 4) clear = false;
+      }
+    }
+    const score = Math.abs(x - prefer) + (clear ? 0 : 10000);
+    if (score < bestScore) { bestScore = score; best = x; }
+  }
+  return best;
+}
+
+/**
+ * Orthogonal route that stays in the gaps between rows. A long edge drops into the
+ * channel beside its own row, crosses an intervening row only in a gap between blocks,
+ * and joins the target from the channel beside that row. Adjacent rows keep the shared bus.
+ */
+function sameRowDetour(aBox, bBox, obstacles) {
+  const band = [aBox, bBox, ...obstacles.filter(box => Math.abs(boxCenterY(box) - boxCenterY(aBox)) <= Math.max(aBox.h, box.h))];
+  const lo = Math.min(...band.map(box => box.y));
+  const hi = Math.max(...band.map(box => box.y + box.h));
+  const candidates = [lo - STUB - 6, hi + STUB + 6, lo - STUB - 18, hi + STUB + 18];
+  let best = null, bestHits = Infinity;
+  for (const y of candidates) {
+    const a = { x: boxCenterX(aBox), y: y < boxCenterY(aBox) ? aBox.y : aBox.y + aBox.h, side: y < boxCenterY(aBox) ? 'n' : 's' };
+    const b = { x: boxCenterX(bBox), y: y < boxCenterY(bBox) ? bBox.y : bBox.y + bBox.h, side: y < boxCenterY(bBox) ? 'n' : 's' };
+    const points = simplify([a, { x: a.x, y }, { x: b.x, y }, b]);
+    const hits = obstacles.filter(box => polylineHitsObstacles(points, [box])).length;
+    if (hits < bestHits) { bestHits = hits; best = points; }
+    if (!hits) return points;
+  }
+  return best;
+}
+
+export function routeClearChannel(source, target, options = {}) {
+  const routed = { ...options };
+  if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
+    const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
+    routed.orientation = sameRow ? 'right' : (options.orientation || 'down');
+  }
+  const plain = routeHierarchyBus(source, target, routed);
+  const obstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
+  if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) {
+    return sameRowDetour(aBox, bBox, obstacles) || plain;
+  }
+  const vertical = routed.orientation !== 'left' && routed.orientation !== 'right';
+  const rows = rowBands([aBox, bBox, ...obstacles], vertical);
+  const ai = nearestRow(rows, aBox, vertical), bi = nearestRow(rows, bBox, vertical);
+  if (ai === bi) return sameRowDetour(aBox, bBox, obstacles) || plain;
+  const { a, b } = facingPorts(aBox, bBox, vertical);
+  const aStub = stubFrom(a), bStub = stubFrom(b);
+  const step = bi > ai ? 1 : -1;
+  const next = rows[ai + step];
+  const prevTarget = rows[bi - step];
+  if (!next || !prevTarget) return plain;
+  const shift = busShift(options.edgeType);
+  const busA = clampBus((rows[ai].hi + next.lo) / 2 + shift, rows[ai].hi, next.lo);
+  const busB = clampBus((prevTarget.hi + rows[bi].lo) / 2 + shift, prevTarget.hi, rows[bi].lo);
+  if (Math.abs(bi - ai) === 1) {
+    if (vertical) return simplify([a, aStub, { x: aStub.x, y: busA }, { x: bStub.x, y: busA }, bStub, b]);
+    return simplify([a, aStub, { x: busA, y: aStub.y }, { x: busA, y: bStub.y }, bStub, b]);
+  }
+  const gutter = gutterX(rows, ai + step, bi - step, vertical ? bStub.x : bStub.y, vertical);
+  if (vertical) {
+    return simplify([
+      a, aStub, { x: aStub.x, y: busA }, { x: gutter, y: busA },
+      { x: gutter, y: busB }, { x: bStub.x, y: busB }, bStub, b,
+    ]);
+  }
+  return simplify([
+    a, aStub, { x: busA, y: aStub.y }, { x: busA, y: gutter },
+    { x: busB, y: gutter }, { x: busB, y: bStub.y }, bStub, b,
+  ]);
+}
+
+function orient(a, b, c) {
+  const v = (b.y - a.y) * (c.x - b.x) - (b.x - a.x) * (c.y - b.y);
+  if (Math.abs(v) < 1e-6) return 0;
+  return v > 0 ? 1 : 2;
+}
+function onSeg(a, b, c) {
+  return c.x >= Math.min(a.x, b.x) - 1e-6 && c.x <= Math.max(a.x, b.x) + 1e-6 && c.y >= Math.min(a.y, b.y) - 1e-6 && c.y <= Math.max(a.y, b.y) + 1e-6;
+}
+function interiorCross(p1, q1, p2, q2) {
+  const o1 = orient(p1, q1, p2), o2 = orient(p1, q1, q2), o3 = orient(p2, q2, p1), o4 = orient(p2, q2, q1);
+  if (!(o1 !== o2 && o3 !== o4)) return null;
+  const den = (p1.x - q1.x) * (p2.y - q2.y) - (p1.y - q1.y) * (p2.x - q2.x);
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((p1.x - p2.x) * (p2.y - q2.y) - (p1.y - p2.y) * (p2.x - q2.x)) / den;
+  const u = ((p1.x - p2.x) * (p1.y - q1.y) - (p1.y - p2.y) * (p1.x - q1.x)) / den;
+  const hit = { x: p1.x + t * (q1.x - p1.x), y: p1.y + t * (q1.y - p1.y) };
+  const margin = 3;
+  if (Math.hypot(hit.x - p1.x, hit.y - p1.y) < margin || Math.hypot(hit.x - q1.x, hit.y - q1.y) < margin) return null;
+  if (Math.hypot(hit.x - p2.x, hit.y - p2.y) < margin || Math.hypot(hit.x - q2.x, hit.y - q2.y) < margin) return null;
+  return hit;
+}
+function collinearOverlap(p1, q1, p2, q2) {
+  const horiz = Math.abs(p1.y - q1.y) < 0.8 && Math.abs(p2.y - q2.y) < 0.8 && Math.abs(p1.y - p2.y) < 0.8;
+  const vert = Math.abs(p1.x - q1.x) < 0.8 && Math.abs(p2.x - q2.x) < 0.8 && Math.abs(p1.x - p2.x) < 0.8;
+  if (!horiz && !vert) return 0;
+  if (horiz) return Math.max(0, Math.min(Math.max(p1.x, q1.x), Math.max(p2.x, q2.x)) - Math.max(Math.min(p1.x, q1.x), Math.min(p2.x, q2.x)));
+  return Math.max(0, Math.min(Math.max(p1.y, q1.y), Math.max(p2.y, q2.y)) - Math.max(Math.min(p1.y, q1.y), Math.min(p2.y, q2.y)));
+}
+function shareEndpoint(a, b) {
+  return a.source === b.source || a.source === b.target || a.target === b.source || a.target === b.target;
+}
+
+/**
+ * Count drawn connector crossings.
+ * A crossing is an interior intersection of two segments from different edges.
+ * Collinear overlap is a shared bus when the edges share an endpoint; otherwise it is an overlap.
+ * Endpoint touches, including a drop meeting its bus, are not crossings.
+ */
+export function countDrawnCrossings(routes = []) {
+  let crossings = 0, shallow = 0, overlaps = 0, sharedBuses = 0;
+  for (let i = 0; i < routes.length; i++) {
+    for (let j = i + 1; j < routes.length; j++) {
+      const A = routes[i].points || [], B = routes[j].points || [];
+      for (let s = 1; s < A.length; s++) {
+        for (let t = 1; t < B.length; t++) {
+          const p1 = A[s - 1], q1 = A[s], p2 = B[t - 1], q2 = B[t];
+          const ov = collinearOverlap(p1, q1, p2, q2);
+          if (ov > 6) {
+            if (shareEndpoint(routes[i], routes[j])) sharedBuses++;
+            else overlaps++;
+            continue;
+          }
+          const hit = interiorCross(p1, q1, p2, q2);
+          if (!hit) continue;
+          crossings++;
+          const ang = Math.abs(Math.atan2(q1.y - p1.y, q1.x - p1.x) - Math.atan2(q2.y - p2.y, q2.x - p2.x)) * 180 / Math.PI;
+          const folded = Math.min(ang % 180, 180 - (ang % 180));
+          if (folded < 75) shallow++;
+        }
+      }
+    }
+  }
+  return { crossings, shallow, overlaps, sharedBuses };
+}
+
+/**
+ * Mark a semicircular jump on the horizontal line at every crossing of two separate lines.
+ * Shared buses meet at endpoints or run together, so they are not crossings and get no jump.
+ */
+export function insertCrossingHops(routes = [], hop = 7) {
+  const jumps = routes.map(() => []);
+  if (!ENV_WRONG) {
+    for (let i = 0; i < routes.length; i++) {
+      for (let j = i + 1; j < routes.length; j++) {
+        const A = routes[i].points || [], B = routes[j].points || [];
+        for (let s = 1; s < A.length; s++) {
+          for (let t = 1; t < B.length; t++) {
+            const hit = interiorCross(A[s - 1], A[s], B[t - 1], B[t]);
+            if (!hit) continue;
+            const aHoriz = Math.abs(A[s - 1].y - A[s].y) < 1e-6;
+            const bHoriz = Math.abs(B[t - 1].y - B[t].y) < 1e-6;
+            if (aHoriz === bHoriz) continue;
+            const horiz = aHoriz ? A : B;
+            const seg = aHoriz ? s : t;
+            const owner = aHoriz ? i : j;
+            const a = horiz[seg - 1], b = horiz[seg];
+            const room = Math.min(Math.abs(hit.x - a.x), Math.abs(b.x - hit.x));
+            const radius = Math.max(2.5, Math.min(hop, room - 0.75));
+            if (room < 3) continue;
+            jumps[owner].push({ seg, x: hit.x, y: hit.y, radius });
+          }
+        }
+      }
+    }
+  }
+  return routes.map((route, idx) => ({
+    ...route,
+    points: (route.points || []).map(p => ({ ...p })),
+    jumps: jumps[idx],
+    hops: jumps[idx].length,
+  }));
+}
+
+/** Count jumps attached to routed connectors. */
+export function countCrossingJumps(routes = []) {
+  return routes.reduce((sum, route) => sum + (route.jumps?.length || route.hops || 0), 0);
+}
+
+/** Crossing points of separate lines, used to keep labels off jumps. */
+export function listCrossingPoints(routes = []) {
+  const hits = [];
+  for (let i = 0; i < routes.length; i++) {
+    for (let j = i + 1; j < routes.length; j++) {
+      const A = routes[i].points || [], B = routes[j].points || [];
+      for (let s = 1; s < A.length; s++) {
+        for (let t = 1; t < B.length; t++) {
+          const hit = interiorCross(A[s - 1], A[s], B[t - 1], B[t]);
+          if (hit) hits.push(hit);
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+/** Boxes around crossings and jumps so a label cannot cover the intersection. */
+export function crossingAvoidBoxes(routes = [], radius = 12) {
+  return listCrossingPoints(routes).map(hit => ({ x: hit.x - radius, y: hit.y - radius, w: radius * 2, h: radius * 2 }));
+}
+
 export function routeEdge(source, target, options = {}) {
   const kind = resolveRouting(options.routing, options.layoutKind);
-  if (kind === 'orthogonal' || kind === 'rounded') return routeOrthogonal(source, target, options);
+  if (kind === 'orthogonal' || kind === 'rounded') {
+    return routeOrthogonal(source, target, options);
+  }
   if (kind === 'straight') {
     const a = rimPoint(source, target, options.sourceRadius || 0);
     const b = rimPoint(target, source, options.targetRadius || 0);

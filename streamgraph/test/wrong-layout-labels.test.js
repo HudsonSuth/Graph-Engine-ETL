@@ -27,4 +27,8 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*zoom or drag/);
   assert.match(out, /✖ [^\n]*crowded edge label appears/);
   assert.match(out, /✖ [^\n]*live graph changes/);
+  assert.match(out, /✖ [^\n]*jump and a shared bus/);
+  assert.match(out, /✖ [^\n]*off crossings and jumps/);
+  assert.match(out, /✖ [^\n]*reordering nodes within rows/);
+  assert.match(out, /✖ [^\n]*around a block/);
 });

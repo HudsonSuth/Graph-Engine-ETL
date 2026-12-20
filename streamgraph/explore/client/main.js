@@ -10,6 +10,7 @@ import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
+import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
@@ -246,7 +247,8 @@ function createRenderer() {
         labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C().muted : C().text),
         labelPosition: a => sigmaLabelPosition(a.labelPlanPosition || 'right'),
         // Far-tier names are drawn on the overlay; Sigma still reveals them on hover or selection.
-        labelVisibility: (a, s, g) => (s.isHidden ? 'hidden' : s.isHovered || s.isSelected || (g.hasHighlighted && s.isHighlighted) ? 'visible' : 'hidden'),
+        // Box names are drawn on the overlay, including while the node is hovered or selected.
+        labelVisibility: (a, s) => (s.isHidden ? 'hidden' : 'hidden'),
         visibility: { whenState: 'isHidden', then: 'hidden', else: 'visible' },
         depth: (a, s) => (s.isHovered || s.isSelected || s.isHighlighted ? 'topNodes' : 'nodes'),
         backdropVisibility: (a, s) => (s.isHovered ? 'visible' : 'hidden'),
@@ -297,7 +299,7 @@ function createRenderer() {
   renderer.on('rightClickStage', ({ event }) => { const [x, y] = menuAt(event); CL.stageMenu(x, y); });
   renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); });
   renderer.on('nodeDrag', () => { scheduleLabelPlan(); });
-  renderer.on('nodeDragEnd', ({ allDraggedNodes }) => { if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
+  renderer.on('nodeDragEnd', ({ allDraggedNodes }) => { separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
   if (S.scale) SC.api.rendererChanged();
 }
 
@@ -739,7 +741,7 @@ function applyLabelPlan() {
   graph.forEachEdge((e, a, s, t) => {
     if (renderer.getEdgeState(e).isHidden) return;
     const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
-    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8), sourceBox: A.block, targetBox: B.block });
+    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(A.r, 8), targetRadius: Math.max(B.r, 8), sourceBox: A.block, targetBox: B.block, obstacles: nodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
     if (!a.label) return;
@@ -751,14 +753,17 @@ function applyLabelPlan() {
     if (st.isHighlighted || st.isPath || e === S.hoveredEdge) return true;
     return !!(S.hovered && (s === S.hovered || t === S.hovered));
   });
-  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true });
+  const routed = connectors.map(edge => ({ ...edge, source: graph.source(edge.id), target: graph.target(edge.id) }));
+  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true, avoid: crossingAvoidBoxes(routed, 9) });
   graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
   S.labelPlanDetail = plan;
-  S.connectorPlan = connectors;
+  S.connectorPlan = insertCrossingHops(routed);
+  aimJumpsAwayFromBlocks(S.connectorPlan, nodes);
+  S.crossingCounts = { ...countDrawnCrossings(routed), jumps: countCrossingJumps(S.connectorPlan), labelsOnCrossings: countLabelsOnCrossings(plan, S.connectorPlan) };
   renderer.refresh();
-  drawEdgeLabelOverlay(plan, edges, nodes, connectors);
+  drawEdgeLabelOverlay(plan, edges, nodes, S.connectorPlan);
 }
 function edgeLabelLayer() {
   let cv = document.querySelector('#edge-label-layer');
@@ -795,6 +800,7 @@ function drawConnector(ctx, edge, rounded) {
   if (edge.dashed) ctx.setLineDash([7, 5]);
   ctx.beginPath();
   ctx.moveTo(points[0].x, points[0].y);
+  const jumps = edge.jumps || [];
   if (rounded && points.length > 2) {
     for (let i = 1; i < points.length - 1; i++) {
       const prev = points[i - 1], cur = points[i], next = points[i + 1];
@@ -808,7 +814,20 @@ function drawConnector(ctx, edge, rounded) {
     const last = points[points.length - 1];
     ctx.lineTo(last.x, last.y);
   } else {
-    for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y);
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1], b = points[i];
+      const local = jumps.filter(j => j.seg === i).sort((p, q) => Math.abs(p.x - a.x) - Math.abs(q.x - a.x));
+      if (!local.length || Math.abs(a.y - b.y) > 1e-6) { ctx.lineTo(b.x, b.y); continue; }
+      const dir = b.x >= a.x ? 1 : -1;
+      for (const jump of local) {
+        ctx.lineTo(jump.x - dir * jump.radius, jump.y);
+        // Canvas y grows downward, so the upper semicircle is the counterclockwise arc.
+        const up = jump.up !== false;
+        if (dir > 0) ctx.arc(jump.x, jump.y, jump.radius, Math.PI, 0, up);
+        else ctx.arc(jump.x, jump.y, jump.radius, 0, Math.PI, !up);
+      }
+      ctx.lineTo(b.x, b.y);
+    }
   }
   ctx.stroke();
   if (edge.arrow) drawArrowHead(ctx, points, color);
@@ -843,7 +862,6 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     ctx.fillRect(box.x, box.y, box.w, box.h);
     ctx.strokeRect(box.x + 0.5, box.y + 0.5, box.w - 1, box.h - 1);
     if (!rec.show) continue;
-    if (S.hovered === id || S.selected.has(id)) continue;
     const name = nodeBlockName(n), type = nodeBlockType(n);
     ctx.fillStyle = fg;
     ctx.font = `${rec.fontSize}px system-ui, sans-serif`;
@@ -871,6 +889,67 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     ctx.fillText(e.label, 0, 0);
     ctx.restore();
   }
+}
+/** Move a dragged block off any block it landed on, so names stay readable after the drag. */
+function separateDraggedNodes(ids) {
+  if (!renderer || !ids?.length) return;
+  const origin = renderer.framedGraphToViewport({ x: 0, y: 0 });
+  const unit = renderer.framedGraphToViewport({ x: 1, y: 1 });
+  const sx = unit.x - origin.x || 1, sy = unit.y - origin.y || 1;
+  for (let iter = 0; iter < 8; iter++) {
+    let moved = false;
+    for (const id of ids) {
+      if (!graph.hasNode(id)) continue;
+      const d = renderer.getNodeDisplayData(id); if (!d) continue;
+      const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
+      const box = nodeBlockBox({ id, x: p.x, y: p.y, label: graph.getNodeAttribute(id, 'label'), name: graph.getNodeAttribute(id, 'label'), type: graph.getNodeAttribute(id, 'nodeType') || '', fontSize: graph.getNodeAttribute(id, 'labelSize') || 13 }, graph.getNodeAttribute(id, 'labelSize') || 13);
+      let dx = 0, dy = 0;
+      graph.forEachNode(other => {
+        if (other === id || renderer.getNodeState(other).isHidden) return;
+        const od = renderer.getNodeDisplayData(other); if (!od) return;
+        const op = renderer.framedGraphToViewport({ x: od.x, y: od.y });
+        const ob = nodeBlockBox({ id: other, x: op.x, y: op.y, label: graph.getNodeAttribute(other, 'label'), name: graph.getNodeAttribute(other, 'label'), type: graph.getNodeAttribute(other, 'nodeType') || '', fontSize: graph.getNodeAttribute(other, 'labelSize') || 13 }, graph.getNodeAttribute(other, 'labelSize') || 13);
+        const overlapX = Math.min(box.x + box.w, ob.x + ob.w) - Math.max(box.x, ob.x);
+        const overlapY = Math.min(box.y + box.h, ob.y + ob.h) - Math.max(box.y, ob.y);
+        if (overlapX <= 2 || overlapY <= 2) return;
+        if (overlapX < overlapY) dx += (p.x < op.x ? -1 : 1) * (overlapX + 8);
+        else dy += (p.y < op.y ? -1 : 1) * (overlapY + 8);
+        moved = true;
+      });
+      if (dx || dy) graph.mergeNodeAttributes(id, { x: graph.getNodeAttribute(id, 'x') + dx / sx, y: graph.getNodeAttribute(id, 'y') + dy / sy });
+    }
+    if (!moved) break;
+    renderer.refresh();
+  }
+}
+function aimJumpsAwayFromBlocks(routes, nodes) {
+  for (const route of routes) {
+    for (const jump of route.jumps || []) {
+      const hits = up => nodes.some(n => {
+        const box = n.block; if (!box) return false;
+        const y0 = up ? jump.y - jump.radius : jump.y;
+        const y1 = up ? jump.y : jump.y + jump.radius;
+        return jump.x + jump.radius > box.x && jump.x - jump.radius < box.x + box.w && y1 > box.y && y0 < box.y + box.h;
+      });
+      jump.up = !hits(true) || hits(false);
+    }
+  }
+}
+function countLabelsOnCrossings(plan, routes) {
+  const jumps = routes.flatMap(route => route.jumps || []);
+  let n = 0;
+  for (const rec of plan.edges.values()) {
+    if (!rec.show) continue;
+    const box = rec.box;
+    if (jumps.some(jump => box.x < jump.x + jump.radius && box.x + box.w > jump.x - jump.radius && box.y < jump.y + jump.radius && box.y + box.h > jump.y - jump.radius)) n++;
+  }
+  for (const rec of plan.nodes.values()) {
+    if (!rec.show) continue;
+    const box = rec.block || rec.box;
+    // A jump whose center is inside the block covers the name. A jump just outside the block does not.
+    if (jumps.some(jump => jump.x > box.x && jump.x < box.x + box.w && jump.y > box.y && jump.y < box.y + box.h)) n++;
+  }
+  return n;
 }
 function scheduleLabelPlan() {
   if (labelPlanTimer) return;
