@@ -123,8 +123,8 @@ export function bundledViewportPaths(edges = []) {
     const start = { x: edge.x1, y: edge.y1 };
     const end = { x: edge.x2, y: edge.y2 };
     const join = hubFromSource
-      ? { x: start.x + (hub.x - start.x) * 0.42, y: start.y + (hub.y - start.y) * 0.42 }
-      : { x: end.x + (hub.x - end.x) * 0.42, y: end.y + (hub.y - end.y) * 0.42 };
+      ? { x: start.x + (hub.x - start.x) * 0.72, y: start.y + (hub.y - start.y) * 0.72 }
+      : { x: end.x + (hub.x - end.x) * 0.72, y: end.y + (hub.y - end.y) * 0.72 };
     const bend = { x: (start.x + end.x) / 2 + (join.x - (start.x + end.x) / 2) * 0.85, y: (start.y + end.y) / 2 + (join.y - (start.y + end.y) / 2) * 0.85 };
     paths.set(edge.id, [start, join, bend, end]);
   }
