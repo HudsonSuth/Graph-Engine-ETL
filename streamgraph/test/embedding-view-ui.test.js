@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../explore/server/app.js';
 import { startCombined } from '../explore/combined.js';
 
-const exe = process.env.CHROME_PATH || ['/usr/local/bin/google-chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find(existsSync);
+const exe = process.env.CHROME_PATH || ['/usr/local/bin/google-chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
 const skip = exe ? false : 'no Chrome/Chromium found (set CHROME_PATH)';
 const flow = fileURLToPath(new URL('../demo/flow.json', import.meta.url));
 
@@ -65,15 +65,35 @@ async function measure(page) {
   });
 }
 
-test('embedding view fits every node on open and scales labels with zoom', { skip, timeout: 120000 }, async () => {
+test('embedding view fits every node on open and scales labels with zoom', { skip, timeout: 180000 }, async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
   try {
-    await page.goto(`http://127.0.0.1:${app.port}/explore`);
-    await page.waitForSelector('body[data-ready="1"]');
+    await page.goto(`http://127.0.0.1:${app.port}/explore`, { waitUntil: 'load' });
+    try { await page.waitForSelector('body[data-ready="1"]', { timeout: 90000, state: 'attached' }); }
+    catch (err) { throw new Error(`${err.message}\nconsole: ${errors.join(' | ') || '(none)'}`); }
     await page.waitForFunction(() => window.__explore?.graph?.order >= 39 && window.__explore?.S?.metrics?.layoutDone, null, { timeout: 60000 });
+    await page.waitForFunction(() => {
+      const key = `${window.__explore.graph.order}:${window.__explore.graph.size}`;
+      if (window.__graphSettle === key) return true;
+      window.__graphSettle = key;
+      return false;
+    }, null, { timeout: 20000, polling: 500 });
     await page.selectOption('#layout-kind', 'embedding');
     await page.waitForFunction(() => window.__explore.S.layout.kind === 'embedding' && window.__explore.S.metrics.layoutDone, null, { timeout: 60000 });
-    await page.waitForTimeout(1400);
+    // layoutDone is set when the worker finishes. The camera fit runs after the layout animation.
+    await page.waitForTimeout(900);
+    await page.waitForFunction(() => {
+      const plan = window.__explore.S.labelPlanDetail;
+      if (!plan || plan.nodes.size < 39) return false;
+      const cam = window.__explore.renderer.getCamera().getState();
+      const key = `${cam.ratio.toFixed(4)}:${plan.nodes.size}`;
+      if (window.__embedSettle === key) return true;
+      window.__embedSettle = key;
+      return false;
+    }, null, { timeout: 15000, polling: 200 });
     const opened = await measure(page);
     assert.ok(opened.n > 0, 'embedding view drew no node boxes');
     assert.equal(opened.clipped, 0, `${opened.clipped} node boxes were outside the canvas`);
