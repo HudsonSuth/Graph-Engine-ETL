@@ -7,6 +7,7 @@ import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KI
 import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition, nodeBlockBox } from '../explore/shared/labels.js';
 import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, routeHierarchyBus, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName, countDrawnCrossings, insertCrossingHops, countCrossingJumps, crossingAvoidBoxes, crossingsUnchangedByZoom } from '../explore/shared/routing.js';
 import { reorderRowsByBarycenter } from '../explore/shared/layouts.js';
+import { bundledViewportPaths } from '../explore/shared/bundling.js';
 
 function demoGraph() {
   const nodes = [
@@ -42,6 +43,19 @@ test('hierarchy shortens cross-links so warehouse connectors do not span the who
   assert.ok(q.maxOverDiag < 0.85, `longest hierarchy edge / diagonal ${q.maxOverDiag}`);
   const rain = pos.get('p2'), newark = pos.get('w2');
   assert.ok(Math.hypot(rain.x - newark.x, rain.y - newark.y) < q.diag * 0.85);
+});
+
+test('bundle layout pulls related connectors onto shared paths', () => {
+  const edges = [
+    { id: 'a', x1: 0, y1: 40, x2: 120, y2: 0 },
+    { id: 'b', x1: 0, y1: 40, x2: 120, y2: 40 },
+    { id: 'c', x1: 0, y1: 40, x2: 120, y2: 80 },
+  ];
+  const paths = bundledViewportPaths(edges);
+  const join = id => paths.get(id)[1];
+  const spread = Math.hypot(join('a').x - join('b').x, join('a').y - join('b').y) + Math.hypot(join('b').x - join('c').x, join('b').y - join('c').y);
+  assert.ok(paths.get('a').length > 2, 'bundled connectors stayed straight');
+  assert.ok(spread < 2, 'related connectors did not share a path');
 });
 
 test('every layout kind still returns finite positions', () => {

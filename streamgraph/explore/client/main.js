@@ -12,6 +12,7 @@ import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
+import { bundledViewportPaths } from '../shared/bundling.js';
 import { initialLayoutPlan } from './load-plan.js';
 import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
@@ -869,11 +870,23 @@ function applyLabelPlan() {
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
   const routeById = new Map(routeNodes.map(n => [n.id, n]));
+  const bundleInput = [];
+  if (S.layout.kind === 'bundle') {
+    graph.forEachEdge((e, a, s, t) => {
+      if (renderer.getEdgeState(e).isHidden) return;
+      const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
+      bundleInput.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, group: a.item?.type || a.edgeType || s });
+    });
+  }
+  const bundled = S.layout.kind === 'bundle' ? bundledViewportPaths(bundleInput) : null;
   graph.forEachEdge((e, a, s, t) => {
     if (renderer.getEdgeState(e).isHidden) return;
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
-    const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
-    const points = projectRoute(routed, A.block, B.block, scale);
+    let points = bundled?.get(e);
+    if (!points) {
+      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '' });
+      points = projectRoute(routed, A.block, B.block, scale);
+    }
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
     if (!a.label) return;
@@ -933,7 +946,14 @@ function drawConnector(ctx, edge, rounded) {
   ctx.beginPath();
   ctx.moveTo(points[0].x, points[0].y);
   const jumps = edge.jumps || [];
-  if (rounded && points.length > 2) {
+  if (S.layout.kind === 'bundle' && points.length > 2) {
+    for (let i = 1; i < points.length - 1; i++) {
+      const cur = points[i], next = points[i + 1];
+      ctx.quadraticCurveTo(cur.x, cur.y, (cur.x + next.x) / 2, (cur.y + next.y) / 2);
+    }
+    const last = points[points.length - 1];
+    ctx.lineTo(last.x, last.y);
+  } else if (rounded && points.length > 2) {
     for (let i = 1; i < points.length - 1; i++) {
       const prev = points[i - 1], cur = points[i], next = points[i + 1];
       const d1 = Math.hypot(cur.x - prev.x, cur.y - prev.y) || 1, d2 = Math.hypot(next.x - cur.x, next.y - cur.y) || 1;

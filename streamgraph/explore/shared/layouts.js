@@ -5,7 +5,7 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS } from './routing.js';
 
-export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community'];
+export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
 // 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
@@ -845,7 +845,7 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   const pins = new Set(pinned), fresh = new Set(newIds);
   if (o.incremental && prevMap.size) for (const n of nodes) if (!prevMap.has(n.id)) fresh.add(n.id);
   let pos;
-  if (o.kind === 'force') { for (const s of forceSteps(nodes, links, o, prevMap, pins, fresh)) pos = s.positions; }
+  if (o.kind === 'force' || o.kind === 'bundle') { for (const s of forceSteps(nodes, links, o, prevMap, pins, fresh)) pos = s.positions; }
   else if (o.kind === 'hierarchy') pos = hierarchy(nodes, links, o, pins, prevMap).pos;
   else if (o.kind === 'radial') pos = radial(nodes, links, o);
   else if (o.kind === 'circular') pos = circular(nodes, links, o);
@@ -858,9 +858,9 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   if (layoutWrong) {
     const r = rng(1);
     for (const n of nodes) if (!pins.has(n.id)) pos.set(n.id, { x: (r() - 0.5) * 4000, y: (r() - 0.5) * 4000 });
-  } else if (o.kind === 'force' && pos && !(o.incremental && prevMap.size)) {
+  } else if ((o.kind === 'force' || o.kind === 'bundle') && pos && !(o.incremental && prevMap.size)) {
     spaceAndAlignForce(pos, nodes, links, o, pins);
-  } else if (o.kind === 'force' && pos) {
+  } else if ((o.kind === 'force' || o.kind === 'bundle') && pos) {
     separateNodes(pos, nodes.map(n => n.id), Math.max(2, unit(o) * 0.22), pins);
   }
   for (const id of pins) { const p = prevMap.get(id); if (p && pos.has(id)) pos.set(id, { x: p.x, y: p.y }); }
