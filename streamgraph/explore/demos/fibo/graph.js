@@ -1,5 +1,7 @@
-// FIBO financial demo graph: FIBO EXMP individuals (MIT) plus a small GLEIF LEI slice (CC0).
-// STREAMGRAPH_FIBO=wrong drops ownership links, FIBO types, and license/provenance so the suite can prove those checks.
+// FIBO financial demo graph: FIBO EXMP individuals (MIT), a small GLEIF LEI slice (CC0),
+// and public-domain SEC EDGAR, FDIC BankFind, and FFIEC NIC slices.
+// STREAMGRAPH_FIBO=wrong drops ownership links, FIBO types, license/provenance, and the
+// EDGAR/FDIC/FFIEC sources so the suite can prove those checks.
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +25,8 @@ export const FIBO = Object.freeze({
   ShareIssuer: 'https://spec.edmcouncil.org/fibo/ontology/SEC/Equities/EquityInstruments/ShareIssuer',
   ListedShare: 'https://spec.edmcouncil.org/fibo/ontology/SEC/Equities/EquityInstruments/ListedShare',
   DirectConsolidation: 'https://spec.edmcouncil.org/fibo/ontology/BE/OwnershipAndControl/OwnershipParties/DirectConsolidation',
+  FinancialReport: 'https://spec.edmcouncil.org/fibo/ontology/FND/Accounting/AccountingEquity/Equity',
+  Branch: 'https://spec.edmcouncil.org/fibo/ontology/FBC/FunctionalEntities/FinancialServicesEntities/FinancialServiceProvider',
   hasSubsidiary: 'https://spec.edmcouncil.org/fibo/ontology/BE/OwnershipAndControl/CorporateControl/hasSubsidiary',
   owns: 'https://spec.edmcouncil.org/fibo/ontology/BE/OwnershipAndControl/Ownership/owns',
   isPlayedBy: 'https://www.omg.org/spec/Commons/RolesAndCompositions/isPlayedBy',
@@ -42,7 +46,7 @@ const FUNCTIONAL_TYPES = new Set([
 const IDENTIFIER_TYPES = new Set([
   'LegalEntityIdentifier', 'RegistrationIdentifier', 'RoutingTransitNumber',
   'ResearchStatisticsSupervisionDiscountIdentifier', 'FinancialInstrumentGlobalIdentifier',
-  'FinancialInstrumentShortName', 'TickerSymbol',
+  'FinancialInstrumentShortName', 'TickerSymbol', 'FDICCertificateNumber',
 ]);
 const OWNERSHIP_TYPES = new Set(['DirectConsolidation', 'Ownership', 'MajorityOwnership', 'WhollyOwnedSubsidiary']);
 const SECURITY_TYPES = new Set([
@@ -62,9 +66,10 @@ function sourceOf(manifest, id) {
 
 function provenance(manifest, sourceId, nativeId, file) {
   const src = sourceOf(manifest, sourceId);
+  const fileUrl = file && src.fileUrls ? src.fileUrls[file] : '';
   return {
     source: sourceId,
-    url: src.url || '',
+    url: fileUrl || src.url || '',
     license: src.license || '',
     retrieved: src.retrieved || manifest.retrieved || '',
     nativeId: String(nativeId),
@@ -87,7 +92,7 @@ function stamp(manifest, sourceId, nativeId, file) {
 
 function pickFiboType(typeNames, fallback) {
   if (FIBO_WRONG()) return { fiboType: '', fiboIri: '' };
-  const preferred = typeNames.find(n => LEGAL_TYPES.has(n) || FUNCTIONAL_TYPES.has(n) || IDENTIFIER_TYPES.has(n) || OWNERSHIP_TYPES.has(n) || SECURITY_TYPES.has(n));
+  const preferred = typeNames.find(n => LEGAL_TYPES.has(n) || FUNCTIONAL_TYPES.has(n) || IDENTIFIER_TYPES.has(n) || OWNERSHIP_TYPES.has(n) || SECURITY_TYPES.has(n) || n === 'FinancialReport' || n === 'Branch');
   const name = preferred || typeNames[0] || fallback;
   return { fiboType: name, fiboIri: FIBO[name] || '' };
 }
@@ -112,6 +117,7 @@ function schemeOf(ind) {
     case 'FinancialInstrumentGlobalIdentifier': return 'figi';
     case 'FinancialInstrumentShortName': return 'fisn';
     case 'TickerSymbol': return 'ticker';
+    case 'FDICCertificateNumber': return 'fdic';
     default: return t ? t.toLowerCase() : 'id';
   }
 }
@@ -133,13 +139,26 @@ function addNode(nodes, node) {
     prev.props.fiboType = node.props.fiboType;
     prev.props.fiboIri = node.props.fiboIri;
   }
+  for (const key of ['assets', 'liabilities', 'equity', 'deposits', 'netIncome', 'revenues', 'reportDate', 'cik', 'rssd', 'fdicCert']) {
+    if (prev.props[key] == null && node.props[key] != null) prev.props[key] = node.props[key];
+  }
   return prev;
 }
 
 function addEdge(edges, seen, type, from, to, props) {
   if (!from || !to || from === to) return;
   const id = `${from}-[${type}]->${to}`;
-  if (seen.has(id)) return;
+  if (seen.has(id)) {
+    const prev = edges.find(e => e.id === id);
+    if (prev && props?.provenance) {
+      const have = prev.props.provenance || [];
+      for (const p of props.provenance) {
+        if (!have.some(x => x.source === p.source && x.nativeId === p.nativeId)) have.push(p);
+      }
+      prev.props.provenance = have;
+    }
+    return;
+  }
   seen.add(id);
   edges.push({ id, type, from, to, props });
 }
@@ -160,6 +179,358 @@ function loadFiboIndividuals() {
 
 function loadGleif() {
   return JSON.parse(readFileSync(join(FIXTURES, 'gleif', 'bundle.json'), 'utf8'));
+}
+
+function loadJson(rel) {
+  return JSON.parse(readFileSync(join(FIXTURES, rel), 'utf8'));
+}
+
+function addProvenance(node, manifest, sourceId, nativeId, file) {
+  if (!node || FIBO_WRONG()) return;
+  const p = provenance(manifest, sourceId, nativeId, file);
+  const have = node.props.provenance || [];
+  if (!have.some(x => x.source === p.source && x.nativeId === p.nativeId)) have.push(p);
+  node.props.provenance = have;
+}
+
+function identifierTargets(nodes, links, scheme, value) {
+  const want = String(value);
+  const schemes = scheme === 'fdic' ? new Set(['fdic', 'fdiccertificatenumber']) : new Set([scheme]);
+  const hits = [];
+  for (const n of nodes.values()) {
+    if (n.label !== 'Identifier' || !schemes.has(n.props.scheme) || String(n.props.value) !== want) continue;
+    for (const link of links) {
+      if (link.type === 'identifies' && link.from === n.id) hits.push(link.to);
+    }
+  }
+  return hits;
+}
+
+function legalEntityId(nodes, links, id) {
+  const node = nodes.get(id);
+  if (!node) return null;
+  if (node.label === 'LegalEntity') return id;
+  if (node.label === 'FunctionalEntity') {
+    const played = links.find(l => l.type === 'played_by' && l.from === id);
+    return played?.to || null;
+  }
+  if (node.label === 'Security') {
+    const issued = links.find(l => l.type === 'issued_by' && l.from === id);
+    return issued ? legalEntityId(nodes, links, issued.to) : null;
+  }
+  return null;
+}
+
+function functionalEntityId(nodes, links, id) {
+  const node = nodes.get(id);
+  if (!node) return null;
+  if (node.label === 'FunctionalEntity') return id;
+  if (node.label === 'LegalEntity') {
+    const played = links.find(l => l.type === 'played_by' && l.to === id);
+    return played?.from || null;
+  }
+  return null;
+}
+
+function resolveByIdentifier(nodes, links, scheme, value) {
+  const targets = identifierTargets(nodes, links, scheme, value);
+  const functional = targets.map(id => functionalEntityId(nodes, links, id)).find(Boolean) || null;
+  const legal = targets.map(id => legalEntityId(nodes, links, id)).find(Boolean) || null;
+  return { targets, functional, legal, any: legal || functional || targets[0] || null };
+}
+
+function normalizeName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function resolveEdgarEntity(nodes, links, individuals, submissions) {
+  if (submissions.lei) {
+    const hit = resolveByIdentifier(nodes, links, 'lei', submissions.lei);
+    if (hit.legal) return hit;
+  }
+  const byIri = new Map(individuals.map(ind => [ind.iri, ind]));
+  for (const ticker of submissions.tickers || []) {
+    const ident = individuals.find(ind => ind.typeNames.includes('TickerSymbol') && ind.tag === ticker);
+    if (!ident) continue;
+    for (const target of ident.identifies) {
+      const listed = byIri.get(target);
+      const shareIris = listed?.lists?.length ? listed.lists : [target];
+      for (const shareIri of shareIris) {
+        const share = byIri.get(shareIri);
+        for (const issuerIri of share?.issuedBy || []) {
+          const issuerKey = issuerIri.split(/[/#]/).pop();
+          const issuerId = [...nodes.values()].find(n => n.key === issuerKey)?.id;
+          if (!issuerId) continue;
+          const legal = legalEntityId(nodes, links, issuerId);
+          const functional = functionalEntityId(nodes, links, issuerId);
+          if (legal) return { targets: [issuerId], functional, legal, any: legal };
+        }
+      }
+    }
+    const hit = resolveByIdentifier(nodes, links, 'ticker', ticker);
+    if (hit.legal) return hit;
+  }
+  const want = normalizeName(submissions.name);
+  const named = [...nodes.values()].find(n => n.label === 'LegalEntity' && (normalizeName(n.props.legalName) === want || normalizeName(n.props.name) === want));
+  if (named) return { targets: [named.id], functional: functionalEntityId(nodes, links, named.id), legal: named.id, any: named.id };
+  return { targets: [], functional: null, legal: null, any: null };
+}
+
+function factValue(facts, concept) {
+  const rows = facts?.facts?.['us-gaap']?.[concept]?.units?.USD || [];
+  return rows[0] || null;
+}
+
+function ensureIdentifier(nodes, links, seen, manifest, { scheme, value, fiboType, sourceId, nativeId, file, targetId }) {
+  const existing = [...nodes.values()].find(n => n.label === 'Identifier' && n.props.scheme === scheme && String(n.props.value) === String(value));
+  const identId = existing?.id || nodeId('Identifier', `${scheme}:${value}`);
+  if (!existing) {
+    const types = pickFiboType([fiboType], fiboType);
+    addNode(nodes, {
+      id: identId, label: 'Identifier', key: `${scheme}:${value}`,
+      props: {
+        name: `${scheme.toUpperCase()} ${value}`,
+        scheme,
+        value: String(value),
+        fiboType: types.fiboType || fiboType,
+        fiboIri: types.fiboIri || FIBO[fiboType] || '',
+        nativeIri: nativeId,
+        ...stamp(manifest, sourceId, nativeId, file),
+      },
+    });
+  } else {
+    addProvenance(existing, manifest, sourceId, nativeId, file);
+  }
+  if (targetId) {
+    const edgeProv = stamp(manifest, sourceId, nativeId, file);
+    addEdge(links, seen, 'identifies', identId, targetId, edgeProv);
+    addEdge(links, seen, 'identified_by', targetId, identId, edgeProv);
+  }
+  return identId;
+}
+
+function attachFigures(node, figures) {
+  if (!node) return;
+  for (const [key, value] of Object.entries(figures)) {
+    if (value == null || value === '') continue;
+    if (node.props[key] == null) node.props[key] = value;
+  }
+}
+
+function loadEdgar(nodes, links, seen, manifest, individuals) {
+  const submissions = loadJson('edgar/submissions-CIK0000831001.json');
+  const facts = loadJson('edgar/companyfacts-CIK0000831001.json');
+  const padded = String(submissions.cik || facts.cik || '').padStart(10, '0');
+  const resolved = resolveEdgarEntity(nodes, links, individuals, submissions);
+  const entityId = resolved.legal || resolved.any;
+  if (entityId) {
+    addProvenance(nodes.get(entityId), manifest, 'edgar', padded, 'edgar/submissions-CIK0000831001.json');
+    if (resolved.functional) addProvenance(nodes.get(resolved.functional), manifest, 'edgar', padded, 'edgar/submissions-CIK0000831001.json');
+    ensureIdentifier(nodes, links, seen, manifest, {
+      scheme: 'cik', value: padded, fiboType: 'RegistrationIdentifier',
+      sourceId: 'edgar', nativeId: padded, file: 'edgar/submissions-CIK0000831001.json', targetId: entityId,
+    });
+  }
+  const assets = factValue(facts, 'Assets');
+  const liabilities = factValue(facts, 'Liabilities');
+  const equity = factValue(facts, 'StockholdersEquity');
+  const revenues = factValue(facts, 'Revenues');
+  const netIncome = factValue(facts, 'NetIncomeLoss');
+  const figures = {
+    assets: assets?.val, liabilities: liabilities?.val, equity: equity?.val,
+    revenues: revenues?.val, netIncome: netIncome?.val,
+    reportDate: assets?.end || netIncome?.end || '',
+    cik: padded,
+  };
+  attachFigures(nodes.get(entityId), figures);
+  const key = `edgar:${padded}:${figures.reportDate || 'fy'}`;
+  const stmtId = nodeId('FinancialStatement', key);
+  const types = pickFiboType(['FinancialReport'], 'FinancialReport');
+  addNode(nodes, {
+    id: stmtId, label: 'FinancialStatement', key,
+    props: {
+      name: `${facts.entityName || submissions.name} FY${assets?.fy || ''} 10-K`,
+      form: assets?.form || '10-K',
+      accession: assets?.accn || '',
+      unit: 'USD',
+      ...figures,
+      fiboType: types.fiboType || 'FinancialReport',
+      fiboIri: types.fiboIri || FIBO.FinancialReport,
+      nativeIri: `https://data.sec.gov/api/xbrl/companyfacts/CIK${padded}.json`,
+      ...stamp(manifest, 'edgar', padded, 'edgar/companyfacts-CIK0000831001.json'),
+    },
+  });
+  if (entityId) {
+    const edgeProv = stamp(manifest, 'edgar', padded, 'edgar/companyfacts-CIK0000831001.json');
+    addEdge(links, seen, 'reports', stmtId, entityId, edgeProv);
+    addEdge(links, seen, 'reported_by', entityId, stmtId, edgeProv);
+  }
+  return { cik: padded, entityId, statementId: stmtId };
+}
+
+function loadFdic(nodes, links, seen, manifest) {
+  const bundle = loadJson('fdic/bundle.json');
+  const inst = (bundle.institution?.data || [])[0];
+  if (!inst) return null;
+  const cert = String(inst.CERT);
+  const rssd = String(inst.FED_RSSD || '');
+  let resolved = resolveByIdentifier(nodes, links, 'fdic', cert);
+  if (!resolved.any && rssd) resolved = resolveByIdentifier(nodes, links, 'rssd', rssd);
+  const entityId = resolved.functional || resolved.legal || resolved.any;
+  if (entityId) {
+    addProvenance(nodes.get(entityId), manifest, 'fdic', cert, 'fdic/bundle.json');
+    if (resolved.legal) addProvenance(nodes.get(resolved.legal), manifest, 'fdic', cert, 'fdic/bundle.json');
+    ensureIdentifier(nodes, links, seen, manifest, {
+      scheme: 'fdic', value: cert, fiboType: 'FDICCertificateNumber',
+      sourceId: 'fdic', nativeId: cert, file: 'fdic/bundle.json', targetId: entityId,
+    });
+    if (rssd) {
+      ensureIdentifier(nodes, links, seen, manifest, {
+        scheme: 'rssd', value: rssd, fiboType: 'ResearchStatisticsSupervisionDiscountIdentifier',
+        sourceId: 'fdic', nativeId: rssd, file: 'fdic/bundle.json', targetId: entityId,
+      });
+    }
+  }
+  const fin = (bundle.financials?.data || [])[0] || {};
+  const figures = {
+    assets: fin.ASSET ?? inst.ASSET,
+    liabilities: fin.LIAB,
+    equity: fin.EQ,
+    deposits: fin.DEP ?? inst.DEP,
+    netIncome: fin.NETINC,
+    reportDate: fin.REPDTE || '',
+    fdicCert: cert,
+    rssd,
+  };
+  attachFigures(nodes.get(entityId), figures);
+  if (resolved.legal) attachFigures(nodes.get(resolved.legal), figures);
+  const key = `fdic:${cert}:${figures.reportDate || 'latest'}`;
+  const stmtId = nodeId('FinancialStatement', key);
+  const types = pickFiboType(['FinancialReport'], 'FinancialReport');
+  addNode(nodes, {
+    id: stmtId, label: 'FinancialStatement', key,
+    props: {
+      name: `${inst.NAME} ${figures.reportDate} financials`,
+      unit: bundle.units?.financials || 'USD thousands',
+      ...figures,
+      fiboType: types.fiboType || 'FinancialReport',
+      fiboIri: types.fiboIri || FIBO.FinancialReport,
+      nativeIri: `https://api.fdic.gov/banks/financials?filters=CERT:${cert}`,
+      ...stamp(manifest, 'fdic', `${cert}:${figures.reportDate}`, 'fdic/bundle.json'),
+    },
+  });
+  if (entityId) {
+    const edgeProv = stamp(manifest, 'fdic', cert, 'fdic/bundle.json');
+    addEdge(links, seen, 'reports', stmtId, entityId, edgeProv);
+    addEdge(links, seen, 'reported_by', entityId, stmtId, edgeProv);
+  }
+  const offices = [
+    ...((bundle.locations?.mainOffice?.data) || []),
+    ...((bundle.locations?.branches?.data) || []),
+  ];
+  for (const office of offices) {
+    const branchKey = `fdic:${cert}:${office.UNINUM}`;
+    const branchId = nodeId('Branch', branchKey);
+    const branchTypes = pickFiboType(['Branch'], 'Branch');
+    addNode(nodes, {
+      id: branchId, label: 'Branch', key: branchKey,
+      props: {
+        name: office.OFFNAME || office.NAME,
+        address: office.ADDRESS || '',
+        city: office.CITY || '',
+        state: office.STALP || '',
+        postalCode: office.ZIP || '',
+        mainOffice: Number(office.MAINOFF) === 1,
+        fdicCert: cert,
+        fiboType: branchTypes.fiboType || 'Branch',
+        fiboIri: branchTypes.fiboIri || FIBO.Branch,
+        nativeIri: `https://api.fdic.gov/banks/locations?filters=CERT:${cert}`,
+        ...stamp(manifest, 'fdic', String(office.UNINUM), 'fdic/bundle.json'),
+      },
+    });
+    if (entityId) {
+      const edgeProv = stamp(manifest, 'fdic', String(office.UNINUM), 'fdic/bundle.json');
+      addEdge(links, seen, 'has_branch', entityId, branchId, edgeProv);
+      addEdge(links, seen, 'branch_of', branchId, entityId, edgeProv);
+    }
+  }
+  return { cert, rssd, entityId, statementId: stmtId };
+}
+
+function nicEntity(nodes, links, seen, manifest, row) {
+  const rssd = String(row.RssdId);
+  const resolved = resolveByIdentifier(nodes, links, 'rssd', rssd);
+  if (resolved.legal || resolved.functional) {
+    const id = resolved.legal || resolved.functional;
+    addProvenance(nodes.get(id), manifest, 'ffiec', rssd, 'ffiec/bundle.json');
+    if (resolved.functional && resolved.functional !== id) addProvenance(nodes.get(resolved.functional), manifest, 'ffiec', rssd, 'ffiec/bundle.json');
+    return { rssd, legal: resolved.legal, functional: resolved.functional, id };
+  }
+  const key = `ffiec:${rssd}`;
+  const legalId = nodeId('LegalEntity', key);
+  const types = pickFiboType(['LegalEntity'], 'LegalEntity');
+  addNode(nodes, {
+    id: legalId, label: 'LegalEntity', key,
+    props: {
+      name: row.InstitutionName,
+      legalName: row.InstitutionName,
+      jurisdiction: row.StateOrCountry || '',
+      rssd,
+      fiboType: types.fiboType,
+      fiboIri: types.fiboIri,
+      nativeIri: `https://www.ffiec.gov/npw/Institution/Profile/${rssd}`,
+      ...stamp(manifest, 'ffiec', rssd, 'ffiec/bundle.json'),
+    },
+  });
+  ensureIdentifier(nodes, links, seen, manifest, {
+    scheme: 'rssd', value: rssd, fiboType: 'ResearchStatisticsSupervisionDiscountIdentifier',
+    sourceId: 'ffiec', nativeId: rssd, file: 'ffiec/bundle.json', targetId: legalId,
+  });
+  return { rssd, legal: legalId, functional: null, id: legalId };
+}
+
+function loadFfiec(nodes, links, seen, manifest) {
+  const bundle = loadJson('ffiec/bundle.json');
+  const byRssd = new Map();
+  if (bundle.profile?.lei && bundle.profile?.rssdId) {
+    const leiHit = resolveByIdentifier(nodes, links, 'lei', bundle.profile.lei);
+    if (leiHit.legal) addProvenance(nodes.get(leiHit.legal), manifest, 'ffiec', bundle.profile.rssdId, 'ffiec/bundle.json');
+  }
+  for (const row of bundle.hierarchy || []) {
+    byRssd.set(String(row.RssdId), nicEntity(nodes, links, seen, manifest, row));
+  }
+  if (!FIBO_WRONG()) {
+    for (const row of bundle.hierarchy || []) {
+      if (!row.ParentId) continue;
+      const child = byRssd.get(String(row.RssdId));
+      const parent = byRssd.get(String(row.ParentId));
+      if (!child || !parent) continue;
+      const props = {
+        ...stamp(manifest, 'ffiec', `${row.ParentId}->${row.RssdId}`, 'ffiec/bundle.json'),
+        relationship: 'NIC parent-child',
+      };
+      const parentLegal = parent.legal || parent.id;
+      const childLegal = child.legal || child.id;
+      addEdge(links, seen, 'owns', parentLegal, childLegal, props);
+      addEdge(links, seen, 'has_subsidiary', parent.functional || parentLegal, child.functional || childLegal, props);
+      const ownKey = `ffiec:${row.ParentId}:${row.RssdId}`;
+      const ownId = nodeId('Ownership', ownKey);
+      const types = pickFiboType(['DirectConsolidation'], 'DirectConsolidation');
+      addNode(nodes, {
+        id: ownId, label: 'Ownership', key: ownKey,
+        props: {
+          name: `${row.InstitutionName} ownership`,
+          fiboType: types.fiboType || 'DirectConsolidation',
+          fiboIri: types.fiboIri || FIBO.DirectConsolidation,
+          nativeIri: bundle.hierarchySourceUrl || bundle.profile?.url || '',
+          ...stamp(manifest, 'ffiec', ownKey, 'ffiec/bundle.json'),
+        },
+      });
+      addEdge(links, seen, 'has_owning_entity', ownId, parentLegal, props);
+      addEdge(links, seen, 'has_owned_entity', ownId, childLegal, props);
+    }
+  }
+  return { entities: [...byRssd.values()] };
 }
 
 /** Build the in-memory demo graph description: { nodes, links, meta, validation } */
@@ -293,6 +664,12 @@ export function buildFiboGraph() {
     }
   }
 
+  if (!FIBO_WRONG()) {
+    loadEdgar(nodes, links, seen, manifest, individuals);
+    loadFdic(nodes, links, seen, manifest);
+    loadFfiec(nodes, links, seen, manifest);
+  }
+
   const kept = [];
   for (const link of links) {
     if (nodes.has(link.from) && nodes.has(link.to)) kept.push(link);
@@ -340,6 +717,8 @@ export function classIriFor(label) {
     case 'Identifier': return FIBO.LegalEntityIdentifier;
     case 'Ownership': return FIBO.DirectConsolidation;
     case 'Security': return FIBO.ListedShare;
+    case 'FinancialStatement': return FIBO.FinancialReport;
+    case 'Branch': return FIBO.Branch;
     default:
       return undefined;
   }
@@ -356,6 +735,11 @@ export function relIrisFor(type) {
     case 'has_owning_entity':
     case 'has_owned_entity':
       return [FIBO.owns];
+    case 'reports':
+    case 'reported_by':
+    case 'has_branch':
+    case 'branch_of':
+      return [];
     default:
       return [];
   }

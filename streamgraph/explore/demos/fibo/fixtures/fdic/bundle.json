@@ -1,0 +1,130 @@
+{
+  "institution": {
+    "meta": {
+      "total": 1,
+      "index": {
+        "name": "institutions_20261218100007",
+        "createTimestamp": "2026-12-18T12:55:37Z"
+      },
+      "filters": "CERT:7213"
+    },
+    "data": [
+      {
+        "ZIP": "57108",
+        "REGAGNT": "OCC",
+        "ACTIVE": 1,
+        "BKCLASS": "N",
+        "FED_RSSD": "476810",
+        "STNAME": "South Dakota",
+        "ASSET": 2018870000,
+        "OFFICES": 955,
+        "INSDATE": "01/01/1934",
+        "DEP": 1579170000,
+        "NAME": "Citibank, National Association",
+        "CHARTER": "1461",
+        "CITY": "Sioux Falls",
+        "ADDRESS": "5800 S Corporate Pl",
+        "WEBADDR": "www.citibank.com",
+        "CERT": 7213,
+        "STALP": "SD",
+        "ESTYMD": "06/16/1812",
+        "ID": "7213"
+      }
+    ]
+  },
+  "financials": {
+    "meta": {
+      "total": 171,
+      "index": {
+        "name": "risview_20261119164126",
+        "createTimestamp": "2026-11-19T16:41:28Z"
+      },
+      "filters": "CERT:7213"
+    },
+    "data": [
+      {
+        "ROA": 1.0622982243131711,
+        "REPDTE": "20260930",
+        "RSSDID": 476810,
+        "ROE": 11.99,
+        "ASSET": 2018870000,
+        "CERT": 7213,
+        "NETINC": 15467000,
+        "EQ": 169027000,
+        "LIAB": 1849038000,
+        "DEP": 1579170000,
+        "ID": "7213_20260930"
+      }
+    ]
+  },
+  "locations": {
+    "mainOffice": {
+      "meta": {
+        "total": 1,
+        "index": {
+          "name": "locations_20261218100007",
+          "createTimestamp": "2026-12-18T12:44:42Z"
+        },
+        "filters": "CERT:7213 AND MAINOFF:1"
+      },
+      "data": [
+        {
+          "ZIP": "57108",
+          "SERVTYPE": 11,
+          "MAINOFF": 1,
+          "OFFNAME": "Citibank, National Association",
+          "CITY": "Sioux Falls",
+          "ADDRESS": "5800 S Corporate Pl",
+          "CERT": "7213",
+          "STALP": "SD",
+          "NAME": "Citibank, National Association",
+          "UNINUM": 4759,
+          "ID": "4759"
+        }
+      ]
+    },
+    "branches": {
+      "meta": {
+        "total": 954,
+        "index": {
+          "name": "locations_20261218100007",
+          "createTimestamp": "2026-12-18T12:44:42Z"
+        },
+        "filters": "CERT:7213 AND MAINOFF:0"
+      },
+      "data": [
+        {
+          "ZIP": "33146",
+          "SERVTYPE": 11,
+          "MAINOFF": 0,
+          "OFFNAME": "CORAL GABLES BRANCH",
+          "CITY": "Coral Gables",
+          "ADDRESS": "1190 S Dixie Hwy",
+          "CERT": "7213",
+          "STALP": "FL",
+          "NAME": "Citibank, National Association",
+          "UNINUM": 12561,
+          "ID": "12561"
+        },
+        {
+          "ZIP": "57108",
+          "SERVTYPE": 11,
+          "MAINOFF": 0,
+          "OFFNAME": "SIOUX FALLS BRANCH",
+          "CITY": "Sioux Falls",
+          "ADDRESS": "5800 S Corporate Pl",
+          "CERT": "7213",
+          "STALP": "SD",
+          "NAME": "Citibank, National Association",
+          "UNINUM": 16378,
+          "ID": "16378"
+        }
+      ]
+    }
+  },
+  "units": {
+    "financials": "USD thousands, FDIC BankFind / SDI",
+    "institution.ASSET": "USD thousands",
+    "institution.DEP": "USD thousands"
+  }
+}

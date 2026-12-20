@@ -1,0 +1,50 @@
+{
+  "cik": "0000831001",
+  "name": "CITIGROUP INC",
+  "tickers": [
+    "C",
+    "C-PN",
+    "C-PR",
+    "DWTS",
+    "UWTU"
+  ],
+  "exchanges": [
+    "NYSE",
+    "NYSE",
+    "NYSE",
+    "NYSE",
+    "NYSE"
+  ],
+  "ein": "521568099",
+  "lei": null,
+  "sic": "6021",
+  "sicDescription": "National Commercial Banks",
+  "stateOfIncorporation": "DE",
+  "fiscalYearEnd": "1231",
+  "entityType": "operating",
+  "category": "Large accelerated filer",
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0000950103-26-019544",
+        "0001918704-26-039655"
+      ],
+      "filingDate": [
+        "2026-12-18",
+        "2026-12-18"
+      ],
+      "reportDate": [
+        "",
+        ""
+      ],
+      "form": [
+        "FWP",
+        "424B2"
+      ],
+      "primaryDocument": [
+        "dp258880_fwp-us27t8688d.htm",
+        "form424b2.htm"
+      ]
+    }
+  }
+}

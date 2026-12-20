@@ -21,16 +21,20 @@
   "FunctionalEntity": 1,
   "Ownership": 2,
   "Security": 3,
-  "Identifier": 4
+  "FinancialStatement": 4,
+  "Branch": 5,
+  "Identifier": 6
  },
  "legend": {
-  "title": "FIBO financial demo (FIBO EXMP MIT + GLEIF CC0)"
+  "title": "FIBO financial demo (FIBO EXMP MIT + GLEIF CC0 + EDGAR/FDIC/FFIEC public domain)"
  },
  "nodeTypes": {
   "LegalEntity": { "color": "#4C8DFF", "size": 9 },
   "FunctionalEntity": { "color": "#7C5CFF", "size": 8 },
   "Ownership": { "color": "#E0A100", "size": 7 },
   "Security": { "color": "#2BB673", "size": 7 },
+  "FinancialStatement": { "color": "#F472B6", "size": 7 },
+  "Branch": { "color": "#38BDF8", "size": 6 },
   "Identifier": { "color": "#D0D5DD", "size": 5 }
  },
  "linkTypes": {
@@ -39,6 +43,10 @@
   "identified_by": { "color": "#94A3B8" },
   "identifies": { "color": "#94A3B8" },
   "played_by": { "color": "#7C5CFF" },
-  "issued_by": { "color": "#2BB673" }
+  "issued_by": { "color": "#2BB673" },
+  "reports": { "color": "#F472B6" },
+  "reported_by": { "color": "#F472B6" },
+  "has_branch": { "color": "#38BDF8" },
+  "branch_of": { "color": "#38BDF8" }
  }
 }

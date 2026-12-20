@@ -43,7 +43,7 @@ There is no dataset branch and no transaction around a whole flow. A flow can st
 
 ### 2. Ontology
 
-Four versioned TBoxes live in `ontology/`: maritime, shop, sanctions, and fibo (`version` is semver). `src/shacl/` compiles `$defs` to SHACL with `rdf-validate-shacl` and checks `x-edges` for relationship domain and range. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX`, or from the server `tbox` option. A graph with no TBox mapped is not checked.
+Four versioned TBoxes live in `ontology/`: maritime, shop, sanctions, and fibo (`version` is semver). The FIBO TBox is `1.1.0` and covers the EDGAR, FDIC, and FFIEC slices added to that demo. `src/shacl/` compiles `$defs` to SHACL with `rdf-validate-shacl` and checks `x-edges` for relationship domain and range. Ingest selects a TBox from the flow name (`retail-knowledge-graph` selects shop), from `STREAMGRAPH_TBOX`, or from the server `tbox` option. A graph with no TBox mapped is not checked.
 
 Modes are `off`, `warn` (the default), and `strict`. `enforce` is `strict`. In `warn` the write proceeds and the violation is kept. In `strict` the node or edge is not written. `GET /api/shacl` on the existing server returns the report. `node src/shacl/report.js --demo shop` prints a strict audit and does not listen.
 

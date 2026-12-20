@@ -65,12 +65,80 @@ test('loaded nodes map to FIBO types and keep license provenance', () => {
   assert.ok(manifest.sources.every(s => s.license && s.url && s.retrieved));
   assert.equal(manifest.sources.find(s => s.id === 'fibo').license, 'MIT');
   assert.equal(manifest.sources.find(s => s.id === 'gleif').license, 'CC0 1.0');
+  for (const id of ['edgar', 'fdic', 'ffiec']) {
+    const src = manifest.sources.find(s => s.id === id);
+    assert.ok(src, `${id} is missing from the manifest`);
+    assert.match(src.license, /public domain/i);
+    assert.ok(src.url);
+    assert.ok(src.retrieved);
+    assert.ok(Array.isArray(src.files) && src.files.length);
+    for (const file of src.files) assert.ok(src.fileUrls?.[file], `${id} file ${file} is missing an exact source URL`);
+  }
+});
+
+test('SEC EDGAR source loads, joins to Citigroup, and keeps license provenance', () => {
+  const g = buildFiboGraph();
+  const stmt = g.nodes.find(n => n.label === 'FinancialStatement' && n.props.source === 'edgar');
+  assert.ok(stmt, 'EDGAR financial statement node is missing');
+  assert.equal(stmt.props.assets, 2657202000000);
+  assert.equal(stmt.props.liabilities, 2443380000000);
+  assert.equal(stmt.props.netIncome, 14306000000);
+  assert.equal(stmt.props.license, 'US government work, public domain (17 USC 105)');
+  assert.ok(stmt.props.provenance?.some(p => p.source === 'edgar' && p.url.includes('companyfacts/CIK0000831001')));
+  const citi = g.nodes.find(n => n.id === CITI);
+  assert.ok(g.links.some(l => l.type === 'reports' && l.from === stmt.id && l.to === CITI), 'EDGAR statement joins to Citigroup');
+  assert.ok(citi.props.provenance.some(p => p.source === 'edgar'), 'Citigroup keeps EDGAR provenance');
+  assert.equal(citi.props.assets, 2657202000000);
+  const cik = g.nodes.find(n => n.label === 'Identifier' && n.props.scheme === 'cik' && n.props.value === '0000831001');
+  assert.ok(cik, 'CIK identifier is loaded');
+  assert.ok(g.links.some(l => l.type === 'identifies' && l.from === cik.id && l.to === CITI));
+});
+
+test('FDIC BankFind source loads, joins to Citibank, and keeps license provenance', () => {
+  const g = buildFiboGraph();
+  const bank = g.nodes.find(n => n.id === 'FunctionalEntity:CitibankNA');
+  assert.ok(bank, 'Citibank functional entity is missing');
+  const stmt = g.nodes.find(n => n.label === 'FinancialStatement' && n.props.source === 'fdic');
+  assert.ok(stmt, 'FDIC financial statement node is missing');
+  assert.equal(stmt.props.assets, 2018870000);
+  assert.equal(stmt.props.deposits, 1579170000);
+  assert.equal(stmt.props.fdicCert, '7213');
+  assert.equal(stmt.props.license, 'US government work, public domain (17 USC 105)');
+  assert.ok(g.links.some(l => l.type === 'reports' && l.from === stmt.id && l.to === bank.id), 'FDIC financials join to Citibank');
+  assert.ok(bank.props.provenance.some(p => p.source === 'fdic' && p.license.includes('public domain')));
+  const branches = g.nodes.filter(n => n.label === 'Branch' && n.props.source === 'fdic');
+  assert.ok(branches.length >= 2, 'FDIC branches are loaded');
+  assert.ok(branches.some(n => n.props.mainOffice === true));
+  assert.ok(g.links.some(l => l.type === 'has_branch' && l.from === bank.id), 'Citibank has FDIC branch links');
+  const cert = g.nodes.find(n => n.label === 'Identifier' && n.props.scheme === 'fdic' && n.props.value === '7213');
+  assert.ok(cert, 'FDIC certificate 7213 remains an identifier');
+});
+
+test('FFIEC NIC source loads, joins holding-company links, and keeps license provenance', () => {
+  const g = buildFiboGraph();
+  const citi = g.nodes.find(n => n.id === CITI);
+  const citicorp = g.nodes.find(n => n.id === CITICORP);
+  const citibank = g.nodes.find(n => n.id === CITIBANK);
+  assert.ok(citi.props.provenance.some(p => p.source === 'ffiec'), 'Citigroup keeps FFIEC provenance');
+  assert.ok(g.links.some(l => l.type === 'owns' && l.from === CITI && l.to === CITICORP), 'NIC Citigroup owns Citicorp');
+  assert.ok(g.links.some(l => l.type === 'owns' && l.from === CITICORP && l.to === CITIBANK), 'NIC Citicorp owns Citibank');
+  const citiOwns = g.links.find(l => l.type === 'owns' && l.from === CITI && l.to === CITICORP);
+  assert.ok(citiOwns.props?.provenance?.some(p => p.source === 'ffiec') || citiOwns.props?.source === 'ffiec', 'Citicorp ownership keeps FFIEC provenance');
+  assert.ok(g.nodes.find(n => n.id === CITICORP).props.provenance.some(p => p.source === 'ffiec'));
+  assert.ok(g.nodes.find(n => n.id === CITIBANK).props.provenance.some(p => p.source === 'ffiec'));
+  const ownership = g.nodes.filter(n => n.label === 'Ownership' && n.props.source === 'ffiec');
+  assert.ok(ownership.length >= 2, 'NIC ownership situations are loaded');
+  assert.ok(ownership.every(n => n.props.fiboType === 'DirectConsolidation' && n.props.license.includes('public domain')));
+  const unmatched = g.nodes.find(n => n.id === 'LegalEntity:ffiec:2816410');
+  assert.ok(unmatched, 'unmatched NIC subsidiary is loaded');
+  assert.equal(unmatched.props.source, 'ffiec');
+  assert.ok(g.links.some(l => l.type === 'owns' && l.from === CITI && l.to === unmatched.id));
 });
 
 test('FIBO TBox SHACL audit reports zero violations on the loaded demo', async () => {
   assert.equal(resolveTbox({ option: 'fibo' }), 'fibo');
   const schema = loadTboxSchema('fibo');
-  assert.equal(schema.version, '1.0.0');
+  assert.equal(schema.version, '1.1.0');
   const { graph } = loadFiboGraphStore();
   await attachShacl(graph, { tbox: 'fibo', mode: 'strict', log: () => {} });
   const violations = await auditGraph(graph, 'fibo');
