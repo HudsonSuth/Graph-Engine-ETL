@@ -18,6 +18,7 @@ import { displayLabel } from '../shared/model.js';
 import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor, formatComputed, templateFor } from '../shared/designer.js';
 import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
 import { communityBoxes } from '../shared/encoding.js';
+import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
 import { DISABLED_MESSAGE, filterOsintByTime, listViewModel, openExternalCard } from '../shared/osint.js';
@@ -298,7 +299,7 @@ function createRenderer() {
   renderer.on('leaveNode', () => { S.hovered = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
-  renderer.on('clickNode', ({ node, event }) => select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey));
+  renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
@@ -306,9 +307,9 @@ function createRenderer() {
   renderer.on('rightClickNode', ({ node, event }) => { const [x, y] = menuAt(event); CL.nodeMenu(node, x, y); });
   renderer.on('rightClickEdge', ({ edge, event }) => { const [x, y] = menuAt(event); CL.edgeMenu(edge, x, y); });
   renderer.on('rightClickStage', ({ event }) => { const [x, y] = menuAt(event); CL.stageMenu(x, y); });
-  renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); });
-  renderer.on('nodeDrag', () => { scheduleLabelPlan(); });
-  renderer.on('nodeDragEnd', ({ allDraggedNodes }) => { separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
+  renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); if (S.layout.kind === 'hyperbolic') S.hyperDrag = { id: node, start: hyperbolicSnapshot() }; });
+  renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); scheduleLabelPlan(); });
+  renderer.on('nodeDragEnd', ({ node, allDraggedNodes }) => { if (S.layout.kind === 'hyperbolic') { if (S.hyperDrag) applyHyperbolicDrag(node); S.hyperDragged = true; S.hyperDrag = null; } else { separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); } if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
   if (S.scale) SC.api.rendererChanged();
 }
 
@@ -421,7 +422,7 @@ function onLayoutMessage({ data: m }) {
     const w = layoutWaiters.splice(0); w.forEach(f => f());
     const fit = S.lastLayoutFull && S.map.mode !== 'map';
     const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
-    setTimeout(() => { if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
+    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
   }
 }
 function runLayout({ full = false } = {}) {
@@ -1094,6 +1095,17 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   if (S.map.mode === 'map') return;
+  if (S.layout.kind === 'hyperbolic' && renderer) {
+    const origin = renderer.graphToViewport({ x: 0, y: 0 });
+    const rim = renderer.graphToViewport({ x: 1, y: 0 });
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(origin.x, origin.y, Math.hypot(rim.x - origin.x, rim.y - origin.y), 0, Math.PI * 2);
+    ctx.strokeStyle = S.style?.colors?.muted || '#94A3B8';
+    ctx.lineWidth = 1.25;
+    ctx.stroke();
+    ctx.restore();
+  }
   const byId = new Map(edges.map(e => [e.id, e]));
   const nodeById = new Map(nodes.map(n => [n.id, n]));
   ctx.textAlign = 'center';
@@ -1207,6 +1219,36 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     ctx.fillText(e.label, 0, 0);
     ctx.restore();
   }
+}
+function hyperbolicSnapshot() {
+  const pos = new Map();
+  graph.forEachNode((id, a) => { if (Number.isFinite(a.x) && Number.isFinite(a.y)) pos.set(id, { x: a.x, y: a.y }); });
+  return pos;
+}
+function applyHyperbolicPositions(pos) {
+  for (const [id, p] of pos) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p.x, y: p.y, placed: true });
+  renderer?.refresh();
+  fitHyperbolicDisk();
+  scheduleLabelPlan();
+}
+/** Keep the Poincaré disk framed after layout or a focus move. Node bounds alone can hide the centre. */
+function fitHyperbolicDisk() {
+  if (!renderer) return;
+  renderer.refresh();
+  const rim = [[1.08, 0], [-1.08, 0], [0, 1.08], [0, -1.08]].map(([x, y]) => renderer.viewportToFramedGraph(renderer.graphToViewport({ x, y })));
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const d of rim) { x0 = Math.min(x0, d.x); x1 = Math.max(x1, d.x); y0 = Math.min(y0, d.y); y1 = Math.max(y1, d.y); }
+  renderer.getCamera().setState({ x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio: Math.max(0.08, Math.max(x1 - x0, y1 - y0) * 1.2), angle: 0 });
+}
+function focusHyperbolicNode(id) {
+  if (!graph.hasNode(id)) return;
+  applyHyperbolicPositions(focusToCentre(hyperbolicSnapshot(), id));
+}
+function applyHyperbolicDrag(id) {
+  const start = S.hyperDrag?.start;
+  if (!start?.has(id)) return;
+  const target = { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') };
+  applyHyperbolicPositions(moveFocus(start, id, target));
 }
 /** Move a dragged block off any block it landed on, so names stay readable after the drag. */
 function separateDraggedNodes(ids) {
@@ -1445,7 +1487,7 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, neighborhood, findPath, pin,
+window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode,
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {

@@ -12,6 +12,7 @@ export function resolveRouting(routing = 'auto', layoutKind = 'force') {
   if (ENV_WRONG) return layoutKind === 'circular' ? 'orthogonal' : 'slope';
   if (routing === 'orthogonal' || routing === 'rounded' || routing === 'straight' || routing === 'slope') return routing;
   if (layoutKind === 'circular') return 'slope';
+  if (layoutKind === 'hyperbolic') return 'straight';
   return 'orthogonal';
 }
 
@@ -19,7 +20,7 @@ export function resolveRouting(routing = 'auto', layoutKind = 'force') {
 export function overlayDrawsConnectors(routing = 'auto', layoutKind = 'force') {
   if (layoutKind === 'bundle') return true;
   const kind = resolveRouting(routing, layoutKind);
-  return kind === 'orthogonal' || kind === 'rounded' || layoutKind === 'circular';
+  return kind === 'orthogonal' || kind === 'rounded' || layoutKind === 'circular' || layoutKind === 'hyperbolic';
 }
 
 function rimPoint(from, to, radius) {
