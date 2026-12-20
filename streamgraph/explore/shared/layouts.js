@@ -3,7 +3,7 @@
 import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
-import { ROUTING_KINDS } from './routing.js';
+import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
@@ -818,7 +818,39 @@ function circular(nodes, links, o) {
       return a < b ? -1 : a > b ? 1 : 0;
     });
     const R = Math.max(u, (ids.length * u * 1.2) / (2 * Math.PI));
-    ids.forEach((id, i) => { const a = (2 * Math.PI * i) / ids.length; pos.set(id, { x: offsetX + R + Math.cos(a) * R, y: Math.sin(a) * R }); });
+    const place = ordered => {
+      ordered.forEach((id, i) => { const a = (2 * Math.PI * i) / ordered.length; pos.set(id, { x: offsetX + R + Math.cos(a) * R, y: Math.sin(a) * R }); });
+    };
+    place(ids);
+    if (!o.wrong && !(typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong') && ids.length <= 80) {
+      const clusters = [];
+      for (const id of ids) {
+        const key = [...(adj.get(id) || [])].sort().join('\u0001');
+        const last = clusters[clusters.length - 1];
+        if (last && last.key === key) last.ids.push(id);
+        else clusters.push({ key, ids: [id] });
+      }
+      const crossingsOf = () => countDrawnCrossings(links.filter(link => pos.has(link.source) && pos.has(link.target)).map((link, i) => ({
+        id: 'e' + i, source: link.source, target: link.target,
+        points: routeEdge(pos.get(link.source), pos.get(link.target), { routing: 'auto', layoutKind: 'circular', sourceRadius: 8, targetRadius: 8, center: { x: offsetX + R, y: 0 } }),
+      }))).crossings;
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 0; i < clusters.length; i++) {
+          const item = clusters[i];
+          const rest = clusters.filter((_, j) => j !== i);
+          let best = crossingsOf(), bestAt = i;
+          for (let at = 0; at <= rest.length; at++) {
+            const trial = rest.slice(0, at).concat([item], rest.slice(at));
+            place(trial.flatMap(cluster => cluster.ids));
+            const next = crossingsOf();
+            if (next < best) { best = next; bestAt = at; }
+          }
+          clusters.splice(i, 1);
+          clusters.splice(bestAt, 0, item);
+          place(clusters.flatMap(cluster => cluster.ids));
+        }
+      }
+    }
     offsetX += 2 * R + u * 3;
   }
   return pos;
