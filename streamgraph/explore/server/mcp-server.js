@@ -162,7 +162,7 @@ export function buildMcpServer(ex, opts = {}) {
     if (!v) return errorResult(`No saved view "${name}". Saved views: ${views().map(x => x.name).join(', ')}`);
     const r = await filterSubgraph({ limit: cfg.maxResults, ...(v.filter || {}) });
     const kind = layout || v.layout?.kind || 'force';
-    const pos = computeLayout({ nodes: r.nodes.map(n => ({ id: n.id, type: n.type, properties: n.properties })), links: r.links.map(l => ({ source: l.fromId, target: l.toId })), options: { ...(v.layout || {}), kind, roots: roots || v.layout?.roots, incremental: false } });
+    const pos = computeLayout({ nodes: r.nodes.map(n => ({ id: n.id, type: n.type, label: n.label, properties: n.properties })), links: r.links.map(l => ({ source: l.fromId, target: l.toId })), options: { ...(v.layout || {}), kind, roots: roots || v.layout?.roots, incremental: false } });
     return text({ view: v.name, layout: kind, nodes: r.nodes.map(n => ({ ...slim(n), x: +pos.get(n.id).x.toFixed(2), y: +pos.get(n.id).y.toFixed(2) })), links: r.links.map(slim), truncated: r.truncated });
   });
 

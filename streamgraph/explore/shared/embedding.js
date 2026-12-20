@@ -1,3 +1,5 @@
+import { nodeBlockBox } from './labels.js';
+
 // Structural embedding for the Explore drawing and, later, the projection view.
 // Each node is described by Jaccard similarity of its closed neighbourhood, then
 // classical multidimensional scaling (Torgerson) projects those distances to 2D.
@@ -123,6 +125,58 @@ export function embedGraph(nodes = [], links = [], { seed = 1234, wrong = WRONG 
   }
   const coords = classicalMds(distance, seed);
   ids.forEach((id, i) => pos.set(id, coords[i]));
+  return pos;
+}
+
+function blockSize(node) {
+  const box = nodeBlockBox({
+    x: 0, y: 0,
+    label: node.label || node.id,
+    name: node.label || node.id,
+    type: node.type || '',
+    fontSize: 13,
+  }, 13);
+  return { w: box.w, h: box.h };
+}
+
+/**
+ * Spread embedded nodes just far enough that their label boxes no longer overlap.
+ * This runs after embedGraph, so the reusable embedding coordinates stay unchanged.
+ */
+export function separateEmbeddingBoxes(pos, nodes, pinned = new Set()) {
+  const byId = new Map(nodes.map(n => [n.id, n]));
+  const size = new Map(nodes.map(n => [n.id, blockSize(n)]));
+  const pad = 8;
+  const order = nodes.map(n => n.id).filter(id => pos.has(id) && !pinned.has(id)).sort((a, b) => {
+    const pa = pos.get(a), pb = pos.get(b);
+    return pa.y - pb.y || pa.x - pb.x || a.localeCompare(b);
+  });
+  const placed = [];
+  const hits = (box, other) => box.x < other.x + other.w + pad && box.x + box.w + pad > other.x && box.y < other.y + other.h + pad && box.y + box.h + pad > other.y;
+  const boxAt = (id, p) => { const s = size.get(id); return { x: p.x - s.w / 2, y: p.y - s.h / 2, w: s.w, h: s.h }; };
+  for (const id of nodes.map(n => n.id).sort()) {
+    if (!pinned.has(id) || !pos.has(id)) continue;
+    placed.push(boxAt(id, pos.get(id)));
+  }
+  for (const id of order) {
+    const origin = pos.get(id);
+    const target = { x: origin.x, y: origin.y };
+    let chosen = target;
+    if (placed.some(other => hits(boxAt(id, target), other))) {
+      let found = false;
+      for (let ring = 1; ring <= 80 && !found; ring++) {
+        const radius = ring * 14;
+        const steps = Math.max(8, ring * 6);
+        for (let step = 0; step < steps; step++) {
+          const angle = (2 * Math.PI * step) / steps;
+          const candidate = { x: target.x + Math.cos(angle) * radius, y: target.y + Math.sin(angle) * radius };
+          if (!placed.some(other => hits(boxAt(id, candidate), other))) { chosen = candidate; found = true; break; }
+        }
+      }
+    }
+    pos.set(id, chosen);
+    placed.push(boxAt(id, chosen));
+  }
   return pos;
 }
 
