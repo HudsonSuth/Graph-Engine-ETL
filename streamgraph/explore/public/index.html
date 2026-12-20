@@ -156,8 +156,25 @@
     <label class="small"><input type="checkbox" id="view-positions"> Save node positions</label>
   </section>
   <section><h2>Style</h2><span id="style-version" class="muted small"></span> <button id="style-edit">Edit style…</button></section>
+  <section id="designer-section"><h2>Designer</h2>
+    <label class="small">Node type <select id="dz-node-type"></select></label>
+    <label class="small">Shape <select id="dz-shape"><option value="square">square</option><option value="circle">circle</option><option value="diamond">diamond</option></select></label>
+    <label class="small">Font <input id="dz-font" type="number" min="11" max="22" value="13" style="width:4.5em"></label>
+    <label class="small">Color <input id="dz-color" type="color" value="#1F5FD1"></label>
+    <label class="small">Link type <select id="dz-edge-type"></select></label>
+    <label class="small">Link color <input id="dz-edge-color" type="color" value="#C2410C"></label>
+    <button id="dz-apply-template" type="button">Apply template</button>
+    <label class="small">Label <input id="dz-label" value="{label}" style="width:9em"></label>
+    <label class="small">Tooltip <input id="dz-tooltip" value="{label} · {type}" style="width:9em"></label>
+    <label class="small">Filter type <select id="dz-filter-type"><option value="">All types</option></select></label>
+    <label class="small">Property <input id="dz-filter-prop" placeholder="status" style="width:6em"> <input id="dz-filter-value" placeholder="contains" style="width:6em"></label>
+    <label class="small">Find <input id="dz-search" type="search" placeholder="name or type" style="width:9em"></label>
+    <label class="small">Tag <input id="dz-tag" placeholder="rush" style="width:6em"> <button id="dz-tag-add" type="button">Tag selection</button></label>
+    <label class="small">Show tag <select id="dz-tag-filter"><option value="">All tags</option></select></label>
+    <div class="row"><button id="dz-chart" type="button">Chart</button><button id="dz-table" type="button">Table</button><button id="dz-tree" type="button">Tree</button></div>
+  </section>
 </aside>
-<main><div id="boot-status" role="status">Loading Explore…</div><div id="canvas"></div><canvas id="edge-label-layer" aria-hidden="true"></canvas><canvas id="lasso-layer" hidden></canvas><div id="map" hidden></div>
+<main><div id="boot-status" role="status">Loading Explore…</div><div id="designer-tip" hidden></div><aside id="designer-side" hidden><h2 id="designer-side-title">Chart</h2><div id="designer-side-body"></div></aside><div id="canvas"></div><canvas id="edge-label-layer" aria-hidden="true"></canvas><canvas id="lasso-layer" hidden></canvas><div id="map" hidden></div>
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
