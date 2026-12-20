@@ -17,6 +17,7 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*readable/);
   assert.match(out, /✖ [^\n]*order labels stay visible/);
   assert.match(out, /✖ [^\n]*orthogonal routing/);
+  assert.match(out, /✖ [^\n]*force default connectors stay orthogonal/);
   assert.match(out, /✖ [^\n]*side slot has room/);
   assert.match(out, /✖ [^\n]*horizontal/);
   assert.match(out, /✖ [^\n]*thin horizontal band/);

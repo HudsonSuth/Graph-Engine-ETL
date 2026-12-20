@@ -4,8 +4,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, layoutQuality, edgeAttachPoints, layoutAspect, LAYOUT_KINDS } from '../explore/shared/layouts.js';
-import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition } from '../explore/shared/labels.js';
-import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, edgePathName } from '../explore/shared/routing.js';
+import { planGraphLabels, labelsAreReadable, countLabelOverlaps, countShownNodeLabels, countShownEdgeLabels, edgeLabelCoversNodeName, edgeLabelAngle, edgeLabelIsHorizontal, edgeLabelCandidates, MIN_LABEL_PX, nodeLabelBox, isFarLabelPosition, nodeBlockBox } from '../explore/shared/labels.js';
+import { resolveRouting, routeEdge, routeSlope, routeOrthogonal, isSlopeRoute, routeIsOrthogonal, routeHasRightAngle, overlayDrawsConnectors, edgePathName } from '../explore/shared/routing.js';
 
 function demoGraph() {
   const nodes = [
@@ -249,6 +249,56 @@ test('edge labels stay visible when the midpoint is blocked but a side slot has 
   });
   assert.equal(blocked.edges.get('short').show, false, 'a label with no free slot stays hidden');
   assert.equal(edgeLabelCoversNodeName(blocked), false);
+});
+
+test('force default connectors stay orthogonal with right-angle turns, and force labels with room stay visible', () => {
+  assert.equal(resolveRouting('auto', 'force'), 'orthogonal');
+  assert.equal(overlayDrawsConnectors('auto', 'force'), true);
+  assert.equal(overlayDrawsConnectors('slope', 'force'), false);
+  const { nodes, links } = demoGraph();
+  const pos = computeLayout({ nodes, links, options: { kind: 'force', incremental: false, seed: 1234 } });
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const n of nodes) { const p = pos.get(n.id); x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+  const scale = 520 / Math.max(1, Math.max(x1 - x0, y1 - y0));
+  const viewNodes = nodes.map(n => {
+    const p = pos.get(n.id);
+    const node = { id: n.id, x: 80 + (p.x - x0) * scale, y: 80 + (p.y - y0) * scale, r: 16, label: n.label, name: n.label, type: n.type, fontSize: 13, priority: 1 };
+    node.block = nodeBlockBox(node, 13);
+    return node;
+  });
+  const byId = new Map(viewNodes.map(n => [n.id, n]));
+  const viewEdges = [];
+  let offset = 0, elbows = 0;
+  for (const [i, l] of links.entries()) {
+    const A = byId.get(l.source), B = byId.get(l.target);
+    const points = routeEdge({ x: A.x, y: A.y }, { x: B.x, y: B.y }, { routing: 'auto', layoutKind: 'force', sourceBox: A.block, targetBox: B.block });
+    assert.equal(routeIsOrthogonal(points), true, `${l.source}->${l.target} left a diagonal force connector`);
+    if (Math.abs(A.x - B.x) > 8 && Math.abs(A.y - B.y) > 8) {
+      offset++;
+      assert.equal(isSlopeRoute(points), false, `${l.source}->${l.target} stayed a diagonal`);
+      if (routeHasRightAngle(points)) elbows++;
+    }
+    viewEdges.push({ id: 'e' + i, x1: A.x, y1: A.y, x2: B.x, y2: B.y, points, label: i % 2 ? 'placed' : 'contains', fontSize: 11 });
+  }
+  assert.ok(offset >= 4, 'demo force layout should have offset connectors');
+  assert.equal(elbows, offset, 'an offset force connector stayed a straight diagonal');
+  const plan = planGraphLabels({ nodes: viewNodes, edges: viewEdges, blocks: true });
+  assert.equal(edgeLabelCoversNodeName(plan), false, 'a shown force edge label covered a node name');
+  assert.equal(countLabelOverlaps(plan), 0);
+  const room = planGraphLabels({
+    nodes: [
+      { id: 'a', x: 60, y: 80, r: 16, label: 'Ada Park', name: 'Ada Park', type: 'Customer', fontSize: 13, priority: 2 },
+      { id: 'b', x: 320, y: 180, r: 16, label: 'Trail Shoe', name: 'Trail Shoe', type: 'Product', fontSize: 13, priority: 1 },
+    ],
+    edges: [{
+      id: 'room', x1: 60, y1: 80, x2: 320, y2: 180, label: 'placed', fontSize: 11,
+      points: routeEdge({ x: 60, y: 80 }, { x: 320, y: 180 }, { routing: 'auto', layoutKind: 'force', sourceBox: nodeBlockBox({ x: 60, y: 80, label: 'Ada Park', name: 'Ada Park', type: 'Customer' }, 13), targetBox: nodeBlockBox({ x: 320, y: 180, label: 'Trail Shoe', name: 'Trail Shoe', type: 'Product' }, 13) }),
+    }],
+    blocks: true,
+  });
+  assert.equal(room.edges.get('room').show, true, 'a force edge label with room stayed hidden');
+  assert.equal(edgeLabelCoversNodeName(room), false, 'the force edge label covered a node name');
+  assert.ok(countShownEdgeLabels(plan) >= 6, `only ${countShownEdgeLabels(plan)} force edge labels showed`);
 });
 
 test('slope routes meet the node rims and stay attached after layout', () => {
