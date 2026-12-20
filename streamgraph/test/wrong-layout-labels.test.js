@@ -15,6 +15,7 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   const out = `${r.stdout}\n${r.stderr}`;
   assert.match(out, /✖ [^\n]*compact/);
   assert.match(out, /✖ [^\n]*bundle layout pulls related connectors/);
+  assert.match(out, /✖ [^\n]*same neighbours next to each other/);
   assert.match(out, /✖ [^\n]*readable/);
   assert.match(out, /✖ [^\n]*order labels stay visible/);
   assert.match(out, /✖ [^\n]*orthogonal routing/);

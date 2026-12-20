@@ -804,10 +804,20 @@ function radial(nodes, links, o) {
 
 function circular(nodes, links, o) {
   const byId = new Map(nodes.map(n => [n.id, n])), u = unit(o), pos = new Map();
-  const groups = o.pack === 'keep' || o.perComponent === false ? [nodes.map(n => n.id)] : components(nodes, adjacency(nodes, links).adj);
+  const { adj } = adjacency(nodes, links);
+  const groups = o.pack === 'keep' || o.perComponent === false ? [nodes.map(n => n.id)] : components(nodes, adj);
   let offsetX = 0;
   for (const g of groups) {
-    const ids = sortIds(g, o, byId), R = Math.max(u, (ids.length * u * 1.2) / (2 * Math.PI));
+    // Nodes that share the same neighbours sit together, so the circle shows clusters.
+    const ids = [...g].sort((a, b) => {
+      const sa = [...(adj.get(a) || [])].sort().join('\u0001');
+      const sb = [...(adj.get(b) || [])].sort().join('\u0001');
+      if (sa !== sb) return sa < sb ? -1 : 1;
+      const ta = String(byId.get(a)?.type || ''), tb = String(byId.get(b)?.type || '');
+      if (ta !== tb) return ta < tb ? -1 : 1;
+      return a < b ? -1 : a > b ? 1 : 0;
+    });
+    const R = Math.max(u, (ids.length * u * 1.2) / (2 * Math.PI));
     ids.forEach((id, i) => { const a = (2 * Math.PI * i) / ids.length; pos.set(id, { x: offsetX + R + Math.cos(a) * R, y: Math.sin(a) * R }); });
     offsetX += 2 * R + u * 3;
   }
