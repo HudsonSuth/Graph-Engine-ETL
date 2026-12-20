@@ -4,6 +4,7 @@
 //  AW4 Jaccard divides by |A|+|B| (no intersection subtracted) AW5 components: isolated nodes join component 0
 //  AW6 degree counts outgoing links only                     AW7 (server) scope "filter" ignores where-conditions
 //  AW8 eigenvector centrality returns degree                 AW9 closeness centrality returns degree
+//  AW10 clustering ignores missing neighbour links           AW11 density uses links / nodes
 import * as real from './algorithms.js';
 export const ALGORITHMS = real.ALGORITHMS, ALGORITHM_NAMES = real.ALGORITHM_NAMES, rngOf = real.rngOf, toCsr = real.toCsr, modularity = real.modularity;
 export const WRONG = true;
@@ -17,6 +18,11 @@ const fns = {
   components: input => { const r = real.components(input); const v = { ...r.values }; const deg = new Set(); for (const l of input.links) { deg.add(l.s); deg.add(l.t); } for (const id of input.nodes) if (!deg.has(id)) v[id] = 0; return { ...r, values: v }; },
   eigenvector: input => real.degree(input),
   closeness: input => real.degree(input),
+  clustering: input => {
+    const r = real.clustering(input);
+    const values = Object.fromEntries(Object.entries(r.values).map(([id, value]) => [id, value > 0 || real.degree(input).values[id] >= 2 ? 1 : 0]));
+    return { ...r, values, density: input.nodes.length ? input.links.length / input.nodes.length : 0 };
+  },
 };
 export function runAlgorithm(name, input, params = {}) {
   const r = real.runAlgorithm(name, input, params);

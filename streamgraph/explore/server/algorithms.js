@@ -47,6 +47,7 @@ export function algoService(ex) {
     const out = { runId, key, algo, level: r.level, kind: r.kind, params: r.params, scope: { ...input.info, filter: scope.kind === 'filter' ? scope : undefined }, values: r.values,
       stats: { ...r.stats, buildMs: tBuild, totalMs: performance.now() - t0 }, top: r.kind === 'categorical' ? [] : top,
       ...(r.count != null ? { count: r.count, sizes: r.sizes?.slice(0, 50) } : {}), ...(r.modularity != null ? { modularity: r.modularity } : {}),
+      ...(r.average != null ? { average: r.average, transitivity: r.transitivity, density: r.density } : {}),
       ...(r.approximate != null ? { approximate: r.approximate, samples: r.samples } : {}), ...(r.path !== undefined ? { path: r.path, distance: r.distance, reachable: r.reachable } : {}),
       ...(r.node != null ? { node: r.node, candidates: r.candidates } : {}), implementation: ALGO_IMPLEMENTATION, at: new Date().toISOString(), graphVersion };
     if (out.level === 'node' && r.kind === 'categorical') out.top = [];

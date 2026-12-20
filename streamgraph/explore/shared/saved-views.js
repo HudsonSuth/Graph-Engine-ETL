@@ -68,7 +68,7 @@ export function normalizeViewState(input, warnings = []) {
   // analysis encodings (SPEC §23.5.4): which algorithm drives size / colour / edge width; re-run on load
   out.analysis = null;
   if (isObj(s.analysis)) {
-    const ALG = new Set(['degree', 'pagerank', 'betweenness', 'louvain', 'leiden', 'components', 'shortest_path', 'jaccard', 'eigenvector', 'closeness']);
+    const ALG = new Set(['degree', 'pagerank', 'betweenness', 'louvain', 'leiden', 'components', 'shortest_path', 'jaccard', 'eigenvector', 'closeness', 'clustering']);
     for (const ch of ['size', 'color', 'edge']) { const a = s.analysis[ch]; if (!isObj(a)) continue; if (!ALG.has(a.algo)) { warnings.push(`analysis.${ch}: unknown algorithm ${a.algo}`); continue; }
       const params = isObj(a.params) ? Object.fromEntries(Object.entries(a.params).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)).slice(0, 20)) : {};
       (out.analysis ||= {})[ch] = { algo: a.algo, params, scope: ['all', 'filter', 'visible', 'selection'].includes(a.scope) ? a.scope : 'all' }; }
