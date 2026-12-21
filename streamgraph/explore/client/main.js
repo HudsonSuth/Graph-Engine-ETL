@@ -12,6 +12,7 @@ import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
+import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
@@ -57,6 +58,8 @@ const S = {
   pinned: new Set(), selected: new Set(), selectedLinks: new Set(), hovered: null, hoveredEdge: null,
   matrixOpen: false, matrixOrder: 'default', matrixModel: null, matrixMarks: null, matrixLayout: null,
   projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
+  flowOpen: false, flowGrouping: 'type', flowProperty: '', flowWeight: 'auto', flowModel: null, flowLayout: null,
+  diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
@@ -127,6 +130,10 @@ function restyleNode(id) {
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
   if (!it.supernode && S.enc && (S.enc.size || S.enc.color || S.enc.opacity || S.enc.border)) CL.encodeNode(id); // algorithm results mapped to size / colour / opacity / border
+  if (S.diffusionColors) {
+    if (S.diffusionColors[id]) graph.mergeNodeAttributes(id, { color: S.diffusionColors[id], borderColor: S.diffusionColors[id] });
+    else graph.mergeNodeAttributes(id, { color: '#C5CAD3', borderColor: '#C5CAD3' });
+  }
 }
 // Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws orthogonal
 // routes: horizontal and vertical segments with right-angle turns. Slope stays in Connectors.
@@ -410,6 +417,7 @@ function applyVisibility() {
   if (S.core) { CL.onVisibilityChanged(); CL.updateScopeBadge(); }
   if (S.matrixOpen) renderMatrixView();
   if (S.projectionOpen) renderProjectionView(projectionApi());
+  if (S.flowOpen) renderFlowView(flowApi());
 }
 function toggleType(type) { S.undo.push({ kind: 'filter', hiddenTypes: new Set(S.hiddenTypes) }); if (S.hiddenTypes.has(type)) S.hiddenTypes.delete(type); else S.hiddenTypes.add(type); applyVisibility(); }
 
@@ -660,6 +668,7 @@ function temporalApi() {
   return {
     S, graph, store, renderer: () => renderer, applyVisibility, onTime, select, selectLink, selectNodes, fitCamera, toast,
     setMatrixOpen, setProjectionOpen: open => projectionApi().setProjectionOpen(open),
+    setFlowOpen: open => setFlowOpen(flowApi(), open),
     timeMin: () => tMin, timeMax: () => tMax,
     applyHighlight, label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
     burstBands, renderEventPlot: () => renderEventPlot(temporalApi()),
@@ -796,16 +805,27 @@ function projectionApi() {
     renderProjectionView: () => renderProjectionView(projectionApi()),
     setProjectionOpen: open => {
       if (open && S.matrixOpen) setMatrixOpen(false);
+      if (open && S.flowOpen) setFlowOpen(flowApi(), false);
       if (open && S.eventsOpen) setEventsOpen(temporalApi(), false);
       if (open && S.historyOpen) setHistoryOpen(temporalApi(), false);
       setProjectionOpen(projectionApi(), open);
     },
   };
 }
+function flowApi() {
+  return {
+    S, graph, get renderer() { return renderer; },
+    select, selectLink, selectNodes, restyleAll, toast,
+    setMatrixOpen, setProjectionOpen: open => projectionApi().setProjectionOpen(open),
+    setEventsOpen: open => setEventsOpen(temporalApi(), open),
+    setHistoryOpen: open => setHistoryOpen(temporalApi(), open),
+  };
+}
 function syncLinkedSelection() {
   if (S.linkedView) renderLinkedView(S.linkedView);
   if (S.matrixOpen) renderMatrixView();
   if (S.projectionOpen) renderProjectionView(projectionApi());
+  if (S.flowOpen) renderFlowView(flowApi());
   const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
   if (side && !side.hidden && title === 'Table') renderDesignerSide('table');
   if (side && !side.hidden && title === 'Tree') showDataTree();
@@ -849,6 +869,7 @@ function setMatrixOpen(open) {
   }
   if (S.matrixOpen && S.eventsOpen) setEventsOpen(temporalApi(), false);
   if (S.matrixOpen && S.historyOpen) setHistoryOpen(temporalApi(), false);
+  if (S.matrixOpen && S.flowOpen) setFlowOpen(flowApi(), false);
   const panel = $('#matrix-view');
   if (panel) panel.hidden = !S.matrixOpen;
   document.body.classList.toggle('matrix-open', S.matrixOpen);
@@ -1169,6 +1190,7 @@ function bind() {
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
   bindMatrixView();
   bindProjectionView(projectionApi());
+  bindFlowView(flowApi());
   bindSupernodes(supernodeApi());
   bindTemporal(temporalApi());
   bindTemporalMetrics(temporalApi());
@@ -1849,6 +1871,8 @@ async function initViews() {
 
 // expose for automated checks (tests / screenshots / benchmarks)
 window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
+  setFlowOpen: open => setFlowOpen(flowApi(), open), renderFlowView: () => renderFlowView(flowApi()),
+  startDiffusion: () => startDiffusion(flowApi()), resetDiffusion: () => resetDiffusion(flowApi()), setDiffusionStep: step => setDiffusionStep(flowApi(), step),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   startPlayback: () => startPlayback(temporalApi()), stopPlayback: () => stopPlayback(temporalApi()), stepPlayback: () => stepPlayback(temporalApi()),

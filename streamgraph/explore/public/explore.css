@@ -5,7 +5,8 @@ body { display: grid; grid-template: "h h h" 46px "l m r" 1fr "f f f" 26px / 230
 header { grid-area: h; display: flex; gap: 8px; align-items: center; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--dim); }
 .brand { color: var(--text); text-decoration: none; font-size: 15px; margin-right: 8px; white-space: nowrap; }
 .spacer { flex: 1; }
-#search { width: 300px; }
+#search { width: 200px; }
+header { overflow-x: auto; }
 aside { overflow: auto; background: var(--panel); padding: 8px 12px; }
 #left { grid-area: l; border-right: 1px solid var(--dim); } #right { grid-area: r; border-left: 1px solid var(--dim); }
 main { grid-area: m; position: relative; min-width: 0; }
@@ -41,6 +42,17 @@ body.history-open #canvas, body.history-open #edge-label-layer, body.history-ope
 #events-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
 #events-note, #history-body { margin: 6px 0 0; }
 #events-burst-note, #paths-temporal-note, #temporal-metrics-note { margin: 6px 0 0; }
+body.flow-open #canvas, body.flow-open #edge-label-layer, body.flow-open #lasso-layer { right: min(54%, 700px); }
+body.designer-open.flow-open #canvas, body.designer-open.flow-open #edge-label-layer { right: min(54%, 700px); }
+#flow-view { position: absolute; top: 8px; right: 8px; bottom: 8px; width: min(52%, 680px); display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--dim); padding: 8px; z-index: 3; }
+#flow-view[hidden] { display: none; }
+.flow-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
+.flow-toolbar strong, .flow-diffusion strong { font-size: 13px; }
+#flow-plot { flex: 1; min-height: 0; background: var(--background); border: 1px solid var(--dim); }
+#flow-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
+#flow-note, #diffusion-summary, #diffusion-doc { margin: 6px 0 0; }
+.flow-diffusion { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--dim); }
+.flow-diffusion .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .temporal-table { width: 100%; border-collapse: collapse; margin: 6px 0; }
 .temporal-table th, .temporal-table td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--dim); font-weight: 400; }
 #history-body { flex: 1; overflow: auto; min-height: 0; }

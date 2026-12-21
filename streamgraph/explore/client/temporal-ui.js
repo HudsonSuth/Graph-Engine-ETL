@@ -114,6 +114,7 @@ function closeOtherViews(api, keep) {
   if (keep !== 'history' && api.S.historyOpen) setHistoryOpen(api, false);
   if (keep !== 'matrix' && api.S.matrixOpen) api.setMatrixOpen?.(false);
   if (keep !== 'projection' && api.S.projectionOpen) api.setProjectionOpen?.(false);
+  if (keep !== 'flow' && api.S.flowOpen) api.setFlowOpen?.(false);
 }
 
 export function setEventsOpen(api, open) {

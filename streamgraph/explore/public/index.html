@@ -21,6 +21,7 @@
   <button type="button" id="view-table" title="Table of visible nodes">Table</button>
   <button type="button" id="view-matrix" title="Adjacency matrix of visible nodes">Matrix</button>
   <button type="button" id="view-projection" title="Embedding projection of visible nodes">Projection</button>
+  <button type="button" id="view-flow" title="Sankey-style flow and diffusion on the visible graph">Flow</button>
   <button type="button" id="view-events" title="Time-aligned plot of nodes and links">Events</button>
   <button type="button" id="view-history" title="Changes over time and compare two times">History</button>
   <button id="theme" aria-label="Toggle theme"></button>
@@ -218,6 +219,30 @@
     </div>
     <div id="projection-plot"><canvas id="projection-canvas" aria-label="Embedding projection"></canvas></div>
     <p id="projection-note" class="muted small"></p>
+  </aside><aside id="flow-view" hidden>
+    <div class="flow-toolbar">
+      <strong>Flow</strong>
+      <label class="small">Layers <select id="flow-grouping" aria-label="Flow layers"><option value="type">Type</option><option value="community">Community</option><option value="property">Property</option></select></label>
+      <label class="small" id="flow-property-wrap" hidden>Property <select id="flow-property" aria-label="Flow grouping property"></select></label>
+      <label class="small">Weight <select id="flow-weight" aria-label="Flow weight"></select></label>
+      <span id="flow-readout" class="muted small">Click a block, band or layer name</span>
+    </div>
+    <div id="flow-plot"><canvas id="flow-canvas" aria-label="Sankey-style flow"></canvas></div>
+    <p id="flow-note" class="muted small"></p>
+    <div class="flow-diffusion">
+      <strong>Diffusion</strong>
+      <div class="row small">
+        <button type="button" id="diffusion-start" title="Run independent cascade from the selected nodes">Start</button>
+        <button type="button" id="diffusion-play" aria-pressed="false">Play</button>
+        <button type="button" id="diffusion-prev" title="Previous step">◀</button>
+        <button type="button" id="diffusion-next" title="Next step">▶</button>
+        <label>Speed <select id="diffusion-speed" aria-label="Diffusion speed"></select></label>
+        <label>Seed <input type="number" id="diffusion-seed" value="1" min="1" step="1" style="width:4.5em"></label>
+        <button type="button" id="diffusion-reset">Reset</button>
+      </div>
+      <p id="diffusion-summary" class="muted small">Select nodes, then Start. Play steps the cascade. Positions stay put.</p>
+      <p id="diffusion-doc" class="muted small"></p>
+    </div>
   </aside><aside id="events-view" hidden>
     <div class="events-toolbar">
       <strong>Events</strong>
