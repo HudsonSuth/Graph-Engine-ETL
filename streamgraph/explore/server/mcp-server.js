@@ -87,8 +87,8 @@ export function buildMcpServer(ex, opts = {}) {
     const links = r.links.slice(0, cfg.maxResults);
     return text({ nodes: r.nodes.map(n => ({ ...slim(n), hop: r.hopOf[n.id] })), links: links.map(slim), hops: r.stats.hops, truncated: r.truncated || links.length < r.links.length, ms: +r.stats.ms.toFixed(2) });
   });
-  server.registerTool('find_paths', { title: 'Find paths between two nodes', description: 'The shortest path and all simple paths up to maxHops (shortest first, capped at maxPaths) between two nodes; undirected unless directed=true. Optional link/node type filters.',
-    inputSchema: { fromId: z.string(), toId: z.string(), maxHops: z.number().int().min(1).max(8).default(4), maxPaths: z.number().int().min(1).max(500).default(50), mode: z.enum(['all', 'shortest']).default('all'), directed: z.boolean().default(false), linkTypes: z.array(z.string()).optional(), nodeTypes: z.array(z.string()).optional() }, annotations: { readOnlyHint: true } },
+  server.registerTool('find_paths', { title: 'Find paths between two nodes', description: 'The shortest path and all simple paths up to maxHops (shortest first, capped at maxPaths) between two nodes; undirected unless directed=true. mode=kshortest returns Yen k-shortest paths. Optional link/node type filters, blocked link types, must-pass and avoid nodes, and a weight property.',
+    inputSchema: { fromId: z.string(), toId: z.string(), maxHops: z.number().int().min(1).max(8).default(4), maxPaths: z.number().int().min(1).max(500).default(50), mode: z.enum(['all', 'shortest', 'kshortest']).default('all'), k: z.number().int().min(1).max(500).optional(), directed: z.boolean().default(false), linkTypes: z.array(z.string()).optional(), blockedLinkTypes: z.array(z.string()).optional(), nodeTypes: z.array(z.string()).optional(), mustPass: z.array(z.string()).optional(), avoid: z.array(z.string()).optional(), weightProperty: z.string().optional() }, annotations: { readOnlyHint: true } },
   async args => {
     const r = await ex.core.findPaths(service, args, guard, cfg.principal);
     if (!r.found) return text({ found: false, message: r.message });

@@ -58,8 +58,15 @@
     <div class="row small"><button id="cl-expand-all" title="Open every cluster">Open all</button><button id="cl-collapse-all" title="Close every cluster">Close all</button><label title="Force-directed edge bundling (runs in a worker)"><input type="checkbox" id="bundle-on"> Bundle edges</label></div>
   </section>
   <section id="paths-section"><h2>Paths</h2>
-    <div class="row small"><label>Max hops <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Path mode"><option value="all">all simple</option><option value="shortest">shortest only</option></select></div>
+    <div class="row small"><label>Max hops <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Path mode"><option value="all">all simple</option><option value="shortest">shortest only</option><option value="kshortest">k-shortest</option></select></div>
+    <div class="row small"><label title="How many k-shortest paths to return">k <input type="number" id="paths-k" value="5" min="1" max="50" style="width:3.5em"></label><label title="Link property used as cost for k-shortest paths. Empty uses hop count, same as Analyze shortest_path without a weight.">Weight <input id="paths-weight" list="paths-weight-list" placeholder="hops" style="width:5.5em"></label></div>
+    <datalist id="paths-weight-list"></datalist>
+    <label class="small">Allow link types <select id="paths-allow" multiple size="3" aria-label="Allowed link types" title="Leave empty to allow every link type"></select></label>
+    <label class="small">Block link types <select id="paths-block" multiple size="3" aria-label="Blocked link types"></select></label>
+    <div class="row small"><label>Must pass <input id="paths-must" placeholder="node ids or labels" title="Paths must visit these nodes"></label><button type="button" id="paths-must-sel" title="Add the current selection as must-pass nodes">+ sel</button></div>
+    <div class="row small"><label>Avoid <input id="paths-avoid" placeholder="node ids or labels" title="Paths must not visit these nodes"></label><button type="button" id="paths-avoid-sel" title="Add the current selection as avoid nodes">+ sel</button></div>
     <div class="row small"><button id="paths-find" title="Paths between the two selected nodes (G)">Find paths</button><label><input type="checkbox" id="paths-isolate"> Isolate</label></div>
+    <div class="row small"><button type="button" id="paths-prev" title="Highlight the previous path">Prev</button><button type="button" id="paths-next" title="Highlight the next path">Next</button></div>
     <div id="paths-list" class="small"></div>
   </section>
   <section id="algo-section"><h2>Analyze</h2>

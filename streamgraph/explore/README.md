@@ -286,7 +286,7 @@ The loop is **query → expand → analyse → select → query again**. It runs
   * Chunks are drawn as they arrive.
   * Right-click a node to expand or collapse **per relationship type**. The menu shows counts, e.g. "Expand KNOWS 3→".
   * New links touching what you see appear live, in both in-process and Kafka mode.
-* **Paths.** The Paths panel or **G** with two nodes selected shows the shortest path and all simple paths up to N hops (≤ 8). Click a row to highlight that path. **Isolate** hides everything else.
+* **Paths.** The Paths panel or **G** with two nodes selected shows the shortest path and all simple paths up to N hops (≤ 8). **k-shortest** uses Yen's algorithm and returns up to k paths ordered from cheapest to dearest. Cost is hop count, or a numeric link property when **Weight** is set (same rule as Analyze `shortest_path`: missing values cost 1). **Allow** / **Block** link types, **Must pass**, and **Avoid** constrain the search. Click a row, or use **Prev** / **Next**, to highlight that path. **Isolate** hides everything else.
 * **Analyze.**
   * Algorithms: degree, PageRank, betweenness (sampled above 2,000 nodes), Louvain, Leiden, connected components, hop distance, Jaccard.
   * Scope: the whole graph, the current filter (server side), the visible nodes or the selection.

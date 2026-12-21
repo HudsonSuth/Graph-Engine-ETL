@@ -4,6 +4,7 @@
 // ever receives the part of the graph it asks for. Every item passes service.view() (source policy) and the caller's
 // guard (StreamGraph access rules) before it leaves the server.
 import { compileFilter } from '../shared/core-filter.js';
+import { kShortestPaths, normalizePathConstraints } from '../shared/paths.js';
 
 export const NB_LIMITS = { maxHops: 6, maxNodes: 20000, defaultNodes: 500, defaultChunk: 500, maxPathHops: 8, maxPaths: 500 };
 const int = (v, d) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Math.trunc(Number(v)) : d);
@@ -101,57 +102,112 @@ export async function neighborhood(svc, opts, guard, principal) {
   return { nodes, links, hopOf, stats, truncated: stats.truncated };
 }
 
+const idList = v => [...new Set((Array.isArray(v) ? v : typeof v === 'string' ? v.split(/[,\s]+/) : []).map(s => String(s).trim()).filter(Boolean))];
+
 /**
  * Paths between two nodes (SPEC §23.3). Undirected by default (directed: follow link direction).
- * Returns the shortest path and every simple path of length <= maxHops, shortest first (iterative deepening with a
- * distance-to-target bound, so the search never wanders further than the remaining hop budget), capped at maxPaths.
- * Parallel links between the same two nodes count once (the lowest link id is reported).
+ * Modes: `all` (every simple path of length <= maxHops), `shortest` (those of minimum hop count),
+ * `kshortest` (Yen's loopless k-shortest paths by hop count, or by weightProperty when set).
+ * Constraints: linkTypes / allowedLinkTypes, blockedLinkTypes, mustPass, avoid.
+ * Parallel links between the same two nodes count once (the lowest link id is reported, or the cheapest when weighted).
  */
 export async function findPaths(svc, opts = {}, guard = noGuard, principal) {
   const t0 = performance.now();
   const maxHops = clamp(int(opts.maxHops, 4), 1, NB_LIMITS.maxPathHops), maxPaths = clamp(int(opts.maxPaths, 50), 1, NB_LIMITS.maxPaths);
-  const directed = !!opts.directed, mode = opts.mode === 'shortest' ? 'shortest' : 'all';
-  const f = compileFilter({ types: opts.nodeTypes, linkTypes: opts.linkTypes, where: opts.where, linkWhere: opts.linkWhere });
+  const directed = !!opts.directed, mode = opts.mode === 'shortest' ? 'shortest' : opts.mode === 'kshortest' || opts.mode === 'k' ? 'kshortest' : 'all';
+  const k = clamp(int(opts.k, 5), 1, NB_LIMITS.maxPaths);
+  const weightProperty = opts.weightProperty ? String(opts.weightProperty) : null;
+  const constraints = normalizePathConstraints(opts);
+  const blockedLinkTypes = constraints.blocked ? [...constraints.blocked] : [];
+  const allowedLinkTypes = constraints.allowed ? [...constraints.allowed] : (Array.isArray(opts.linkTypes) ? opts.linkTypes : null);
+  const mustPass = idList(opts.mustPass ?? opts.mustPassNodes).map(id => svc.resolveId(id));
+  const avoid = new Set(idList(opts.avoid ?? opts.avoidNodes).map(id => svc.resolveId(id)));
+  const f = compileFilter({ types: opts.nodeTypes, linkTypes: allowedLinkTypes, hiddenLinkTypes: blockedLinkTypes, where: opts.where, linkWhere: opts.linkWhere });
   const a = svc.resolveId(String(opts.fromId ?? '')), b = svc.resolveId(String(opts.toId ?? ''));
   const na = svc.live(a), nb = svc.live(b);
   if (!na || !nb || na.kind !== 'node' || nb.kind !== 'node' || !svc.view(na, principal) || !svc.view(nb, principal)) return { found: false, message: 'start or end is not visible', paths: [], shortest: null, items: [] };
   if ((await guard([svc.view(na, principal), svc.view(nb, principal)])).length !== 2) return { found: false, message: 'start or end is not visible', paths: [], shortest: null, items: [] };
+  if (mustPass.some(id => avoid.has(id) && id !== a && id !== b)) return { found: false, message: 'A must-pass node is also avoided', paths: [], shortest: null, items: [], stats: { ms: performance.now() - t0 } };
   const nodeOk = new Map(), nbrCache = new Map();
-  const visible = id => { if (!nodeOk.has(id)) { const n = svc.live(id); nodeOk.set(id, !!n && n.kind === 'node' && (id === a || id === b || f.node(n)) && !!svc.view(n, principal)); } return nodeOk.get(id); };
+  const visible = id => { if (!nodeOk.has(id)) { const n = svc.live(id); nodeOk.set(id, !!n && n.kind === 'node' && (id === a || id === b || (f.node(n) && !avoid.has(id))) && !!svc.view(n, principal)); } return nodeOk.get(id); };
+  const linkCost = l => { if (!weightProperty) return 1; const w = Number(l.properties?.[weightProperty]); return Number.isFinite(w) ? w : 1; };
   // neighbours of u following (reverse = against) link direction: Map(v -> lowest link id)
   const nbrs = (u, reverse = false) => {
-    const k = (reverse ? 'r' : 'f') + u; if (nbrCache.has(k)) return nbrCache.get(k);
+    const key = (reverse ? 'r' : 'f') + u; if (nbrCache.has(key)) return nbrCache.get(key);
     const m = new Map();
     for (const l of svc.incidentLinks(u)) {
       if (l.fromId === l.toId || !f.link(l)) continue;
       let v; if (!directed || !l.directed) v = l.fromId === u ? l.toId : l.fromId; else if (!reverse && l.fromId === u) v = l.toId; else if (reverse && l.toId === u) v = l.fromId; else continue;
       if (!visible(v) || !svc.view(l, principal)) continue;
-      if (!m.has(v) || l.id < m.get(v)) m.set(v, l.id);
+      const prev = m.get(v), cost = linkCost(l);
+      if (!prev || (weightProperty && mode === 'kshortest' ? (cost < prev.cost || (cost === prev.cost && l.id < prev.id)) : l.id < prev.id)) m.set(v, { id: l.id, cost });
     }
-    const out = [...m].sort((x, y) => (x[0] < y[0] ? -1 : 1)); nbrCache.set(k, out); return out;
+    const out = [...m].map(([v, x]) => [v, x.id]).sort((x, y) => (x[0] < y[0] ? -1 : 1)); nbrCache.set(key, out); return out;
   };
-  // BFS distances to b (over reversed edges) up to maxHops: dist bound for pruning
-  const dist = new Map([[b, 0]]); let fr = [b];
-  for (let d = 1; d <= maxHops && fr.length; d++) { const nx = []; for (const u of fr) for (const [v] of nbrs(u, true)) if (!dist.has(v)) { dist.set(v, d); nx.push(v); } fr = nx; }
-  if (!dist.has(a)) return { found: false, message: `No path within ${maxHops} hops`, paths: [], shortest: null, items: [], stats: { ms: performance.now() - t0 } };
-  const paths = []; let truncated = false; const sp = dist.get(a);
-  const maxLen = mode === 'shortest' ? sp : maxHops;
-  outer: for (let L = sp; L <= maxLen; L++) {
-    const stackN = [a], stackL = [], on = new Set([a]);
-    const dfs = u => {
-      const depth = stackN.length - 1;
-      if (u === b) { if (depth === L) { if (paths.length >= maxPaths) { truncated = true; return true; } paths.push({ nodeIds: [...stackN], linkIds: [...stackL], hops: L }); } return false; }
-      for (const [v, lid] of nbrs(u)) {
-        if (on.has(v) || !dist.has(v) || depth + 1 + dist.get(v) > L) continue;
-        stackN.push(v); stackL.push(lid); on.add(v);
-        const stop = dfs(v);
-        stackN.pop(); stackL.pop(); on.delete(v);
-        if (stop) return true;
+  const passesMust = nodeIds => mustPass.every(id => nodeIds.includes(id));
+  let paths = [], truncated = false;
+  if (mode === 'kshortest') {
+    const nodeMap = new Map(), linkMap = new Map(), seen = new Set([a]);
+    let frontier = [a];
+    const takeNode = id => { if (!nodeMap.has(id)) { const n = svc.live(id), v = n && svc.view(n, principal); if (v) nodeMap.set(id, v); } };
+    takeNode(a); takeNode(b);
+    for (let d = 0; d < maxHops && frontier.length; d++) {
+      const next = [];
+      for (const u of frontier) for (const l of svc.incidentLinks(u)) {
+        if (l.fromId === l.toId || !f.link(l) || !svc.view(l, principal)) continue;
+        let v; if (!directed || !l.directed) v = l.fromId === u ? l.toId : l.fromId; else if (l.fromId === u) v = l.toId; else continue;
+        if (!visible(v)) continue;
+        const lv = svc.view(l, principal); if (lv) linkMap.set(lv.id, lv);
+        takeNode(v);
+        if (!seen.has(v)) { seen.add(v); next.push(v); }
       }
-      return false;
-    };
-    if (dfs(a)) break outer;
+      frontier = next;
+    }
+    for (const id of seen) for (const l of svc.incidentLinks(id)) {
+      if (!f.link(l) || !seen.has(l.fromId) || !seen.has(l.toId) || !svc.view(l, principal)) continue;
+      const lv = svc.view(l, principal); if (lv) linkMap.set(lv.id, lv);
+    }
+    const found = kShortestPaths({ nodes: [...nodeMap.values()], links: [...linkMap.values()] }, {
+      from: a, to: b, k: Math.min(k, maxPaths), maxHops, directed, weightProperty,
+      linkTypes: allowedLinkTypes, blockedLinkTypes, mustPass, avoid: [...avoid],
+    });
+    paths = found.paths;
+    truncated = found.paths.length >= Math.min(k, maxPaths);
+  } else {
+    // BFS distances to b (over reversed edges) up to maxHops: dist bound for pruning
+    const dist = new Map([[b, 0]]); let fr = [b];
+    for (let d = 1; d <= maxHops && fr.length; d++) { const nx = []; for (const u of fr) for (const [v] of nbrs(u, true)) if (!dist.has(v)) { dist.set(v, d); nx.push(v); } fr = nx; }
+    if (!dist.has(a)) return { found: false, message: `No path within ${maxHops} hops`, paths: [], shortest: null, items: [], stats: { ms: performance.now() - t0 } };
+    const sp = dist.get(a);
+    const maxLen = mode === 'shortest' && !mustPass.length ? sp : maxHops;
+    outer: for (let L = sp; L <= maxLen; L++) {
+      const stackN = [a], stackL = [], on = new Set([a]);
+      const dfs = u => {
+        const depth = stackN.length - 1;
+        if (u === b) {
+          if (depth === L && passesMust(stackN)) {
+            if (paths.length >= maxPaths) { truncated = true; return true; }
+            paths.push({ nodeIds: [...stackN], linkIds: [...stackL], hops: L, cost: L });
+          }
+          return false;
+        }
+        for (const [v, lid] of nbrs(u)) {
+          if (on.has(v) || !dist.has(v) || depth + 1 + dist.get(v) > L) continue;
+          stackN.push(v); stackL.push(lid); on.add(v);
+          const stop = dfs(v);
+          stackN.pop(); stackL.pop(); on.delete(v);
+          if (stop) return true;
+        }
+        return false;
+      };
+      if (dfs(a)) break outer;
+    }
+    if (mode === 'shortest' && paths.length) {
+      const best = Math.min(...paths.map(p => p.hops));
+      paths = paths.filter(p => p.hops === best);
+    }
   }
+  if (!paths.length) return { found: false, message: `No path within ${maxHops} hops`, paths: [], shortest: null, items: [], stats: { ms: performance.now() - t0 } };
   // access rules: drop any path that contains an item the caller may not see
   const ids = new Set(); for (const p of paths) { p.nodeIds.forEach(i => ids.add(i)); p.linkIds.forEach(i => ids.add(i)); }
   const views = [...ids].map(id => svc.view(svc.items.get(id), principal)).filter(Boolean);
@@ -160,7 +216,7 @@ export async function findPaths(svc, opts = {}, guard = noGuard, principal) {
   const used = new Set(); for (const p of kept) { p.nodeIds.forEach(i => used.add(i)); p.linkIds.forEach(i => used.add(i)); }
   const items = ok.filter(v => used.has(v.id)).sort((x, y) => (x.kind === y.kind ? 0 : x.kind === 'node' ? -1 : 1));
   if (!kept.length) return { found: false, message: 'No path you are allowed to see', paths: [], shortest: null, items: [], stats: { ms: performance.now() - t0 } };
-  return { found: true, shortest: kept[0], paths: mode === 'shortest' ? kept.filter(p => p.hops === kept[0].hops) : kept, truncated, maxHops, items, stats: { ms: performance.now() - t0, pathCount: kept.length } };
+  return { found: true, shortest: kept[0], paths: mode === 'shortest' ? kept.filter(p => p.hops === kept[0].hops) : kept, truncated, maxHops, k: mode === 'kshortest' ? k : undefined, weightProperty: weightProperty || undefined, items, stats: { ms: performance.now() - t0, pathCount: kept.length } };
 }
 
 /** Link-type counts around a node (drives "expand by relationship type" menus). */
