@@ -28,6 +28,8 @@ body.designer-open.projection-open #canvas, body.designer-open.projection-open #
 .projection-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
 .projection-toolbar strong { font-size: 13px; }
 #projection-plot { flex: 1; min-height: 0; background: var(--background); border: 1px solid var(--dim); }
+.community-collapse-row { display: flex; justify-content: space-between; gap: 6px; align-items: center; margin: 4px 0; }
+.community-collapse-row button { font-size: 11px; }
 #projection-canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
 #projection-note { margin: 6px 0 0; }
 #designer-side { position: absolute; top: 8px; right: 8px; bottom: 8px; width: 212px; overflow: auto; background: var(--panel); border: 1px solid var(--dim); padding: 8px; z-index: 3; }
