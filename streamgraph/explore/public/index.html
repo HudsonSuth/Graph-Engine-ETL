@@ -45,6 +45,8 @@
   </section>
   <section><h2>Selection</h2>
     <div class="row"><button id="expand">Expand</button><button id="collapse">Collapse</button><button id="more" hidden>More…</button></div>
+    <div class="row"><button id="group-selection" title="Replace the selected nodes with one supernode">Group selection</button><button id="expand-supernode" title="Put a supernode's members back where they were">Expand supernode</button></div>
+    <div class="row"><button id="collapse-community" title="Collapse a community from Analyze into one supernode">Collapse community</button></div>
     <div class="row"><button id="pin">Pin</button><button id="unpin">Unpin</button><button id="path">Path</button><label class="small"><input type="checkbox" id="path-directed"> directed</label></div>
     <label class="small">Expand limit <input type="number" id="expand-limit" value="500" min="1" max="20000" title="Most nodes one expand may add (the server streams them in chunks)"></label>
     <button id="undo">Undo</button>
@@ -65,6 +67,7 @@
     <div id="algo-params" class="row small"></div>
     <div class="row small"><button id="algo-run" title="Run (A)">Run</button><span class="muted">map to</span><button id="algo-map-size">Size</button><button id="algo-map-color">Colour</button><button id="algo-map-edge">Edge width</button><button id="algo-map-opacity">Opacity</button><button id="algo-map-border">Border weight</button></div>
     <div class="row small"><label title="Draw Louvain or Leiden communities as groups"><input type="checkbox" id="algo-groups" checked> Community groups</label></div>
+    <div id="community-collapse-list" class="small"></div>
     <div class="row small"><label title="Re-run when the filter or visible set changes"><input type="checkbox" id="algo-auto" checked> Recompute on filter change</label><button id="algo-clear">Clear</button></div>
     <div id="algo-cost" class="muted small"></div><div id="algo-result"></div>
   </section>
@@ -195,7 +198,7 @@
     <div id="projection-plot"><canvas id="projection-canvas" aria-label="Embedding projection"></canvas></div>
     <p id="projection-note" class="muted small"></p>
   </aside><div id="map" hidden></div>
-  <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
+  <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-group" title="Replace the selected nodes with one supernode">Group selection</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>

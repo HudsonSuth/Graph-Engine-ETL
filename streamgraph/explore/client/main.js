@@ -12,6 +12,7 @@ import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
+import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -114,12 +115,13 @@ function restyleNode(id) {
   const blockLabel = (S.style.symbols ? fieldLabel(it, base, S.style.symbols, S.fieldLevel || 0) : base) + (badges.length ? ' ' + badges.join('') : '');
   const fontSize = drawn?.fontSize || st.fontSize || 13;
   const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize }, fontSize);
-  graph.mergeNodeAttributes(id, { size: Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2), color: drawn?.color || st.color, shape: drawn?.shape || 'square', image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
+  const supernodeSize = it.supernode ? 12 + 3.2 * Math.sqrt(it.properties?.count || 1) : 0;
+  graph.mergeNodeAttributes(id, { size: Math.max(supernodeSize, Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2)), color: it.supernode ? '#7C3AED' : (drawn?.color || st.color), shape: it.supernode ? 'circle' : (drawn?.shape || 'square'), image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
     label: blockLabel, nodeType: it.type || '',
     labelSize: fontSize,
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
     streamDegree: pm ? pm.degree : null, streamAlert: alert ? pm.alert.alertId : null });
-  if (S.enc && (S.enc.size || S.enc.color || S.enc.opacity || S.enc.border)) CL.encodeNode(id); // algorithm results mapped to size / colour / opacity / border
+  if (!it.supernode && S.enc && (S.enc.size || S.enc.color || S.enc.opacity || S.enc.border)) CL.encodeNode(id); // algorithm results mapped to size / colour / opacity / border
 }
 // Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws orthogonal
 // routes: horizontal and vertical segments with right-angle turns. Slope stays in Connectors.
@@ -305,7 +307,7 @@ function createRenderer() {
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
-  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); expand([node]); });
+  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
   const menuAt = ev => { ev?.original?.preventDefault?.(); ev?.preventSigmaDefault?.(); const r = $('main').getBoundingClientRect(); return [ev.original.clientX - r.left, ev.original.clientY - r.top]; };
@@ -352,6 +354,7 @@ function selectAllVisible() { if (graph.order > 20000) return toast('Select all 
 function itemTime(it) { const t = Date.parse(it.eventTime || it.updatedAt); return Number.isNaN(t) ? null : t; }
 function nodeHidden(id) {
   const it = graph.getNodeAttribute(id, 'item');
+  if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
   if (S.scale?.hidden.has(id)) return true; // inside a collapsed / zoomed-out cluster bubble (SPEC §24.1)
   if (S.hiddenTypes.has(it.type)) return true;
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
@@ -537,6 +540,7 @@ function loadSnapshot(snap) {
   const ph = S.metrics.phases = { t0: performance.now() };
   if (big) { renderer.kill(); renderer = null; }
   store.loadSnapshot(snap, pos); ph.store = performance.now() - ph.t0;
+  clearSupernodes(supernodeApi());
   S.sizeScale = sizeScaleFor(graph.order);
   if (big) createRenderer(); ph.renderer = performance.now() - ph.t0;
   for (const id of Object.keys(saved)) if (graph.hasNode(id)) S.pinned.add(id);
@@ -749,6 +753,13 @@ function visibleProjectionLinks() {
     links.push({ source, target });
   });
   return links;
+}
+function supernodeApi() {
+  return {
+    S, graph, renderer: () => renderer,
+    restyleNode, restyleEdge, applyVisibility, select, selectNodes, toast,
+    scheduleLabelPlan, runAlgo: (...args) => CL.runAlgo(...args),
+  };
 }
 function projectionApi() {
   return {
@@ -993,6 +1004,7 @@ function showDetails() {
   }
   const id = [...S.selected][0];
   if (!id || !graph.hasNode(id)) { $('#details').innerHTML = '<p class="muted">Click a node to see its properties. Double-click to expand. Shift-click to multi-select.</p>'; return; }
+  if (supernodeDetails(supernodeApi(), id)) return;
   const it = graph.getNodeAttribute(id, 'item');
   const fields = inspectorFields({ id, type: it.type, label: displayLabel(it), properties: it.properties });
   $('#details').innerHTML = `<h3>${esc(displayLabel(it))}</h3><p class="muted">${esc(it.type)} · v${it.version}${S.pinned.has(id) ? ' · pinned' : ''}</p>
@@ -1126,6 +1138,7 @@ function bind() {
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
   bindMatrixView();
   bindProjectionView(projectionApi());
+  bindSupernodes(supernodeApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); if (S.projectionOpen) renderProjectionView(projectionApi()); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
@@ -1803,6 +1816,7 @@ async function initViews() {
 
 // expose for automated checks (tests / screenshots / benchmarks)
 window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
+  groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
@@ -2596,7 +2610,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   createRenderer(); bind(); bindDesigner();
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
-  CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')) });
+  CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')), renderCommunityList: () => renderCommunityList(supernodeApi()), groupSelection: () => groupSelection(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()) });
   // Phase 2 scale and readability (SPEC §24): semantic zoom, bundling, loaded/total badge, progress bar, cost estimates
   SC.installScale({ config: coreCfg, S, graph, api, toast, setStatus, applyVisibility, addItems, animateTo, renderer: () => renderer, core: CL });
   window.__explore.scale = SC.api;

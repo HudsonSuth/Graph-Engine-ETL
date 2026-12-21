@@ -169,7 +169,7 @@ export async function runAlgo(algo = $('#algo').value, { params = readParams(), 
     const t0 = performance.now(), r = await X.api('/api/explore/algo/run', { algo, params, scope });
     r.clientMs = performance.now() - t0; r.scopeKind = scopeKind; r.request = { algo, params, scopeKind };
     S.core.result = r; S.core.runs++;
-    if (algo === 'louvain' || algo === 'leiden') { S.communityResult = r; renderEncLegend(); }
+    if (algo === 'louvain' || algo === 'leiden') { S.communityResult = r; renderEncLegend(); X.renderCommunityList?.(); }
     renderResult(r);
     X.scheduleLabelPlan?.();
     for (const ch of channels || []) mapTo(ch, r);
@@ -348,6 +348,9 @@ export async function nodeMenu(id, x, y) {
     { label: 'Expand 2 hops', key: 'expand2', hint: '⇧E', run: () => expandStream(sel, { hops: 2 }) },
     { head: 'Expand by relationship' }, { label: 'loading…', key: 'loading', disabled: true },
     { label: 'Collapse neighbours', key: 'collapse', hint: 'C', run: () => collapseBy(sel) },
+    { label: 'Group selection', key: 'group', disabled: sel.length < 2 && !sel.some(id => String(id).startsWith('sn:')), run: () => X.groupSelection?.() },
+    { label: 'Collapse community', key: 'collapse-community', run: () => X.collapseCommunity?.() },
+    { label: 'Expand supernode', key: 'expand-supernode', disabled: !sel.some(id => String(id).startsWith('sn:')), run: () => X.expandSelectedSupernodes?.() },
     '-',
     { label: 'Select neighbours', key: 'neighbours', hint: 'N', run: () => bulk.selectNeighbors() },
     { label: S.pinned.has(id) ? 'Unpin' : 'Pin', key: 'pin', hint: 'P', run: () => bulk.pin(sel) },
@@ -405,7 +408,7 @@ function bindPanel() {
   for (const ch of ['size', 'color', 'edge', 'opacity', 'border']) { const button = $(`#algo-map-${ch}`); if (button) button.onclick = async () => { if (!X.S.core.result || X.S.core.result.algo !== $('#algo').value || X.S.core.result.scopeKind !== $('#algo-scope').value) await runAlgo(); mapTo(ch); }; }
   const groupsToggle = $('#algo-groups');
   if (groupsToggle) groupsToggle.onchange = () => { X.S.communityGroups = groupsToggle.checked; renderEncLegend(); X.scheduleLabelPlan?.(); };
-  $('#algo-clear').onclick = clearEncodings;
+  $('#algo-clear').onclick = () => { clearEncodings(); X.renderCommunityList?.(); };
   $('#algo-auto').onchange = e => { X.S.core.auto = e.target.checked; };
   $('#algo-result').onclick = e => { const t = e.target.closest('[data-id]'); if (t && X.graph.hasNode(t.dataset.id)) { X.select(t.dataset.id); X.focusNode(t.dataset.id); } };
   $('#enc-legend').onclick = e => { const r = e.target.closest('[data-cat]'); if (!r || !X.S.enc.color) return; const c = Number(r.dataset.cat); applySelection([...X.S.enc.color.values].filter(([id, v]) => v === c && X.graph.hasNode(id)).map(([id]) => id), e.shiftKey ? 'add' : 'replace'); };
