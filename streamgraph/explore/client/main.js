@@ -11,6 +11,7 @@ import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
+import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -51,6 +52,7 @@ const S = {
   layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
   pinned: new Set(), selected: new Set(), selectedLinks: new Set(), hovered: null, hoveredEdge: null,
   matrixOpen: false, matrixOrder: 'default', matrixModel: null, matrixMarks: null, matrixLayout: null,
+  projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
@@ -393,6 +395,7 @@ function applyVisibility() {
   updateLegend(); updateCounts(); S.map.dirty = true;
   if (S.core) { CL.onVisibilityChanged(); CL.updateScopeBadge(); }
   if (S.matrixOpen) renderMatrixView();
+  if (S.projectionOpen) renderProjectionView(projectionApi());
 }
 function toggleType(type) { S.undo.push({ kind: 'filter', hiddenTypes: new Set(S.hiddenTypes) }); if (S.hiddenTypes.has(type)) S.hiddenTypes.delete(type); else S.hiddenTypes.add(type); applyVisibility(); }
 
@@ -731,9 +734,38 @@ function bindDataTree(root) {
   }
   root.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
 }
+function visibleProjectionNodes() {
+  const rows = [];
+  graph.forEachNode((id, a) => {
+    if (renderer.getNodeState(id).isHidden) return;
+    rows.push({ id, label: a.label || id, type: a.nodeType || a.item?.type || '', color: a.color });
+  });
+  return rows;
+}
+function visibleProjectionLinks() {
+  const links = [];
+  graph.forEachEdge((id, attr, source, target) => {
+    if (renderer.getEdgeState(id).isHidden || renderer.getNodeState(source).isHidden || renderer.getNodeState(target).isHidden) return;
+    links.push({ source, target });
+  });
+  return links;
+}
+function projectionApi() {
+  return {
+    S, graph, get renderer() { return renderer; },
+    select, selectNodes, clearSelection,
+    visibleProjectionNodes, visibleProjectionLinks,
+    renderProjectionView: () => renderProjectionView(projectionApi()),
+    setProjectionOpen: open => {
+      if (open && S.matrixOpen) setMatrixOpen(false);
+      setProjectionOpen(projectionApi(), open);
+    },
+  };
+}
 function syncLinkedSelection() {
   if (S.linkedView) renderLinkedView(S.linkedView);
   if (S.matrixOpen) renderMatrixView();
+  if (S.projectionOpen) renderProjectionView(projectionApi());
   const side = $('#designer-side'), title = $('#designer-side-title')?.textContent;
   if (side && !side.hidden && title === 'Table') renderDesignerSide('table');
   if (side && !side.hidden && title === 'Tree') showDataTree();
@@ -769,6 +801,12 @@ function matrixCommunityMap(nodes, links) {
 }
 function setMatrixOpen(open) {
   S.matrixOpen = !!open;
+  if (S.matrixOpen && S.projectionOpen) {
+    S.projectionOpen = false;
+    const projection = $('#projection-view');
+    if (projection) projection.hidden = true;
+    document.body.classList.remove('projection-open');
+  }
   const panel = $('#matrix-view');
   if (panel) panel.hidden = !S.matrixOpen;
   document.body.classList.toggle('matrix-open', S.matrixOpen);
@@ -1087,8 +1125,9 @@ function bind() {
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
   bindMatrixView();
+  bindProjectionView(projectionApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
-  $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); };
+  $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); if (S.projectionOpen) renderProjectionView(projectionApi()); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
   $('#layout-group').value = S.layout.groupBy || ''; $('#layout-group').onchange = e => { S.layout.groupBy = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'community') runLayout({ full: true }); };
   $('#spacing').value = S.layout.spacing; $('#spacing').oninput = e => { S.layout.spacing = Number(e.target.value); saveLayout(); };
@@ -1763,7 +1802,7 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView,
+window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {

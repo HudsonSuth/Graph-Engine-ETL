@@ -20,6 +20,7 @@
   <button type="button" id="view-tree" title="Tree of visible nodes">Tree</button>
   <button type="button" id="view-table" title="Table of visible nodes">Table</button>
   <button type="button" id="view-matrix" title="Adjacency matrix of visible nodes">Matrix</button>
+  <button type="button" id="view-projection" title="Embedding projection of visible nodes">Projection</button>
   <button id="theme" aria-label="Toggle theme"></button>
   <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
   <span class="seg" role="group" aria-label="Selection tools"><button data-tool="lasso" title="Lasso select (L): drag around nodes; Shift adds, Alt removes">Lasso</button><button data-tool="box" title="Box select (B): drag a rectangle; Shift adds, Alt removes">Box</button></span>
@@ -186,6 +187,13 @@
     </div>
     <div id="matrix-scroll"><canvas id="matrix-canvas" aria-label="Adjacency matrix"></canvas></div>
     <p id="matrix-note" class="muted small"></p>
+  </aside><aside id="projection-view" hidden>
+    <div class="projection-toolbar">
+      <strong>Projection</strong>
+      <span id="projection-readout" class="muted small">Click or brush points</span>
+    </div>
+    <div id="projection-plot"><canvas id="projection-canvas" aria-label="Embedding projection"></canvas></div>
+    <p id="projection-note" class="muted small"></p>
   </aside><div id="map" hidden></div>
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
