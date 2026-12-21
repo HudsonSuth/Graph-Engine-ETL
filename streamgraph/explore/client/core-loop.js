@@ -4,6 +4,7 @@
 // main.js passes its state and helpers in through installCoreLoop(ctx); nothing here touches the server directly
 // except through the /api/explore endpoints.
 import { borderWeightFor, opacityFor } from '../shared/encoding.js';
+import { findTemporalPath, runTemporalCloseness } from './temporal-metrics-ui.js';
 
 let X = null; // context from main.js
 const $ = s => document.querySelector(s);
@@ -157,6 +158,16 @@ export async function findPaths(from, to, opts = {}) {
   const { S } = X;
   if (!from || !to) { const sel = [...S.selected]; if (sel.length !== 2) { X.toast('Select exactly two nodes (shift-click or lasso) to find paths'); return null; } [from, to] = sel; }
   const req = pathRequestOptions(opts);
+  if (req.mode === 'temporal') {
+    const r = findTemporalPath(X, from, to, req);
+    S.core.paths = r.found ? { ...r, from, to, idx: -1 } : null;
+    if (!r.found) { S.pathIds = null; renderPaths(); X.applyHighlight(); X.toast(r.message || 'No time-respecting path'); return r; }
+    showPath(-1);
+    const hops = r.shortest?.hops;
+    X.toast(`Time-respecting path (${hops} hop${hops === 1 ? '' : 's'})`);
+    if ($('#paths-isolate')?.checked) isolatePaths(true);
+    return r;
+  }
   const r = await X.api(`/api/explore/session/${S.sessionId}/paths`, { fromId: from, toId: to, ...req });
   S.core.paths = r.found ? { ...r, from, to, idx: -1 } : null;
   if (!r.found) { S.pathIds = null; renderPaths(); X.applyHighlight(); X.toast(r.message || 'No path'); return r; }
@@ -188,7 +199,10 @@ function renderPaths() {
   if (!P) { el.innerHTML = ''; return; }
   const lab = id => esc(X.graph.hasNode(id) ? X.label(id) : id);
   el.innerHTML = `<div class="path-item ${P.idx < 0 ? 'on' : ''}" data-i="-1">All ${P.paths.length} path${P.paths.length > 1 ? 's' : ''}${P.truncated ? ' (capped)' : ''}</div>` +
-    P.paths.slice(0, 50).map((p, i) => `<div class="path-item ${P.idx === i ? 'on' : ''}" data-i="${i}"><b>${p.hops}</b>${p.cost != null && p.cost !== p.hops ? ` · ${fmt(p.cost)}` : ''} ${p.nodeIds.map(lab).join(' → ')}</div>`).join('');
+    P.paths.slice(0, 50).map((p, i) => {
+      const times = (p.hopTimes || []).map(h => h.time == null ? '—' : new Date(h.time).toLocaleString()).join(' · ');
+      return `<div class="path-item ${P.idx === i ? 'on' : ''}" data-i="${i}"><b>${p.hops}</b>${p.cost != null && p.cost !== p.hops ? ` · ${fmt(p.cost)}` : ''} ${p.nodeIds.map(lab).join(' → ')}${times ? `<div class="muted">Hop times: ${esc(times)}</div>` : ''}</div>`;
+    }).join('');
 }
 export function stepPath(delta) {
   const P = X.S.core.paths; if (!P?.paths?.length) return;
@@ -218,6 +232,13 @@ export function scopePayload(kind) {
 /** Run an algorithm. channels: subset of ['size','color','edge'] to map the result to. */
 export async function runAlgo(algo = $('#algo').value, { params = readParams(), scopeKind = $('#algo-scope').value, channels = null, ask = false } = {}) {
   const { S } = X;
+  if (algo === 'temporal_closeness') {
+    const r = runTemporalCloseness(X);
+    if (!r) return null;
+    X.scheduleLabelPlan?.();
+    for (const ch of channels || []) mapTo(ch, r);
+    return r;
+  }
   if (ask && SCL() && !(await SCL().confirmCost({ op: 'algo', algo, params, scope: scopePayload(scopeKind) }, algo))) return null; // SPEC §24.5
   S.core.pending++; document.body.dataset.algoBusy = '1';
   try {
@@ -460,6 +481,9 @@ export function stageMenu(x, y) {
 function bindPanel() {
   const defs = X.S.core.config?.algorithms;
   $('#algo').innerHTML = Object.entries(defs || {}).map(([k, d]) => `<option value="${k}" data-kind="${d.kind}" data-level="${d.level}">${esc(d.title.split(' (')[0])}</option>`).join('') || $('#algo').innerHTML;
+  if ($('#algo') && ![...$('#algo').options].some(o => o.value === 'temporal_closeness')) {
+    $('#algo').insertAdjacentHTML('beforeend', '<option value="temporal_closeness" data-kind="numeric" data-level="node">Temporal closeness</option>');
+  }
   $('#algo').onchange = renderParams; renderParams();
   $('#algo-run').onclick = () => runAlgo(undefined, { ask: true });
   for (const ch of ['size', 'color', 'edge', 'opacity', 'border']) { const button = $(`#algo-map-${ch}`); if (button) button.onclick = async () => { if (!X.S.core.result || X.S.core.result.algo !== $('#algo').value || X.S.core.result.scopeKind !== $('#algo-scope').value) await runAlgo(); mapTo(ch); }; }

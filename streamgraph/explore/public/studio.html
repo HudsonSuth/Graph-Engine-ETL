@@ -37,6 +37,9 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div class="row small"><label title="Draw Louvain or Leiden communities as groups"><input type="checkbox" id="algo-groups" checked> Community groups</label></div>
       <div class="row small"><label title="Run again when the filter or what is shown changes"><input type="checkbox" id="algo-auto" checked> Re-run when the view changes</label><button id="algo-clear">Clear</button></div>
       <div id="algo-cost" class="muted small"></div><div id="algo-result"></div>
+      <div class="row small"><button type="button" id="evolving-run" title="Leiden seed 1 on cumulative time cuts of what is shown">Evolving communities</button><button type="button" id="temporal-clear">Clear temporal</button></div>
+      <p id="temporal-metrics-note" class="muted small">Temporal closeness and evolving communities use what is shown. Times follow eventTime, then updatedAt, then date/time/ts.</p>
+      <div id="evolving-communities" class="small"></div>
     </section>
     <section id="insights-section"><h2>Insights</h2>
       <p class="muted small">Bridges, outliers, and dense clusters on what is shown. Connectivity is undirected. A visible supernode counts as one node.</p>
@@ -45,9 +48,10 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div id="insights-list" class="small"></div>
     </section>
     <section id="paths-section"><h2>Paths between two things</h2>
-      <div class="row small"><label>Max steps <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Which paths"><option value="all">all routes</option><option value="shortest">shortest only</option></select></div>
+      <div class="row small"><label>Max steps <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Which paths"><option value="all">all routes</option><option value="shortest">shortest only</option><option value="temporal">time-respecting</option></select></div>
       <div class="row small"><button id="paths-find" title="Routes between the two selected things (G)">Find routes</button><label><input type="checkbox" id="paths-isolate"> Show only the routes</label></div>
       <div id="paths-list" class="small"></div>
+      <p id="paths-temporal-note" class="muted small"></p>
     </section>
     <section><h2>Questions</h2>
       <div class="row"><button id="x-open-query" title="Build a question with menus; shows the Cypher it runs">Query builder…</button><button id="x-caption" title="Write a one-paragraph caption of what is on screen">Caption this view</button></div>

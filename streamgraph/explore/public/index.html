@@ -60,7 +60,7 @@
     <div class="row small"><button id="cl-expand-all" title="Open every cluster">Open all</button><button id="cl-collapse-all" title="Close every cluster">Close all</button><label title="Force-directed edge bundling (runs in a worker)"><input type="checkbox" id="bundle-on"> Bundle edges</label></div>
   </section>
   <section id="paths-section"><h2>Paths</h2>
-    <div class="row small"><label>Max hops <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Path mode"><option value="all">all simple</option><option value="shortest">shortest only</option><option value="kshortest">k-shortest</option></select></div>
+    <div class="row small"><label>Max hops <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Path mode"><option value="all">all simple</option><option value="shortest">shortest only</option><option value="kshortest">k-shortest</option><option value="temporal">time-respecting</option></select></div>
     <div class="row small"><label title="How many k-shortest paths to return">k <input type="number" id="paths-k" value="5" min="1" max="50" style="width:3.5em"></label><label title="Link property used as cost for k-shortest paths. Empty uses hop count, same as Analyze shortest_path without a weight.">Weight <input id="paths-weight" list="paths-weight-list" placeholder="hops" style="width:5.5em"></label></div>
     <datalist id="paths-weight-list"></datalist>
     <label class="small">Allow link types <select id="paths-allow" multiple size="3" aria-label="Allowed link types" title="Leave empty to allow every link type"></select></label>
@@ -70,6 +70,7 @@
     <div class="row small"><button id="paths-find" title="Paths between the two selected nodes (G)">Find paths</button><label><input type="checkbox" id="paths-isolate"> Isolate</label></div>
     <div class="row small"><button type="button" id="paths-prev" title="Highlight the previous path">Prev</button><button type="button" id="paths-next" title="Highlight the next path">Next</button></div>
     <div id="paths-list" class="small"></div>
+    <p id="paths-temporal-note" class="muted small"></p>
   </section>
   <section id="algo-section"><h2>Analyze</h2>
     <div class="row small"><select id="algo" aria-label="Algorithm"><option value="degree" data-kind="numeric">Degree</option></select><select id="algo-scope" aria-label="Scope" title="What to run it on"><option value="all">whole graph</option><option value="filter">current filter (server)</option><option value="visible">visible nodes</option><option value="selection">selection</option></select></div>
@@ -79,6 +80,9 @@
     <div id="community-collapse-list" class="small"></div>
     <div class="row small"><label title="Re-run when the filter or visible set changes"><input type="checkbox" id="algo-auto" checked> Recompute on filter change</label><button id="algo-clear">Clear</button></div>
     <div id="algo-cost" class="muted small"></div><div id="algo-result"></div>
+    <div class="row small"><button type="button" id="evolving-run" title="Leiden seed 1 on cumulative time cuts of the visible graph">Evolving communities</button><button type="button" id="temporal-clear">Clear temporal</button></div>
+    <p id="temporal-metrics-note" class="muted small">Temporal closeness, evolving communities, and bursts use the visible graph. Times follow eventTime, then updatedAt, then date/time/ts.</p>
+    <div id="evolving-communities" class="small"></div>
   </section>
   <section id="insights-section"><h2>Insights</h2>
     <p class="muted small">Bridges, outliers, and dense clusters on the visible graph. Connectivity is undirected. A visible supernode counts as one node.</p>
@@ -218,9 +222,11 @@
     <div class="events-toolbar">
       <strong>Events</strong>
       <span id="events-readout" class="muted small">Click a mark to select it</span>
+      <button type="button" id="events-bursts" title="Highlight windows whose activity is at least twice the median and at least 3 items">Find bursts</button>
     </div>
     <div id="events-plot"><canvas id="events-canvas" aria-label="Time-aligned event plot"></canvas></div>
     <p id="events-note" class="muted small"></p>
+    <p id="events-burst-note" class="muted small"></p>
   </aside><aside id="history-view" hidden>
     <div class="history-toolbar">
       <strong>History</strong>

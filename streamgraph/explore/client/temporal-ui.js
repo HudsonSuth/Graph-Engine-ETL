@@ -161,6 +161,11 @@ export function renderEventPlot(api) {
     const end = new Date(plot.tMax).toLocaleString();
     ctx.fillText(end, Math.max(plot.pad, width - plot.pad - ctx.measureText(end).width), height - 8);
   }
+  const bands = api.S.bursts?.found ? (api.burstBands?.(plot, api.S.bursts) || []) : [];
+  for (const band of bands) {
+    ctx.fillStyle = dark ? 'rgba(217, 119, 6, 0.28)' : 'rgba(217, 119, 6, 0.22)';
+    ctx.fillRect(band.x, plot.pad - 4, band.w, height - plot.pad * 2 + 8);
+  }
   for (const mark of plot.marks) {
     ctx.globalAlpha = mark.afterCut ? 0.28 : 1;
     ctx.fillStyle = mark.kind === 'link' ? '#C2410C' : '#1F5FD1';

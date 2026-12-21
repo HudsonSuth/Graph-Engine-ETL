@@ -40,6 +40,9 @@ body.history-open #canvas, body.history-open #edge-label-layer, body.history-ope
 #events-plot { flex: 1; min-height: 0; background: var(--background); border: 1px solid var(--dim); }
 #events-canvas { display: block; width: 100%; height: 100%; cursor: pointer; }
 #events-note, #history-body { margin: 6px 0 0; }
+#events-burst-note, #paths-temporal-note, #temporal-metrics-note { margin: 6px 0 0; }
+.temporal-table { width: 100%; border-collapse: collapse; margin: 6px 0; }
+.temporal-table th, .temporal-table td { text-align: left; padding: 2px 4px; border-bottom: 1px solid var(--dim); font-weight: 400; }
 #history-body { flex: 1; overflow: auto; min-height: 0; }
 #history-body .drow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 #history-body .dcols { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }

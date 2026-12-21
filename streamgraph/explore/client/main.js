@@ -14,7 +14,8 @@ import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-vi
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
-import { applyTimeStep, bindTemporal, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
+import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
+import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -660,6 +661,8 @@ function temporalApi() {
     S, graph, store, renderer: () => renderer, applyVisibility, onTime, select, selectLink, selectNodes, fitCamera, toast,
     setMatrixOpen, setProjectionOpen: open => projectionApi().setProjectionOpen(open),
     timeMin: () => tMin, timeMax: () => tMax,
+    applyHighlight, label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
+    burstBands, renderEventPlot: () => renderEventPlot(temporalApi()),
   };
 }
 
@@ -1168,6 +1171,7 @@ function bind() {
   bindProjectionView(projectionApi());
   bindSupernodes(supernodeApi());
   bindTemporal(temporalApi());
+  bindTemporalMetrics(temporalApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); if (S.projectionOpen) renderProjectionView(projectionApi()); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
@@ -1849,6 +1853,10 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, core:
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   startPlayback: () => startPlayback(temporalApi()), stopPlayback: () => stopPlayback(temporalApi()), stepPlayback: () => stepPlayback(temporalApi()),
   setEventsOpen: open => setEventsOpen(temporalApi(), open), setHistoryOpen: open => setHistoryOpen(temporalApi(), open),
+  findTemporalPath: (from, to, opts) => findTemporalPath(temporalApi(), from, to, opts),
+  runTemporalCloseness: () => runTemporalCloseness(temporalApi()),
+  runEvolvingCommunities: () => runEvolvingCommunities(temporalApi()),
+  runBursts: () => runBursts(temporalApi()),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
