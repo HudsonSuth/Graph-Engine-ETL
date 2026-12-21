@@ -14,6 +14,7 @@ import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-vi
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
+import { applyTimeStep, bindTemporal, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -56,6 +57,8 @@ const S = {
   matrixOpen: false, matrixOrder: 'default', matrixModel: null, matrixMarks: null, matrixLayout: null,
   projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
+  playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
+  eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
   undo: [], lag: {},
@@ -483,6 +486,7 @@ function runLayout({ full = false } = {}) {
 }
 let incTimer = null;
 function scheduleIncremental() {
+  if (S.playbackPlaying) return; // playback hides and shows nodes; placed nodes keep their coordinates
   if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutDeferred = true; return; }
   if (incTimer) return;
   incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120);
@@ -642,14 +646,21 @@ let tMin = null, tMax = null;
 function updateTimeRange() {
   let a = Infinity, b = -Infinity; for (const it of store.items.values()) { const t = itemTime(it); if (t != null) { if (t < a) a = t; if (t > b) b = t; } }
   if (a === Infinity) return; tMin = a; tMax = b;
-  if (S.live) { $('#time').value = 1000; $('#time-label').textContent = 'live'; if (S.timeCut != null) { S.timeCut = null; applyVisibility(); } }
+  if (S.live) { $('#time').value = 1000; $('#time-label').textContent = 'live'; if (S.timeCut != null) { S.timeCut = null; applyTimeStep(temporalApi()); } }
 }
 function onTime() {
   const v = Number($('#time').value); S.live = v >= 1000; $('#live').checked = S.live;
   S.timeCut = S.live || tMin == null ? null : tMin + (tMax - tMin) * (v / 1000);
   $('#time-label').textContent = S.timeCut == null ? 'live' : new Date(S.timeCut).toLocaleTimeString();
-  applyVisibility();
+  applyTimeStep(temporalApi());
   repaintOsint();
+}
+function temporalApi() {
+  return {
+    S, graph, store, renderer: () => renderer, applyVisibility, onTime, select, selectLink, selectNodes, fitCamera, toast,
+    setMatrixOpen, setProjectionOpen: open => projectionApi().setProjectionOpen(open),
+    timeMin: () => tMin, timeMax: () => tMax,
+  };
 }
 
 // ---------------------------------------------------------------- details / status / perf
@@ -782,6 +793,8 @@ function projectionApi() {
     renderProjectionView: () => renderProjectionView(projectionApi()),
     setProjectionOpen: open => {
       if (open && S.matrixOpen) setMatrixOpen(false);
+      if (open && S.eventsOpen) setEventsOpen(temporalApi(), false);
+      if (open && S.historyOpen) setHistoryOpen(temporalApi(), false);
       setProjectionOpen(projectionApi(), open);
     },
   };
@@ -831,6 +844,8 @@ function setMatrixOpen(open) {
     if (projection) projection.hidden = true;
     document.body.classList.remove('projection-open');
   }
+  if (S.matrixOpen && S.eventsOpen) setEventsOpen(temporalApi(), false);
+  if (S.matrixOpen && S.historyOpen) setHistoryOpen(temporalApi(), false);
   const panel = $('#matrix-view');
   if (panel) panel.hidden = !S.matrixOpen;
   document.body.classList.toggle('matrix-open', S.matrixOpen);
@@ -1152,6 +1167,7 @@ function bind() {
   bindMatrixView();
   bindProjectionView(projectionApi());
   bindSupernodes(supernodeApi());
+  bindTemporal(temporalApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-seed').onchange = e => { S.layout.seed = Number(e.target.value) || 1; saveLayout(); runLayout({ full: true }); if (S.projectionOpen) renderProjectionView(projectionApi()); };
   $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-time').onchange = e => { S.layout.timeProperty = e.target.value.trim() || null; saveLayout(); if (S.layout.kind === 'timeline') runLayout({ full: true }); };
@@ -1831,6 +1847,8 @@ async function initViews() {
 window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
+  startPlayback: () => startPlayback(temporalApi()), stopPlayback: () => stopPlayback(temporalApi()), stepPlayback: () => stepPlayback(temporalApi()),
+  setEventsOpen: open => setEventsOpen(temporalApi(), open), setHistoryOpen: open => setHistoryOpen(temporalApi(), open),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {

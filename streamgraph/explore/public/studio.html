@@ -69,6 +69,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
     </section>
     <section><h2>Time</h2>
       <input type="range" id="time" min="0" max="1000" value="1000" aria-label="Show up to this time">
+      <div class="row small"><button type="button" id="time-play" aria-pressed="false" title="Step the time cut forward. Stops at the end of the range.">Play</button><label>Speed <select id="time-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
       <div class="row small"><label><input type="checkbox" id="live" checked> Live</label><span id="time-label" class="muted">live</span></div>
     </section>
     <section id="map-section" hidden><h2>Map</h2>
