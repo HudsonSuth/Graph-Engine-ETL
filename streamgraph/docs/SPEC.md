@@ -1669,17 +1669,18 @@ Phase 1 makes the loop **query → expand → analyse → select → query again
 
 ### 23.3 Paths
 
-**Request:** `POST /api/explore/session/:sid/paths`, body `{fromId, toId, maxHops ≤ 8, maxPaths ≤ 500, mode all|shortest, directed, linkTypes[], nodeTypes[], where[]}`.
+**Request:** `POST /api/explore/session/:sid/paths`, body `{fromId, toId, maxHops ≤ 8, maxPaths ≤ 500, mode all|shortest|kshortest, k, directed, linkTypes[], blockedLinkTypes[], mustPass[], avoid[], weightProperty, nodeTypes[], where[]}`.
 
-**Response:** `{found, shortest, paths:[{nodeIds, linkIds, hops}], truncated, items}`.
+**Response:** `{found, shortest, paths:[{nodeIds, linkIds, hops, cost}], truncated, items}`.
 
-**Search:** iterative deepening DFS, pruned by a BFS distance-to-target bound, so the shortest paths come first. Parallel links collapse to the lowest link id.
+**Search:** iterative deepening DFS, pruned by a BFS distance-to-target bound, so the shortest paths come first. Parallel links collapse to the lowest link id. `kshortest` uses Yen's loopless k-shortest paths. Cost is hop count unless `weightProperty` names a link property; a finite numeric value is the edge cost, otherwise the edge costs 1, matching Analyze `shortest_path`.
 
 **UI:**
 
-* The Paths panel has "all simple" or "shortest" mode and a hop limit.
-* The list shows each path with its hop count.
-* Clicking a row highlights that path.
+* The Paths panel has "all simple", "shortest only", or "k-shortest" mode, a hop limit, and k.
+* Allow / block link types, must-pass nodes, and avoid nodes constrain every mode.
+* The list shows each path with its hop count, and cost when a weight property is set.
+* Clicking a row, or Prev / Next, highlights that path.
 * **Isolate** hides everything that is not on the shown path or paths.
 
 ### 23.4 Node summary

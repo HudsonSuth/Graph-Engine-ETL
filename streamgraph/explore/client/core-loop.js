@@ -105,15 +105,66 @@ export function collapseBy(ids, linkType = null) {
 }
 
 // ---------------------------------------------------------------- paths (§23.3)
-export async function findPaths(from, to, { maxHops = Number($('#paths-hops')?.value) || 4, mode = $('#paths-mode')?.value || 'all', directed = !!$('#path-directed')?.checked, maxPaths = 50 } = {}) {
+function selectedValues(sel) { return sel ? [...sel.selectedOptions].map(o => o.value) : []; }
+function parseNodeList(text) {
+  const tokens = String(text || '').split(/[,\n]+/).map(s => s.trim()).filter(Boolean);
+  const ids = [];
+  for (const token of tokens) {
+    if (X.graph.hasNode(token)) { ids.push(token); continue; }
+    let found = null;
+    X.graph.forEachNode((id, attr) => { if (!found && (id === token || attr.item?.label === token || X.label(id) === token)) found = id; });
+    ids.push(found || token);
+  }
+  return [...new Set(ids)];
+}
+function addSelectionTo(input) {
+  if (!input) return;
+  const extra = [...X.S.selected].filter(id => X.graph.hasNode(id));
+  const cur = parseNodeList(input.value);
+  input.value = [...new Set([...cur, ...extra])].join(', ');
+}
+export function refreshPathControls() {
+  const types = new Set(), weights = new Set();
+  X.graph.forEachEdge((e, a) => {
+    if (a.item?.type) types.add(a.item.type);
+    for (const [k, v] of Object.entries(a.item?.properties || {})) if (typeof v === 'number' && Number.isFinite(v)) weights.add(k);
+  });
+  for (const id of ['#paths-allow', '#paths-block']) {
+    const el = $(id); if (!el) continue;
+    const cur = selectedValues(el), want = [...types].sort().join('\u0001');
+    if (el.dataset.types !== want) { el.dataset.types = want; el.innerHTML = [...types].sort().map(t => `<option ${cur.includes(t) ? 'selected' : ''}>${esc(t)}</option>`).join(''); }
+  }
+  const list = $('#paths-weight-list'); if (list) list.innerHTML = [...weights].sort().map(w => `<option value="${esc(w)}">`).join('');
+}
+function pathRequestOptions({ maxHops, mode, directed, maxPaths } = {}) {
+  refreshPathControls();
+  const allow = selectedValues($('#paths-allow')), block = selectedValues($('#paths-block'));
+  const weight = ($('#paths-weight')?.value || '').trim();
+  return {
+    maxHops: maxHops ?? (Number($('#paths-hops')?.value) || 4),
+    mode: mode ?? ($('#paths-mode')?.value || 'all'),
+    directed: directed ?? !!$('#path-directed')?.checked,
+    maxPaths: maxPaths ?? 50,
+    k: Number($('#paths-k')?.value) || 5,
+    weightProperty: weight || undefined,
+    linkTypes: allow.length ? allow : undefined,
+    blockedLinkTypes: block.length ? block : undefined,
+    mustPass: parseNodeList($('#paths-must')?.value),
+    avoid: parseNodeList($('#paths-avoid')?.value),
+  };
+}
+export async function findPaths(from, to, opts = {}) {
   const { S } = X;
   if (!from || !to) { const sel = [...S.selected]; if (sel.length !== 2) { X.toast('Select exactly two nodes (shift-click or lasso) to find paths'); return null; } [from, to] = sel; }
-  const r = await X.api(`/api/explore/session/${S.sessionId}/paths`, { fromId: from, toId: to, maxHops, mode, directed, maxPaths });
+  const req = pathRequestOptions(opts);
+  const r = await X.api(`/api/explore/session/${S.sessionId}/paths`, { fromId: from, toId: to, ...req });
   S.core.paths = r.found ? { ...r, from, to, idx: -1 } : null;
   if (!r.found) { S.pathIds = null; renderPaths(); X.applyHighlight(); X.toast(r.message || 'No path'); return r; }
   X.addItems(r.items);
   showPath(-1);
-  X.toast(`${r.paths.length} path${r.paths.length > 1 ? 's' : ''} (shortest ${r.shortest.hops} hop${r.shortest.hops > 1 ? 's' : ''})${r.truncated ? `, capped at ${maxPaths}` : ''}`);
+  const cost = r.shortest?.cost, hops = r.shortest?.hops;
+  const costBit = r.weightProperty && cost != null ? `, cost ${fmt(cost)}` : '';
+  X.toast(`${r.paths.length} path${r.paths.length > 1 ? 's' : ''} (shortest ${hops} hop${hops > 1 ? 's' : ''}${costBit})${r.truncated ? `, capped at ${req.mode === 'kshortest' ? req.k : req.maxPaths}` : ''}`);
   if ($('#paths-isolate')?.checked) isolatePaths(true);
   return r;
 }
@@ -137,7 +188,12 @@ function renderPaths() {
   if (!P) { el.innerHTML = ''; return; }
   const lab = id => esc(X.graph.hasNode(id) ? X.label(id) : id);
   el.innerHTML = `<div class="path-item ${P.idx < 0 ? 'on' : ''}" data-i="-1">All ${P.paths.length} path${P.paths.length > 1 ? 's' : ''}${P.truncated ? ' (capped)' : ''}</div>` +
-    P.paths.slice(0, 50).map((p, i) => `<div class="path-item ${P.idx === i ? 'on' : ''}" data-i="${i}"><b>${p.hops}</b> ${p.nodeIds.map(lab).join(' → ')}</div>`).join('');
+    P.paths.slice(0, 50).map((p, i) => `<div class="path-item ${P.idx === i ? 'on' : ''}" data-i="${i}"><b>${p.hops}</b>${p.cost != null && p.cost !== p.hops ? ` · ${fmt(p.cost)}` : ''} ${p.nodeIds.map(lab).join(' → ')}</div>`).join('');
+}
+export function stepPath(delta) {
+  const P = X.S.core.paths; if (!P?.paths?.length) return;
+  const n = P.paths.length, cur = P.idx < 0 ? (delta > 0 ? -1 : 0) : P.idx;
+  showPath(((cur + delta) % n + n) % n);
 }
 
 // ---------------------------------------------------------------- algorithms + visual encoding (§23.5)
@@ -322,6 +378,7 @@ export function updateBulkbar() {
   bar.hidden = n === 0; $('#bulk-count').textContent = `${n} selected`; $('#bulk-paths').hidden = n !== 2;
   const types = new Set(); X.graph.forEachEdge((e, a) => types.add(a.item.type)); const cur = [...$('#q-types').selectedOptions].map(o => o.value);
   const want = [...types].sort().join('\u0001'); if ($('#q-types').dataset.types !== want) { $('#q-types').dataset.types = want; $('#q-types').innerHTML = [...types].sort().map(t => `<option ${cur.includes(t) ? 'selected' : ''}>${esc(t)}</option>`).join(''); }
+  refreshPathControls();
 }
 
 // ---------------------------------------------------------------- context menus (§23.7)
@@ -415,6 +472,11 @@ function bindPanel() {
   $('#paths-find').onclick = () => findPaths();
   $('#paths-isolate').onchange = e => isolatePaths(e.target.checked);
   $('#paths-list').onclick = e => { const it = e.target.closest('[data-i]'); if (it) showPath(Number(it.dataset.i)); };
+  if ($('#paths-prev')) $('#paths-prev').onclick = () => stepPath(-1);
+  if ($('#paths-next')) $('#paths-next').onclick = () => stepPath(1);
+  if ($('#paths-must-sel')) $('#paths-must-sel').onclick = () => addSelectionTo($('#paths-must'));
+  if ($('#paths-avoid-sel')) $('#paths-avoid-sel').onclick = () => addSelectionTo($('#paths-avoid'));
+  refreshPathControls();
   for (const b of document.querySelectorAll('[data-tool]')) b.onclick = () => setTool(b.dataset.tool);
   const B = { 'bulk-expand': () => expandStream([...X.S.selected], { hops: 1 }), 'bulk-expand2': () => expandStream([...X.S.selected], { hops: 2 }), 'bulk-hide': () => bulk.hide(), 'bulk-pin': () => bulk.pin(), 'bulk-isolate': () => bulk.isolate(),
     'bulk-paths': () => findPaths(), 'bulk-analyze': () => bulk.analyze(), 'bulk-view': () => bulk.saveAsView(), 'bulk-query': () => bulk.query(), 'bulk-clear': () => X.clearSelection(), 'bulk-neighbours': () => bulk.selectNeighbors() };
