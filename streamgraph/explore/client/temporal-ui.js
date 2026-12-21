@@ -149,10 +149,11 @@ export function renderEventPlot(api) {
   ctx.strokeStyle = dark ? '#374151' : '#E3E7EE';
   ctx.fillStyle = dark ? '#D1D5DB' : '#5B6475';
   ctx.font = '11px system-ui, sans-serif';
+  const laneH = plot.lanes.length ? (height - plot.pad * 2) / plot.lanes.length : height;
   for (let i = 0; i < plot.lanes.length; i++) {
-    const y = plot.pad + (i + 0.5) * ((height - plot.pad * 2) / Math.max(1, plot.lanes.length));
+    const y = plot.pad + (i + 0.5) * laneH;
     ctx.beginPath(); ctx.moveTo(plot.pad, y); ctx.lineTo(width - plot.pad, y); ctx.stroke();
-    ctx.fillText(`${plot.lanes[i].kind} ${plot.lanes[i].type}`, 4, y - 4);
+    if (laneH >= 14) ctx.fillText(`${plot.lanes[i].kind} ${plot.lanes[i].type}`, 4, y - 4);
   }
   ctx.fillStyle = dark ? '#9CA3AF' : '#5B6475';
   if (plot.tMin != null) {
