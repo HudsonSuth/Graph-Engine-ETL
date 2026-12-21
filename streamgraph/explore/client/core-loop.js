@@ -327,7 +327,7 @@ export function nodesInPolygon(poly) {
 export function applySelection(ids, mode = 'replace') {
   const { S } = X;
   if (mode === 'replace') S.selected = new Set(ids); else if (mode === 'add') ids.forEach(id => S.selected.add(id)); else ids.forEach(id => S.selected.delete(id));
-  S.pathIds = null; X.applyHighlight(); updateBulkbar();
+  S.pathIds = null; S.insightIds = null; S.insightKey = null; X.applyHighlight(); updateBulkbar();
 }
 export function setTool(tool) {
   const { S } = X; S.core.tool = S.core.tool === tool ? null : tool;

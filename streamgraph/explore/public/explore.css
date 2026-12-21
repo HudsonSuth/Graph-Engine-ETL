@@ -199,6 +199,7 @@ body.presenting #map .maplibregl-ctrl-top-right { display: none; }
 #paths-list .path-item { padding: 2px 4px; border-radius: 4px; cursor: pointer; word-break: break-word; } #paths-list .path-item:hover, #paths-list .path-item.on { background: var(--background); }
 #paths-section select[multiple] { width: 100%; min-height: 3.6em; } #paths-section label.small { display: block; margin: 4px 0; } #paths-must, #paths-avoid { width: 8.5em; }
 #algo-result .top-item { display: flex; justify-content: space-between; gap: 6px; cursor: pointer; font-size: 11px; padding: 1px 2px; } #algo-result .top-item:hover { background: var(--background); }
+#insights-list .insight-h { font-weight: 600; margin: 8px 0 2px; } #insights-list .insight-item { padding: 3px 4px; border-radius: 4px; cursor: pointer; } #insights-list .insight-item:hover, #insights-list .insight-item.on { background: var(--background); } #insights-detail { margin: 6px 0; }
 #algo-result p { margin: 3px 0; } #algo-params input { width: 4.5em; }
 table.enc-values { margin-top: 6px; }
 #help-list th { text-align: left; padding: 2px 12px 2px 0; white-space: nowrap; } kbd { background: var(--background); border: 1px solid var(--dim); border-radius: 4px; padding: 0 5px; font: 11px ui-monospace, monospace; }

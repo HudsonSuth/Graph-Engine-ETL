@@ -78,6 +78,12 @@
     <div class="row small"><label title="Re-run when the filter or visible set changes"><input type="checkbox" id="algo-auto" checked> Recompute on filter change</label><button id="algo-clear">Clear</button></div>
     <div id="algo-cost" class="muted small"></div><div id="algo-result"></div>
   </section>
+  <section id="insights-section"><h2>Insights</h2>
+    <p class="muted small">Bridges, outliers, and dense clusters on the visible graph. Connectivity is undirected. A visible supernode counts as one node.</p>
+    <div class="row small"><button type="button" id="insights-run" title="Analyse the visible graph">Find insights</button><button type="button" id="insights-clear">Clear</button></div>
+    <div id="insights-detail" class="small"></div>
+    <div id="insights-list" class="small"></div>
+  </section>
   <section><h2>Time</h2>
     <input type="range" id="time" min="0" max="1000" value="1000" aria-label="Time window end">
     <div class="row small"><label><input type="checkbox" id="live" checked> Live</label><span id="time-label" class="muted">live</span></div>

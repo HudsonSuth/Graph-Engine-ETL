@@ -13,6 +13,7 @@ import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, node
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
+import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
@@ -326,8 +327,13 @@ function applyHighlight() {
   renderer.setEdgesState(graph.edges(), { isHighlighted: false, isPath: false });
   const nodes = new Set(), edges = new Set();
   if (S.pathIds) { for (const n of S.pathIds.nodeIds) if (graph.hasNode(n)) nodes.add(n); for (const e of S.pathIds.linkIds) if (graph.hasEdge(e)) { edges.add(e); renderer.setEdgeState(e, { isPath: true }); } }
-  for (const id of S.selected) { if (!graph.hasNode(id)) continue; const nb = neighborhood(graph, id); nb.nodes.forEach(n => nodes.add(n)); nb.links.forEach(e => edges.add(e)); }
-  if (S.selectedLinks) for (const id of S.selectedLinks) if (graph.hasEdge(id)) { edges.add(id); const [s, t] = graph.extremities(id); nodes.add(s); nodes.add(t); renderer.setEdgeState(id, { isPath: true }); }
+  if (S.insightIds) {
+    for (const n of S.insightIds.nodeIds) if (graph.hasNode(n)) nodes.add(n);
+    for (const e of S.insightIds.linkIds) if (graph.hasEdge(e)) { edges.add(e); renderer.setEdgeState(e, { isPath: true }); }
+  } else {
+    for (const id of S.selected) { if (!graph.hasNode(id)) continue; const nb = neighborhood(graph, id); nb.nodes.forEach(n => nodes.add(n)); nb.links.forEach(e => edges.add(e)); }
+    if (S.selectedLinks) for (const id of S.selectedLinks) if (graph.hasEdge(id)) { edges.add(id); const [s, t] = graph.extremities(id); nodes.add(s); nodes.add(t); renderer.setEdgeState(id, { isPath: true }); }
+  }
   if (nodes.size) renderer.setNodesState([...nodes], { isHighlighted: true });
   if (edges.size) renderer.setEdgesState([...edges], { isHighlighted: true });
   const sel = [...S.selected].filter(id => graph.hasNode(id)); if (sel.length) renderer.setNodesState(sel, { isSelected: true });
@@ -335,20 +341,21 @@ function applyHighlight() {
   showDetails(); syncLinkedSelection(); if (S.core) CL.updateBulkbar();
   scheduleLabelPlan();
 }
-function select(id, additive = false) { if (!additive) { S.selected.clear(); S.selectedLinks.clear(); } if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; applyHighlight(); }
+function clearInsightHighlight() { S.insightIds = null; S.insightKey = null; }
+function select(id, additive = false) { if (!additive) { S.selected.clear(); S.selectedLinks.clear(); } if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; clearInsightHighlight(); applyHighlight(); }
 function selectLink(ids, additive = false) {
   const list = (Array.isArray(ids) ? ids : [ids]).filter(id => graph.hasEdge(id));
   if (!additive) { S.selected.clear(); S.selectedLinks.clear(); }
   for (const id of list) { if (S.selectedLinks.has(id) && additive) S.selectedLinks.delete(id); else S.selectedLinks.add(id); }
-  S.pathIds = null; applyHighlight();
+  S.pathIds = null; clearInsightHighlight(); applyHighlight();
 }
 function selectNodes(ids, additive = false) {
   if (!additive) { S.selected.clear(); S.selectedLinks.clear(); }
   for (const id of ids) if (graph.hasNode(id)) S.selected.add(id);
-  S.pathIds = null; applyHighlight();
+  S.pathIds = null; clearInsightHighlight(); applyHighlight();
 }
-function clearSelection() { S.selected.clear(); S.selectedLinks.clear(); S.pathIds = null; applyHighlight(); }
-function selectAllVisible() { if (graph.order > 20000) return toast('Select all is capped at 20,000 visible nodes'); S.selected = new Set(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); S.selectedLinks.clear(); applyHighlight(); }
+function clearSelection() { S.selected.clear(); S.selectedLinks.clear(); S.pathIds = null; clearInsightHighlight(); applyHighlight(); }
+function selectAllVisible() { if (graph.order > 20000) return toast('Select all is capped at 20,000 visible nodes'); S.selected = new Set(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); S.selectedLinks.clear(); clearInsightHighlight(); applyHighlight(); }
 
 // ---------------------------------------------------------------- visibility: type filter, collapse, time window (§11.3, §11.6)
 function itemTime(it) { const t = Date.parse(it.eventTime || it.updatedAt); return Number.isNaN(t) ? null : t; }
@@ -759,6 +766,12 @@ function supernodeApi() {
     S, graph, renderer: () => renderer,
     restyleNode, restyleEdge, applyVisibility, select, selectNodes, toast,
     scheduleLabelPlan, runAlgo: (...args) => CL.runAlgo(...args),
+  };
+}
+function insightsApi() {
+  return {
+    S, graph, renderer: () => renderer, applyHighlight, fitCamera, toast,
+    label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
   };
 }
 function projectionApi() {
@@ -1246,7 +1259,7 @@ function applyLabelPlan() {
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
     const fontSize = a.labelSize || 13;
-    const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
+    const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
     if (S.layout.kind === 'embedding') {
       const metrics = embeddingLabelMetrics(fontSize, node.block, embedScale);
@@ -1281,7 +1294,7 @@ function applyLabelPlan() {
     if (!a.label) return;
     edges.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, points, label: a.label, fontSize: a.labelSize || 11 });
   });
-  const forceNodes = [...S.selected, ...(S.hovered ? [S.hovered] : [])];
+  const forceNodes = [...S.selected, ...(S.insightIds?.nodeIds || []), ...(S.hovered ? [S.hovered] : [])];
   const forceEdges = graph.filterEdges((e, _a, s, t) => {
     const st = renderer.getEdgeState(e);
     if (st.isHighlighted || st.isPath || e === S.hoveredEdge) return true;
@@ -1817,6 +1830,7 @@ async function initViews() {
 // expose for automated checks (tests / screenshots / benchmarks)
 window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
+  findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
 
 async function pollProcessor() {
@@ -2607,7 +2621,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   await loadStyle();
   await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  createRenderer(); bind(); bindDesigner();
+  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi());
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')), renderCommunityList: () => renderCommunityList(supernodeApi()), groupSelection: () => groupSelection(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()) });

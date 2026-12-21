@@ -293,6 +293,7 @@ The loop is **query → expand → analyse → select → query again**. It runs
   * Map the result with one click to **Size**, **Colour** (with a legend; click a group to select it) or **Edge width**.
   * Filter- and visible-scoped mappings re-run automatically when the filter changes.
   * Saved views remember the mappings.
+* **Insights.** **Find insights** analyses the visible graph. Connectivity is treated as undirected. Bridge nodes and links are articulation points and bridges (removing them increases the number of connected groups). Outliers are nodes whose degree or betweenness has a modified z-score of at least 3.5 (median and MAD; mean absolute deviation when MAD is 0). Dense clusters reuse Leiden, then keep communities with at least 3 nodes, internal density at least 0.5, and at least 3 internal links. Maximal cliques of at least 3 nodes are also listed, because a clique is densely connected even when the surrounding Leiden community is sparse. Each finding has a one-line explanation; click it to highlight the node, link, or cluster members. Labels of highlighted items stay visible. A visible supernode is analysed as one node; hidden members are left out.
 * **Select.**
   * **L** draws a lasso and **B** draws a box. Shift adds to the selection and Alt removes from it.
   * The bulk bar offers expand, +2 hops, +neighbours, hide, pin, set as filter, analyze selection, save as view, paths, and a **query** box (hops, direction, link types) that streams a new neighbourhood from the selection.
