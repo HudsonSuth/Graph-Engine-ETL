@@ -47,6 +47,15 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
       <div id="insights-detail" class="small"></div>
       <div id="insights-list" class="small"></div>
     </section>
+    <section id="motifs-section"><h2>Motifs</h2>
+      <p class="muted small">Triangles and other small repeated patterns on what is shown. Self-links are ignored. Parallel links count once. A visible supernode counts as one node.</p>
+      <div class="row small"><button type="button" id="motifs-run" title="Find motifs on what is shown">Find motifs</button><button type="button" id="motifs-clear">Clear</button></div>
+      <div class="row small"><button type="button" id="motifs-prev" title="Highlight the previous motif instance">Prev</button><button type="button" id="motifs-next" title="Highlight the next motif instance">Next</button></div>
+      <div class="row small"><label>Map <select id="motifs-map-type" aria-label="Motif count to map"><option value="triangle">triangles per node</option><option value="open-triad">open triads per node</option><option value="star">stars per node</option><option value="hub">hubs per node</option><option value="square">squares per node</option><option value="feed-forward">feed-forward loops per node</option><option value="directed-cycle">directed 3-cycles per node</option><option value="chain">chains per node</option></select></label><button type="button" id="motifs-map-size">Size</button><button type="button" id="motifs-map-color">Colour</button></div>
+      <div id="motifs-detail" class="small"></div>
+      <div id="motifs-selected" class="muted small"></div>
+      <div id="motifs-list" class="small"></div>
+    </section>
     <section id="paths-section"><h2>Paths between two things</h2>
       <div class="row small"><label>Max steps <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Which paths"><option value="all">all routes</option><option value="shortest">shortest only</option><option value="temporal">time-respecting</option></select></div>
       <div class="row small"><button id="paths-find" title="Routes between the two selected things (G)">Find routes</button><label><input type="checkbox" id="paths-isolate"> Show only the routes</label></div>
