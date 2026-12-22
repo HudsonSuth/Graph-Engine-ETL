@@ -91,6 +91,15 @@
     <div id="insights-detail" class="small"></div>
     <div id="insights-list" class="small"></div>
   </section>
+  <section id="motifs-section"><h2>Motifs</h2>
+    <p class="muted small">Triangles and other small repeated patterns on the visible graph. Self-links are ignored. Parallel links count once. A visible supernode counts as one node.</p>
+    <div class="row small"><button type="button" id="motifs-run" title="Find motifs on the visible graph">Find motifs</button><button type="button" id="motifs-clear">Clear</button></div>
+    <div class="row small"><button type="button" id="motifs-prev" title="Highlight the previous motif instance">Prev</button><button type="button" id="motifs-next" title="Highlight the next motif instance">Next</button></div>
+    <div class="row small"><label>Map <select id="motifs-map-type" aria-label="Motif count to map"><option value="triangle">triangles per node</option><option value="open-triad">open triads per node</option><option value="star">stars per node</option><option value="hub">hubs per node</option><option value="square">squares per node</option><option value="feed-forward">feed-forward loops per node</option><option value="directed-cycle">directed 3-cycles per node</option><option value="chain">chains per node</option></select></label><button type="button" id="motifs-map-size">Size</button><button type="button" id="motifs-map-color">Colour</button></div>
+    <div id="motifs-detail" class="small"></div>
+    <div id="motifs-selected" class="muted small"></div>
+    <div id="motifs-list" class="small"></div>
+  </section>
   <section><h2>Time</h2>
     <input type="range" id="time" min="0" max="1000" value="1000" aria-label="Time window end">
     <div class="row small"><button type="button" id="time-play" aria-pressed="false" title="Step the time cut forward. Stops at the end of the range.">Play</button><label>Speed <select id="time-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>

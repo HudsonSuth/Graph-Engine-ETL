@@ -183,7 +183,7 @@ export function showPath(idx) {
   const { S } = X, P = S.core.paths; if (!P) return;
   P.idx = idx; const list = idx < 0 ? P.paths : [P.paths[idx]];
   const nodeIds = [...new Set(list.flatMap(p => p.nodeIds))], linkIds = [...new Set(list.flatMap(p => p.linkIds))];
-  S.pathIds = { nodeIds, linkIds }; S.selected.clear();
+  S.pathIds = { nodeIds, linkIds }; S.selected.clear(); S.motifIds = null; S.motifKey = null;
   if (S.core.isolate) isolatePaths(true);
   X.applyHighlight(); renderPaths();
 }
@@ -348,7 +348,7 @@ export function nodesInPolygon(poly) {
 export function applySelection(ids, mode = 'replace') {
   const { S } = X;
   if (mode === 'replace') S.selected = new Set(ids); else if (mode === 'add') ids.forEach(id => S.selected.add(id)); else ids.forEach(id => S.selected.delete(id));
-  S.pathIds = null; S.insightIds = null; S.insightKey = null; X.applyHighlight(); updateBulkbar();
+  S.pathIds = null; S.insightIds = null; S.insightKey = null; S.motifIds = null; S.motifKey = null; X.applyHighlight(); updateBulkbar();
 }
 export function setTool(tool) {
   const { S } = X; S.core.tool = S.core.tool === tool ? null : tool;
@@ -419,7 +419,7 @@ function showMenu(x, y, title, items) {
   return m;
 }
 export async function nodeMenu(id, x, y) {
-  const { S } = X; if (!S.selected.has(id)) { S.selected = new Set([id]); S.pathIds = null; X.applyHighlight(); updateBulkbar(); }
+  const { S } = X; if (!S.selected.has(id)) { S.selected = new Set([id]); S.pathIds = null; S.motifIds = null; S.motifKey = null; X.applyHighlight(); updateBulkbar(); }
   const sel = [...S.selected], multi = sel.length > 1;
   const items = [
     { label: multi ? `Expand ${sel.length} selected` : 'Expand neighbours', key: 'expand', hint: 'E', run: () => expandStream(sel, { hops: 1 }) },

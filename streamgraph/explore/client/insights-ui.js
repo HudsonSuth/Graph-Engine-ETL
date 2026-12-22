@@ -78,6 +78,8 @@ export function selectInsight(api, key) {
   api.S.insightKey = key;
   api.S.insightIds = { nodeIds: finding.nodeIds.filter(id => api.graph.hasNode(id)), linkIds: finding.linkIds.filter(id => api.graph.hasEdge(id)) };
   api.S.pathIds = null;
+  api.S.motifIds = null;
+  api.S.motifKey = null;
   api.S.selected = new Set(api.S.insightIds.nodeIds);
   api.S.selectedLinks = new Set(api.S.insightIds.linkIds);
   api.applyHighlight();

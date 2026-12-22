@@ -178,6 +178,7 @@ export function runBursts(api) {
   if (!spread.usable) {
     api.S.bursts = { found: false, message: spread.message, bursts: [], items: [] };
     api.S.insightIds = null;
+    api.S.motifIds = null;
     api.applyHighlight?.();
     setNote('#events-burst-note', spread.message);
     api.toast?.(spread.message);
@@ -189,6 +190,7 @@ export function runBursts(api) {
   const nodeIds = result.items.filter(id => api.graph.hasNode(id));
   const linkIds = result.items.filter(id => api.graph.hasEdge(id));
   api.S.insightIds = result.bursts.length ? { nodeIds, linkIds } : null;
+  api.S.motifIds = null;
   api.S.pathIds = null;
   api.applyHighlight?.();
   const note = result.bursts.length
