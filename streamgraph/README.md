@@ -189,6 +189,8 @@ Models (admin only): `GET|POST /api/studio/models` (the registry; validated, lit
 
 Natural language to Cypher: `POST /api/explore/nl-cypher` with `{ question, exportOptIn?, model? }` returns `{ cypher, params, validated, backend, nodes, edges, rows, warnings }`. The same handler is at `POST /api/explore/x/nl/cypher`. A rejected query returns `{ error, code, cypher, params, validated: false }`. See [docs/nl-cypher.md](docs/nl-cypher.md).
 
+Explore Ask: `/explore` has an Ask box for classic questions and analytics intents such as highest-betweenness bridges. `POST /api/explore/nl-ask` with `{ question, ids? }` is read-only and access-filtered. See [docs/nl-analytics.md](docs/nl-analytics.md).
+
 Agent flows (off until `agents.enabled` is true): `POST /api/agents/run`, `POST /api/agents/:id/resume`, `POST /api/agents/:id/continue` (a thread stalled by a crash), `GET /api/agents/pending`, `GET|POST /api/agents/reviews`, `POST /api/agents/:id/cancel`, `GET /api/agents/:id`, `GET /api/agents/threads`, `GET /api/agents/traces`, `GET|POST /api/agents/schedules`, `POST /api/agents/schedules/:id`, `POST /api/agents/schedules/:id/run`, `DELETE /api/agents/schedules/:id`. See [docs/llm-agent.md](docs/llm-agent.md).
 
 ## Tests

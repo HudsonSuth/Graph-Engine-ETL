@@ -32,6 +32,12 @@
   <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
 </header>
 <aside id="left">
+  <section id="ask-section"><h2>Ask</h2>
+    <p class="muted small">Plain-English questions, including analytics. Read-only. Built-in rules, no paid model.</p>
+    <input id="ask" type="search" placeholder="e.g. highest betweenness bridges" aria-label="Ask a question">
+    <div class="row"><button type="button" id="ask-run">Ask</button><button type="button" id="ask-clear">Clear</button></div>
+    <div id="ask-answer" class="small" role="status" aria-live="polite"></div>
+  </section>
   <section><h2 id="legend-title">Types</h2><div id="legend"></div><p class="muted small">Click a type to hide/show it (view only).</p></section>
   <section><h2>Layout</h2>
     <label><input type="checkbox" id="incremental"> Incremental (stable)</label>
@@ -271,6 +277,7 @@
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-group" title="Replace the selected nodes with one supernode">Group selection</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
+  <div id="ask-banner" hidden role="status" aria-live="polite"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
 <aside id="right"><h2>Inspector</h2><div id="linked-view" hidden></div><div id="details"></div></aside>
 <footer><span id="counts"></span><span id="scope-badge" hidden></span><span id="perf-badge" title="Loaded in the browser vs total the server holds (that you may see)"></span><span id="perf"></span><span id="status"></span></footer>

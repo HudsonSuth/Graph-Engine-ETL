@@ -15,6 +15,7 @@ import { bindProjectionView, renderProjectionView, setProjectionOpen } from './p
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
+import { bindAsk, runAsk } from './ask-ui.js';
 import { bindMotifs, findVisibleMotifs, highlightMotifType, renderSelectedMotifs, selectMotif, stepMotif } from './motifs-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
 import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
@@ -808,6 +809,15 @@ function motifsApi() {
     S, graph, renderer: () => renderer, applyHighlight, fitCamera, toast,
     label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
     mapTo: (ch, r) => CL.mapTo(ch, r),
+  };
+}
+function askApi() {
+  return {
+    S, graph, renderer: () => renderer, applyHighlight, fitCamera, toast, addItems, searchGraph,
+    send: (path, body) => sendJson(path, 'POST', body),
+    mapTo: (ch, r) => CL.mapTo(ch, r),
+    clearEncodings: () => CL.clearEncodings(),
+    label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
   };
 }
 function projectionApi() {
@@ -1889,6 +1899,7 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, core:
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
+  ask: question => runAsk(askApi(), question),
   highlightMotifType: typeId => highlightMotifType(motifsApi(), typeId), stepMotif: delta => stepMotif(motifsApi(), delta),
   startPlayback: () => startPlayback(temporalApi()), stopPlayback: () => stopPlayback(temporalApi()), stepPlayback: () => stepPlayback(temporalApi()),
   setEventsOpen: open => setEventsOpen(temporalApi(), open), setHistoryOpen: open => setHistoryOpen(temporalApi(), open),
@@ -2686,7 +2697,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   await loadStyle();
   await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi());
+  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi()); bindAsk(askApi());
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')), renderCommunityList: () => renderCommunityList(supernodeApi()), groupSelection: () => groupSelection(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()) });
