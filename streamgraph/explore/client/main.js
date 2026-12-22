@@ -16,6 +16,8 @@ import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlow
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
+import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
+import { listCommunities } from '../shared/supernodes.js';
 import { bindMotifs, findVisibleMotifs, highlightMotifType, renderSelectedMotifs, selectMotif, stepMotif } from './motifs-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
 import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
@@ -425,6 +427,7 @@ function applyVisibility() {
   if (S.matrixOpen) renderMatrixView();
   if (S.projectionOpen) renderProjectionView(projectionApi());
   if (S.flowOpen) renderFlowView(flowApi());
+  scheduleLayoutRecommend(layoutRecommendApi());
 }
 function toggleType(type) { S.undo.push({ kind: 'filter', hiddenTypes: new Set(S.hiddenTypes) }); if (S.hiddenTypes.has(type)) S.hiddenTypes.delete(type); else S.hiddenTypes.add(type); applyVisibility(); }
 
@@ -819,6 +822,34 @@ function askApi() {
     clearEncodings: () => CL.clearEncodings(),
     label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
   };
+}
+function layoutRecommendApi() {
+  return {
+    S, graph, renderer: () => renderer, toast,
+    send: (path, body) => sendJson(path, 'POST', body),
+    applyRecommendation: rec => applyLayoutRecommendation(rec),
+  };
+}
+async function applyLayoutRecommendation(rec) {
+  if (!rec?.layout) return;
+  S.undo.push({ kind: 'layout', layout: { ...S.layout } });
+  S.layout.kind = rec.layout;
+  if (rec.timeProperty) S.layout.timeProperty = rec.timeProperty;
+  if (rec.groupBy) S.layout.groupBy = rec.groupBy;
+  if (rec.layout === 'hierarchy' && !S.layout.orientation) S.layout.orientation = 'down';
+  saveLayout(); syncLayoutControls(); restyleAll();
+  await runLayout({ full: true });
+  const grouping = rec.grouping?.kind;
+  if (grouping === 'hulls' || grouping === 'supernodes' || rec.layout === 'community') {
+    await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
+    S.communityGroups = true;
+    const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
+  }
+  if (grouping === 'supernodes' && S.communityResult?.values) {
+    const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
+    const listed = listCommunities(S.communityResult.values, visible);
+    for (const community of listed) collapseCommunity(supernodeApi(), community.id);
+  }
 }
 function projectionApi() {
   return {
@@ -1900,6 +1931,8 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, core:
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),
+  refreshLayoutRecommend: () => refreshLayoutRecommend(layoutRecommendApi()),
+  applyLayoutRecommend: rec => applyRecommendation(layoutRecommendApi(), rec),
   highlightMotifType: typeId => highlightMotifType(motifsApi(), typeId), stepMotif: delta => stepMotif(motifsApi(), delta),
   startPlayback: () => startPlayback(temporalApi()), stopPlayback: () => stopPlayback(temporalApi()), stepPlayback: () => stepPlayback(temporalApi()),
   setEventsOpen: open => setEventsOpen(temporalApi(), open), setHistoryOpen: open => setHistoryOpen(temporalApi(), open),
@@ -2697,7 +2730,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   await loadStyle();
   await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi()); bindAsk(askApi());
+  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi()); bindAsk(askApi()); bindLayoutRecommend(layoutRecommendApi());
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')), renderCommunityList: () => renderCommunityList(supernodeApi()), groupSelection: () => groupSelection(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()) });
@@ -2724,6 +2757,7 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   requestAnimationFrame(() => requestAnimationFrame(() => { S.metrics.firstFrameAt = performance.now(); }));
   S.metrics.readyAt = performance.now();
   document.body.dataset.ready = '1';
+  refreshLayoutRecommend(layoutRecommendApi()).catch(() => {});
   fillDesignerControls();
   // Alert history and the model catalog are not needed for the first graph frame.
   requestAnimationFrame(() => {
