@@ -19,6 +19,7 @@ import { handleArticleExtract } from './article-extract-api.js';
 import { handleExploreModels } from './models-api.js';
 import { handleNlCypher } from './nl-cypher-api.js';
 import { handleNlAsk } from './nl-ask-api.js';
+import { handleLayoutRecommend } from './layout-recommend-api.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -339,6 +340,10 @@ export async function createExplore({ graph = null, studio = null, config = load
       }
       if (p === '/api/explore/nl-ask' && req.method === 'POST') {
         const out = await handleNlAsk(ex, await body());
+        return json(res, out.status, out.body);
+      }
+      if (p === '/api/explore/layout-recommend' && req.method === 'POST') {
+        const out = await handleLayoutRecommend(ex, await body());
         return json(res, out.status, out.body);
       }
       if (p.startsWith('/api/explore/x/')) return await ex.extra.handle(req, res, url, body);

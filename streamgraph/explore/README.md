@@ -326,7 +326,7 @@ Tests and proofs:
 * **Semantic zoom.** `#cl-mode` (or `?clusters=on|off|auto`): zoomed out, each community (Louvain, Leiden, components, type, a property, or an earlier algorithm run) is one bubble sized by count, with meta-edges sized by link count. Zoom in and nodes return inside labelled hulls. Click a bubble to expand it, click its label to collapse. In focus scope the overview comes from the server with nothing loaded; clicking a bubble loads its members.
 * **Edge bundling.** `#bundle-on` bundles visible links (or meta-edges at the overview) in a Web Worker (FDEB, written from the paper).
 * **Map clustering.** `#map-cluster` / `?mapcluster=1`: points cluster by zoom; clusters holding a selected node get a ring; click zooms in, Shift-click selects the cluster's nodes.
-* **Layouts.** Force, hierarchy, radial, circular, grid, structural, timeline (`#layout-time`), geo (lat/lon), community group-in-a-box (`#layout-group`). Seeded (`#layout-seed`), animated switching, remembered by saved views.
+* **Layouts.** Force, hierarchy, radial, circular, grid, structural, timeline (`#layout-time`), geo (lat/lon), community group-in-a-box (`#layout-group`). Seeded (`#layout-seed`), animated switching, remembered by saved views. Explore suggests a layout and grouping from the visible graph, with a reason; Apply or Ignore. See [docs/layout-recommend.md](../docs/layout-recommend.md).
 * **Cost and progress.** Footer badge "loaded / total", a progress bar for streams, layouts and bundling, a live estimate in the Analyze panel, and a confirm dialog before heavy work.
 * **API / MCP:** `POST /api/explore/clusters`, `/api/explore/clusters/members`, `/api/explore/cost`; MCP `cluster_overview`, `estimate_cost`, `set_layout`.
 

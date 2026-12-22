@@ -8,6 +8,10 @@ header { grid-area: h; display: flex; gap: 8px; align-items: center; padding: 0 
 #search { width: 200px; }
 #ask { width: 100%; }
 #ask-answer { margin-top: 6px; white-space: pre-wrap; max-height: 9em; overflow: auto; }
+#layout-reco { margin: 0 0 8px; padding: 6px 8px; border: 1px solid var(--dim); border-radius: 6px; background: var(--background); }
+#layout-reco[hidden] { display: none; }
+#layout-reco p { margin: 0 0 6px; }
+#layout-reco .row { margin-top: 4px; }
 #ask-answer.bad, #ask-banner.bad { color: #9a3412; }
 #ask-banner { position: absolute; left: 12px; right: 12px; bottom: 12px; background: var(--panel); color: var(--text); border: 1px solid var(--dim); border-radius: 8px; padding: 8px 12px; box-shadow: 0 4px 16px rgba(0,0,0,.18); z-index: 20; max-height: 28%; overflow: auto; }
 #ask-banner[hidden] { display: none; }
