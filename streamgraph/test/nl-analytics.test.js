@@ -184,6 +184,10 @@ test('nl-ask endpoint is read-only and hides nodes the viewer may not see', asyn
     assert.ok(g.hasNode('Customer:c1'));
   } finally {
     await app.close();
-    rmSync(dir, { recursive: true, force: true });
+    // Windows can keep the data dir locked for a moment after close.
+    for (let i = 0; i < 10; i++) {
+      try { rmSync(dir, { recursive: true, force: true }); break; }
+      catch { await new Promise(r => setTimeout(r, 100 * (i + 1))); }
+    }
   }
 });
