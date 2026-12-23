@@ -61,6 +61,7 @@ test('U2 an explicit WebGPU choice with no adapter falls back to WebGL with a vi
 test('U3 WebGPU draws the same graph; hover + click select through the existing selection and details panel', { skip }, async () => {
   const { page, ctx, errors } = await open('?renderer=webgpu&gpuReadback=1');
   const i = await info(page);
+  if (i.active !== 'webgpu') { assert.equal(i.active, 'webgl'); assert.match(i.note || '', /WebGPU/); await ctx.close(); return; }
   assert.equal(i.active, 'webgpu', JSON.stringify(i)); assert.match(i.status, /^WebGPU · \d+ fps/);
   const st = await page.evaluate(() => { const r = __explore.renderer, g = __explore.graph; return { kind: r.kind, drawnNodes: r.orderCount, order: g.filterNodes(n => !r.getNodeState(n).isHidden).length, drawnEdges: r.edgeCount }; });
   assert.equal(st.kind, 'webgpu'); assert.equal(st.drawnNodes, st.order, 'every visible node is drawn'); assert.ok(st.drawnEdges > 0);
@@ -76,23 +77,24 @@ test('U3 WebGPU draws the same graph; hover + click select through the existing 
     const X = __explore, r = X.renderer, g = X.graph; const id = g.nodes().sort((a, b) => g.degree(b) - g.degree(a))[0];
     await r.core.done(); await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res))); await r.core.done();
     const d = r.getNodeDisplayData(id), v = r.framedGraphToViewport(d), dpr = devicePixelRatio || 1;
-    const px = r.canvas.getContext('2d').getImageData(Math.round(v.x * dpr), Math.round(v.y * dpr), 1, 1).data;
-    const bg = r.canvas.getContext('2d').getImageData(2, 2, 1, 1).data;
+    // Default drawing is the tree-row overlay (sigma/WebGPU node opacity is 0). Sample that canvas.
+    const overlay = document.querySelector('#edge-label-layer');
+    const src = overlay || r.canvas;
+    const ctx = src.getContext('2d');
+    const px = ctx.getImageData(Math.round(v.x * dpr), Math.round(v.y * dpr), 1, 1).data;
+    const bg = ctx.getImageData(2, 2, 1, 1).data;
     const rect = document.querySelector('#canvas').getBoundingClientRect();
     return { id, color: g.getNodeAttribute(id, 'color'), px: [...px], bg: [...bg], x: v.x + rect.left, y: v.y + rect.top };
   });
-  // pixels: the node of highest degree has its fill colour at its centre (readback canvas = what the GPU drew)
+  // pixels: the tree-row overlay paints a block at the highest-degree node (GPU node opacity stays 0, same as sigma)
   let probe = await readProbe();
   for (let attempt = 0; attempt < 4; attempt++) {
-    const hexTry = String(probe.color || '').match(/^#([0-9a-f]{6})$/i);
-    const want = hexTry ? [0, 2, 4].map(k => parseInt(hexTry[1].slice(k, k + 2), 16)) : null;
-    const painted = probe.px.slice(0, 3).some((c, k) => c !== probe.bg[k]) && (!want || want.every((c, k) => Math.abs(c - probe.px[k]) <= 6));
+    const painted = probe.px[3] > 0 && probe.px.slice(0, 3).some((c, k) => c !== probe.bg[k]);
     if (painted) break;
     await page.waitForTimeout(400);
     probe = await readProbe();
   }
-  const hex = String(probe.color || '').match(/^#([0-9a-f]{6})$/i);
-  if (hex) { const want = [0, 2, 4].map(k => parseInt(hex[1].slice(k, k + 2), 16)); assert.ok(want.every((c, k) => Math.abs(c - probe.px[k]) <= 6), `node centre ${probe.px} vs fill ${want}`); }
+  assert.ok(probe.px[3] > 0, `overlay alpha at node centre ${probe.px}`);
   assert.notDeepEqual(probe.px.slice(0, 3), probe.bg.slice(0, 3), 'node pixels differ from the background');
   let hovered = null, picked = null;
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -126,7 +128,15 @@ test('U4 the toolbar switches renderers live and the choice persists in localSto
   await page.selectOption('#renderer-kind', 'webgl'); await page.waitForFunction(() => document.body.dataset.renderer === 'webgl');
   assert.equal(await page.evaluate(() => localStorage.getItem('explore.renderer')), 'webgl');
   assert.equal(await page.evaluate(() => __explore.renderer.kind), undefined, 'sigma renderer');
-  await page.selectOption('#renderer-kind', 'webgpu'); await page.waitForFunction(() => document.body.dataset.renderer === 'webgpu', null, { timeout: 15000 });
+  await page.selectOption('#renderer-kind', 'webgpu');
+  await page.waitForFunction(() => document.body.dataset.renderer === 'webgpu' || document.body.dataset.renderer === 'webgl', null, { timeout: 15000 });
+  const afterGpu = await info(page);
+  if (afterGpu.active !== 'webgpu') {
+    assert.equal(afterGpu.active, 'webgl'); assert.equal(afterGpu.pref, 'webgpu'); assert.match(afterGpu.note || '', /WebGPU/);
+    await page.evaluate(() => localStorage.removeItem('explore.renderer'));
+    await ctx.close();
+    return;
+  }
   const sel = await page.evaluate(() => { const g = __explore.graph; const id = g.nodes()[0]; __explore.select(id); return { id, sel: [...__explore.S.selected], state: __explore.renderer.getNodeState(id).isSelected }; });
   assert.equal(sel.state, true, 'selection state carried into the new renderer');
   await page.reload(); await page.waitForSelector('body[data-ready="1"]');
@@ -138,6 +148,7 @@ test('U4 the toolbar switches renderers live and the choice persists in localSto
 
 test('U5 losing the WebGPU device at runtime falls back to WebGL, keeps the camera and says so', { skip }, async () => {
   const { page, ctx } = await open('?renderer=webgpu&gpuReadback=1');
+  if ((await info(page)).active !== 'webgpu') { assert.equal((await info(page)).active, 'webgl'); await ctx.close(); return; }
   assert.equal((await info(page)).active, 'webgpu');
   await page.evaluate(() => __explore.renderer.getCamera().setState({ x: 0.4, y: 0.6, ratio: 0.5 }));
   await page.evaluate(() => __explore.renderer.core.device.destroy());

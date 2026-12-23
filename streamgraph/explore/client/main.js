@@ -40,6 +40,12 @@ import { renderModelStrip, renderModelsPanel } from './models-ui.js';
 import * as CL from './core-loop.js';
 import * as SC from './scale.js';
 import { whereOk as whereOkShared } from '../shared/core-filter.js';
+import { WebGPURenderer } from './webgpu/gpu-renderer.js';
+import { runForceGpu } from './webgpu/gpu-layout.js';
+import { loadPref, savePref, resolveRenderer, fallbackAfterFailure, RENDERER_LABEL } from '../shared/renderer-select.js';
+import { planDrawLod as planDrawLodRight, lodWork, inViewport } from '../shared/lod.js';
+import { planDrawLod as planDrawLodWrong } from '../shared/lod-wrong.js';
+import { packLayoutGraph, positionsFromState, GPU_LAYOUT_MAX_NODES, runForceCpu } from '../shared/gpu-layout.js';
 
 const $ = s => document.querySelector(s);
 const api = async (path, body) => { const r = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText); return r.json(); };
@@ -51,6 +57,7 @@ const sendJson = async (path, method, body) => {
   return data;
 };
 const params = new URLSearchParams(location.search);
+const planDrawLod = params.get('lodWrong') === '1' ? planDrawLodWrong : planDrawLodRight;
 
 // ---------------------------------------------------------------- state
 const S = {
@@ -238,6 +245,77 @@ const SLOPE_DOWN = pathSlope('slopeDown', true);
 const SLOPE_SIDE = pathSlope('slopeSide', false);
 let renderer = null, rendererHasSymbols = false;
 const CLEAR = 'rgba(0,0,0,0)';
+// Renderer choice (toolbar: Auto / WebGPU / WebGL, persisted in localStorage 'explore.renderer'; ?renderer= overrides once).
+// Overlay tree-row blocks and orthogonal connectors stay the default drawing on both renderers.
+S.rnd = { pref: 'auto', active: 'webgl', note: null, device: null, adapter: null, drawMs: [], t0: 0 };
+S.lodMoving = false;
+const C0 = () => S.style.colors;
+const dimmed = (s, g) => g.hasHighlighted && !s.isHighlighted && S.style.settings.highlight.dimOthers;
+const overlayEdgesNow = () => overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind);
+const gpuStyles = {
+  nodeSize: (a, s) => (a.size || 6) * S.sizeScale * (s.isHovered ? 1.35 : s.isSelected ? 1.2 : 1),
+  nodeColor: (a, s, g) => (dimmed(s, g) ? C0().dim : a.color),
+  nodeBorder: (a, s, g) => (s.isSelected ? C0().select : dimmed(s, g) ? C0().dim : a.borderColor || a.color),
+  nodeShape: a => a.shape || 'circle',
+  // Sigma nodes are opacity 0 so the tree-row overlay is the visible drawing; keep the same here.
+  nodeOpacity: a => a.opacity ?? 1,
+  label: a => a.label, labelSize: () => (S.presenting ? 20 : 14),
+  labelColor: (a, s, g) => (g.hasHighlighted && !s.isHighlighted ? C0().muted : C0().text),
+  labelVisibility: () => 'hidden', // names live on the tree-row overlay
+  edgeSize: (a, s) => (a.size || 1) * (s.isHighlighted || s.isPath ? 2 : 1),
+  edgeColor: (a, s, g) => (overlayEdgesNow() ? 'rgba(0,0,0,0)' : s.isPath ? C0().hover : g.hasHighlighted && !s.isHighlighted ? C0().dim : a.color),
+  edgeDashed: (a, s) => !!a.dashed && !s.isPath,
+  background: () => C0().background, backdrop: () => C0().panel,
+};
+async function chooseRenderer(pref = S.rnd.pref) {
+  S.rnd.pref = pref;
+  const r = await resolveRenderer(pref);
+  S.rnd.note = r.note; S.rnd.active = r.renderer;
+  if (r.renderer === 'webgpu') {
+    try { S.rnd.device = await WebGPURenderer.prepare(r.adapter); }
+    catch (e) { const f = fallbackAfterFailure(pref, e); S.rnd.active = f.renderer; S.rnd.note = f.note; S.rnd.device = null; }
+  } else S.rnd.device = null;
+  return S.rnd.active;
+}
+function rendererFailed(err) {
+  if (S.rnd.active !== 'webgpu') return;
+  const f = fallbackAfterFailure(S.rnd.pref, err); S.rnd.note = f.note; S.rnd.device = null;
+  console.warn(f.note);
+  setTimeout(() => rebuildRenderer('webgl'), 0);
+}
+function rebuildRenderer(active) {
+  const cam = renderer?.getCamera().getState();
+  if (renderer) { renderer.kill(); renderer = null; }
+  S.rnd.active = active; createRenderer(); applyVisibility(); applyHighlight();
+  if (cam) renderer.getCamera().setState(cam);
+  renderer.refresh(); updateRendererStatus(true);
+}
+async function switchRenderer(pref) {
+  pref = savePref(pref);
+  const active = await chooseRenderer(pref);
+  rebuildRenderer(active);
+  return S.rnd;
+}
+function updateRendererStatus(noteToast = false) {
+  const el = $('#renderer-status'); if (!el) return;
+  const fps = S.metrics.fps, fm = S.metrics.frameMs.slice(-30), frameMs = fm.length ? fm.reduce((a, b) => a + b, 0) / fm.length : 0;
+  const fb = S.rnd.note ? ' (fallback)' : '';
+  el.textContent = `${RENDERER_LABEL[S.rnd.active] || S.rnd.active}${fb} · ${fps} fps · ${frameMs.toFixed(1)} ms`;
+  el.title = (S.rnd.note ? S.rnd.note + '\n' : '') + (S.rnd.active === 'webgpu' && renderer?.info ? `Adapter: ${[renderer.info.vendor, renderer.info.architecture, renderer.info.description].filter(Boolean).join(' · ') || 'unknown'}` : 'sigma.js on WebGL');
+  el.classList.toggle('warn', !!S.rnd.note);
+  document.body.dataset.renderer = S.rnd.active;
+  const sel = $('#renderer-kind'); if (sel && sel.value !== S.rnd.pref) sel.value = S.rnd.pref;
+  if (noteToast && S.rnd.note) toast(S.rnd.note);
+}
+function bindRendererControl() {
+  const sel = $('#renderer-kind'); if (!sel) return;
+  sel.value = S.rnd.pref;
+  sel.onchange = () => switchRenderer(sel.value).catch(e => toast('Renderer: ' + e.message));
+}
+function markCameraMoving() {
+  S.lodMoving = true; clearTimeout(S.lodMoveTimer);
+  S.lodMoveTimer = setTimeout(() => { S.lodMoving = false; scheduleLabelPlan(); }, 220);
+}
 let symTimer = null;
 const readyKeys = new Set(); // symbol keys composed since the last frame: only nodes waiting on those are restyled
 const atlas = new SymbolAtlas({ onReady: key => { readyKeys.add(key); if (symTimer) return; symTimer = requestAnimationFrame(() => { symTimer = null; const k = new Set(readyKeys); readyKeys.clear(); graph.forEachNode((id, a) => { if (a.symKey && k.has(a.symKey)) restyleNode(id); }); renderer?.refresh(); updateLegend(); if (S.presenting) renderPresenterOverlay(); S.map.dirty = true; S.map.view?.refreshSymbols(); }); } });
@@ -248,6 +326,13 @@ function createRenderer() {
   const withSymbols = rendererHasSymbols = !!S.style?.symbols;
   const overlayEdges = () => overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind);
   const edgeColor = (a, s, g) => (overlayEdges() ? 'rgba(0,0,0,0)' : s.isPath ? C().hover : g.hasHighlighted && !s.isHighlighted ? C().dim : a.color);
+  if (S.rnd.active === 'webgpu' && S.rnd.device) {
+    try {
+      renderer = new WebGPURenderer(graph, $('#canvas'), { device: S.rnd.device, styles: gpuStyles, onFail: rendererFailed,
+        settings: { readback: params.get('gpuReadback') === '1', enableNodeDrag: true, labelRenderedSizeThreshold: 6, labelDensity: 0, enableEdgeEvents: graph.size <= 300000 } });
+    } catch (e) { const f = fallbackAfterFailure(S.rnd.pref, e); S.rnd.active = 'webgl'; S.rnd.note = f.note; S.rnd.device = null; renderer = null; console.warn(f.note); }
+  } else if (S.rnd.active === 'webgpu') S.rnd.active = 'webgl';
+  if (renderer) { wireRenderer(withSymbols); return; }
   renderer = new Sigma(graph, $('#canvas'), {
     primitives: {
       nodes: { shapes: [sdfCircle(), sdfSquare({ cornerRadius: 0.15 }), sdfDiamond(), sdfTriangle()],
@@ -313,11 +398,14 @@ function createRenderer() {
       antialiasEdges: true, antiAliasingFeather: 1, minEdgeThickness: 1.6,
       zoomToSizeRatioFunction: r => Math.sqrt(r), itemSizesReference: 'screen', autoRescale: true },
   });
+  wireRenderer(withSymbols);
+}
+function wireRenderer(withSymbols) {
   if (withSymbols) renderer.getCamera().on('updated', st => { const l = fieldLevel(S.style.symbols, st.ratio); if (l !== (S.fieldLevel || 0)) { S.fieldLevel = l; graph.forEachNode(restyleNode); } });
   // link picking costs a second edge pass every frame; on big views switch it off while the camera moves and back on
   // when it rests (right-click / hover on links still works whenever the view is still) (SPEC §23.8)
-  { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting('enableEdgeEvents', true), 250); }); }
-  renderer.getCamera().on('updated', scheduleLabelPlan);
+  { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting?.('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting?.('enableEdgeEvents', true), 250); }); }
+  renderer.getCamera().on('updated', () => { markCameraMoving(); scheduleLabelPlan(); });
   renderer.on('enterNode', ({ node }) => { S.hovered = node; showDesignerTip(node); scheduleLabelPlan(); });
   renderer.on('leaveNode', () => { S.hovered = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
@@ -333,7 +421,10 @@ function createRenderer() {
   renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); if (S.layout.kind === 'hyperbolic') S.hyperDrag = { id: node, start: hyperbolicSnapshot() }; });
   renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); scheduleLabelPlan(); });
   renderer.on('nodeDragEnd', ({ node, allDraggedNodes }) => { if (S.layout.kind === 'hyperbolic') { if (S.hyperDrag) applyHyperbolicDrag(node); S.hyperDragged = true; S.hyperDrag = null; } else { separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); } if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
+  renderer.on('beforeRender', () => { S.rnd.t0 = performance.now(); });
+  renderer.on('afterRender', () => { S.rnd.drawMs.push(performance.now() - S.rnd.t0); if (S.rnd.drawMs.length > 120) S.rnd.drawMs.shift(); });
   if (S.scale) SC.api.rendererChanged();
+  updateRendererStatus();
 }
 
 // ---------------------------------------------------------------- selection + highlight (§10.2)
@@ -1135,7 +1226,7 @@ function frame(now) {
   if (dt > 200) { S.metrics.degraded = true; slowUntil = now + 2000; } else if (now > slowUntil) S.metrics.degraded = false; // §8.4 watchdog
   fpsAcc += dt; fpsN++;
   if (now - fpsT > 500) { S.metrics.fps = Math.round(1000 / (fpsAcc / fpsN)); fpsAcc = 0; fpsN = 0; fpsT = now; const lagTxt = Object.entries(S.lag).map(([k, v]) => `${k} ${v.status}${v.lagMs > 1500 ? ` ${Math.round(v.lagMs / 1000)}s` : ''}`).join(', ');
-    $('#perf').textContent = `${S.metrics.fps} fps${S.metrics.degraded ? ' (degraded)' : ''} · delta ${(S.metrics.deltaApplyMs.at(-1) ?? 0).toFixed(1)} ms${lagTxt ? ' · ' + lagTxt : ''}`; }
+    $('#perf').textContent = `${S.metrics.fps} fps${S.metrics.degraded ? ' (degraded)' : ''} · delta ${(S.metrics.deltaApplyMs.at(-1) ?? 0).toFixed(1)} ms${lagTxt ? ' · ' + lagTxt : ''}`; updateRendererStatus(); }
   drainDeltas(); stepAnimation(now);
   if (S.map.view && S.map.mode !== 'graph') { if (S.map.dirty) mapSync(); else if (S.map.hlDirty) mapHighlight(); }
   requestAnimationFrame(frame);
@@ -1350,10 +1441,17 @@ function applyLabelPlan() {
   if (S.layout.kind === 'embedding' || !S.routeScale) S.routeScale = displayScale();
   const scale = S.routeScale;
   const embedScale = S.layout.kind === 'embedding' ? embeddingViewScale() : 1;
+  const host = document.querySelector('#canvas'), viewW = host?.clientWidth || 1, viewH = host?.clientHeight || 1;
+  const visibleIds = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
+  let visibleEdges = 0; graph.forEachEdge((e, _a, s, t) => { if (!renderer.getEdgeState(e).isHidden && !renderer.getNodeState(s).isHidden && !renderer.getNodeState(t).isHidden) visibleEdges++; });
+  // LOD follows the loaded graph size so cluster aggregation cannot hide the fact that the graph is large.
+  const lod = planDrawLod({ nodeCount: Math.max(visibleIds.length, graph.order), edgeCount: Math.max(visibleEdges, graph.size), cameraRatio: renderer.getCamera().ratio, moving: !!S.lodMoving, settings: S.style.settings });
+  S.lod = lod;
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
+    if (lod.viewportCull && !inViewport(p, viewW, viewH) && !S.selected.has(id) && S.hovered !== id) return;
     const fontSize = a.labelSize || 13;
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) || S.motifIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
@@ -1378,11 +1476,13 @@ function applyLabelPlan() {
   }
   const bundled = S.layout.kind === 'bundle' ? bundledViewportPaths(bundleInput) : null;
   graph.forEachEdge((e, a, s, t) => {
+    if (!lod.drawConnectors) return;
     if (renderer.getEdgeState(e).isHidden) return;
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
     let points = bundled?.get(e);
     if (!points) {
-      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: routeNodes.map(n => n.block), sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null });
+      const obstacles = lod.obstacleRouting ? routeNodes.map(n => n.block) : [];
+      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null });
       points = projectRoute(routed, A.block, B.block, scale);
     }
     const st = renderer.getEdgeState(e);
@@ -1397,7 +1497,9 @@ function applyLabelPlan() {
     return !!(S.hovered && (s === S.hovered || t === S.hovered));
   });
   const routed = connectors.map(edge => ({ ...edge, source: graph.source(edge.id), target: graph.target(edge.id) }));
-  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true, avoid: crossingAvoidBoxes(routed, 9) });
+  // Crossing scans are O(edges^2). On a large graph LOD skips them so the first paint is not blocked.
+  const avoid = lod.drawJumps ? crossingAvoidBoxes(routed, 9) : [];
+  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true, avoid });
   if (S.layout.kind === 'embedding') {
     const byNode = new Map(nodes.map(n => [n.id, n]));
     for (const [id, rec] of plan.nodes) {
@@ -1405,13 +1507,21 @@ function applyLabelPlan() {
       rec.block = n.block; rec.box = n.block; rec.fontSize = n.fontSize;
     }
   }
+  if (!lod.drawLabels) {
+    for (const [id, rec] of plan.nodes) { if (!(S.selected.has(id) || S.hovered === id)) rec.show = false; }
+    for (const rec of plan.edges.values()) rec.show = false;
+  }
   graph.forEachNode(id => { const rec = plan.nodes.get(id); if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanPosition: rec?.position || 'right' }); });
   graph.forEachEdge(id => { const rec = plan.edges.get(id); graph.mergeEdgeAttributes(id, { labelPlanShow: rec ? rec.show : false, labelPlanSize: rec?.fontSize || MIN_LABEL_PX, labelPlanAngle: rec?.angle ?? edgeLabelAngle({}) }); });
   S.labelPlan = { nodes: plan.nodes.size, edgesShown: [...plan.edges.values()].filter(r => r.show).length, edges: plan.edges.size, nodeShown: [...plan.nodes.values()].filter(r => r.show).length };
   S.labelPlanDetail = plan;
-  S.connectorPlan = insertCrossingHops(routed);
-  aimJumpsAwayFromBlocks(S.connectorPlan, nodes);
-  S.crossingCounts = { ...countDrawnCrossings(routed), jumps: countCrossingJumps(S.connectorPlan), labelsOnCrossings: countLabelsOnCrossings(plan, S.connectorPlan) };
+  S.connectorPlan = lod.drawJumps ? insertCrossingHops(routed) : routed.map(edge => ({ ...edge, jumps: [] }));
+  if (lod.drawJumps) aimJumpsAwayFromBlocks(S.connectorPlan, nodes);
+  S.lodWork = lodWork(lod, { nodeCount: visibleIds.length, edgeCount: visibleEdges, visibleNodes: nodes.length, visibleEdges: connectors.length, forcedLabels: S.selected.size + (S.hovered ? 1 : 0) });
+  document.body.dataset.lod = lod.large ? (lod.viewportCull ? 'large' : 'full') : 'full';
+  S.crossingCounts = lod.drawJumps
+    ? { ...countDrawnCrossings(routed), jumps: countCrossingJumps(S.connectorPlan), labelsOnCrossings: countLabelsOnCrossings(plan, S.connectorPlan) }
+    : { crossings: 0, shallow: 0, overlaps: 0, sharedBuses: 0, jumps: 0, labelsOnCrossings: 0, skipped: true };
   renderer.refresh();
   drawEdgeLabelOverlay(plan, edges, nodes, S.connectorPlan);
 }
@@ -1537,7 +1647,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
       ctx.stroke();
     }
   }
-  if (overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind)) {
+  if (overlayDrawsConnectors(S.layout.routing || 'auto', S.layout.kind) && S.lod?.drawConnectors !== false) {
     const rounded = resolveRouting(S.layout.routing || 'auto', S.layout.kind) === 'rounded';
     for (const edge of connectors) drawConnector(ctx, edge, rounded);
   }
@@ -1752,6 +1862,30 @@ function scheduleLabelPlan() {
   if (labelPlanTimer) return;
   labelPlanTimer = setTimeout(() => { labelPlanTimer = null; applyLabelPlan(); }, 40);
 }
+async function runGpuLayoutExperiment() {
+  const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
+  if (!visible.length) return { backend: 'none', nodes: 0 };
+  if (visible.length > GPU_LAYOUT_MAX_NODES) { toast(`GPU layout experiment is capped at ${GPU_LAYOUT_MAX_NODES.toLocaleString()} visible nodes`); return { backend: 'skipped', nodes: visible.length }; }
+  const vis = new Set(visible);
+  const nodes = visible.map(id => { const a = graph.getNodeAttributes(id); return { id, x: a.x, y: a.y, pinned: S.pinned.has(id) }; });
+  const links = []; graph.forEachEdge((e, _a, s, t) => { if (vis.has(s) && vis.has(t)) links.push({ source: s, target: t }); });
+  const state = packLayoutGraph(nodes, links, { seed: S.layout.seed ?? 1 });
+  const t0 = performance.now();
+  let result;
+  if (S.rnd.device) result = await runForceGpu(S.rnd.device, state, { spacing: S.layout.spacing });
+  else { runForceCpu(state, { spacing: S.layout.spacing }); result = { backend: 'cpu', iterations: 40, note: 'WebGPU is unavailable; the same experiment ran on the CPU.' }; }
+  const pos = positionsFromState(state);
+  for (const [id, p] of pos) if (graph.hasNode(id) && !S.pinned.has(id)) graph.mergeNodeAttributes(id, { x: p.x, y: p.y, placed: true });
+  renderer.refresh(); S.routeScale = null; applyLabelPlan();
+  S.gpuLayout = { ...result, nodes: state.n, edges: state.e, ms: performance.now() - t0 };
+  const el = $('#gpu-layout-status'); if (el) el.textContent = `${S.gpuLayout.backend} · ${state.n} nodes · ${Math.round(S.gpuLayout.ms)} ms`;
+  setStatus('gpu-layout', `${S.gpuLayout.backend} ${Math.round(S.gpuLayout.ms)} ms`);
+  return S.gpuLayout;
+}
+function bindGpuLayoutExperiment() {
+  const btn = $('#gpu-layout-run'); if (!btn) return;
+  btn.onclick = () => runGpuLayoutExperiment().catch(e => toast('GPU layout: ' + e.message));
+}
 async function applyViewState(st, { animate = true } = {}) {
   st = st || {};
   const themeChanged = st.theme && st.theme !== S.theme; if (themeChanged) { S.theme = st.theme; $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark'; }
@@ -1924,7 +2058,7 @@ async function initViews() {
 }
 
 // expose for automated checks (tests / screenshots / benchmarks)
-window.__explore = { graph, store, S, get renderer() { return renderer; }, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
+window.__explore = { graph, store, S, get renderer() { return renderer; }, get rendererInfo() { return { pref: S.rnd.pref, active: S.rnd.active, note: S.rnd.note, adapter: renderer?.info || null }; }, switchRenderer, runGpuLayoutExperiment, core: CL, applyVisibility, applyHighlight, searchView, searchGraph, expand, collapse, toggleType, setTheme, runLayout, applyStyleConfig, select, selectLink, selectNodes, clearSelection, neighborhood, findPath, pin, focusHyperbolicNode, setMatrixOpen, renderMatrixView, setProjectionOpen: open => projectionApi().setProjectionOpen(open), renderProjectionView: () => renderProjectionView(projectionApi()),
   setFlowOpen: open => setFlowOpen(flowApi(), open), renderFlowView: () => renderFlowView(flowApi()),
   startDiffusion: () => startDiffusion(flowApi()), resetDiffusion: () => resetDiffusion(flowApi()), setDiffusionStep: step => setDiffusionStep(flowApi(), step),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
@@ -2730,7 +2864,9 @@ Object.defineProperty(window.__explore, 'mapView', { get: () => S.map.view });
   await loadStyle();
   await new Promise(r => requestAnimationFrame(r));
   $('#theme').textContent = S.theme === 'dark' ? '☀ Light' : '☾ Dark';
-  createRenderer(); bind(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi()); bindAsk(askApi()); bindLayoutRecommend(layoutRecommendApi());
+  S.rnd.pref = loadPref(localStorage, params.get('renderer'));
+  await chooseRenderer(S.rnd.pref);
+  createRenderer(); bind(); bindRendererControl(); bindGpuLayoutExperiment(); updateRendererStatus(); bindDesigner(); bindInsights(insightsApi()); bindMotifs(motifsApi()); bindAsk(askApi()); bindLayoutRecommend(layoutRecommendApi());
   // Phase 1 core loop (SPEC §23): decide full vs focus scope before the first snapshot
   const coreCfg = await coreP;
   CL.installCoreLoop({ config: coreCfg, S, graph, store, api, toast, setStatus, addItems, applyVisibility, applyHighlight, restyleNode, restyleEdge, restyleAll, select, clearSelection, selectAllVisible, pin, fitCamera, focusNode, runLayout, captureState, refreshViews: () => refreshViews(), renderer: () => renderer, scheduleLabelPlan, label: id => displayLabel(graph.getNodeAttribute(id, 'item')), renderCommunityList: () => renderCommunityList(supernodeApi()), groupSelection: () => groupSelection(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()) });

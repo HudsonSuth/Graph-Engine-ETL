@@ -26,6 +26,7 @@
     <button type="button" id="view-flow" title="Sankey-style flow and diffusion on the visible graph">Flow</button>
     <button type="button" id="view-events" title="Time-aligned plot of nodes and links">Events</button>
     <button type="button" id="view-history" title="Changes over time and compare two times">History</button>
+    <label class="rnd-ctl" title="Renderer: Auto uses WebGPU when the browser offers a WebGPU adapter, else WebGL (sigma.js). Saved in this browser.">Renderer <select id="renderer-kind" aria-label="Renderer"><option value="auto">Auto</option><option value="webgpu">WebGPU</option><option value="webgl">WebGL</option></select></label><span id="renderer-status" class="muted small rnd-status" aria-live="polite" title="Active renderer, frames per second and frame time"></span>
   </div>
   <div class="hgroup hgroup-meta">
     <button type="button" id="alerts-badge" aria-haspopup="dialog" aria-controls="alerts-drawer" title="H3 convergence and flow health alerts">Alerts <span id="alerts-count">0</span></button>
@@ -74,6 +75,8 @@
       <select id="cl-by" aria-label="Cluster by" title="What a cluster is"><option value="louvain">Louvain</option><option value="leiden">Leiden</option><option value="components">Components</option><option value="type">Type</option><option value="encoding">Colour groups</option></select></div>
     <div class="row small"><label title="Zoom level where bubbles open into nodes">Open at <input type="range" id="cl-zoom" min="0.1" max="3" step="0.05" style="width:7em"></label><label><input type="checkbox" id="cl-meta" checked> Links between</label></div>
     <div class="row small"><button id="cl-expand-all" title="Open every cluster">Open all</button><button id="cl-collapse-all" title="Close every cluster">Close all</button><label title="Force-directed edge bundling (runs in a worker)"><input type="checkbox" id="bundle-on"> Bundle edges</label></div>
+    <div class="row small"><button type="button" id="gpu-layout-run" title="Optional force layout on WebGPU. Does not change the default layout.">GPU force (experiment)</button><span id="gpu-layout-status" class="muted"></span></div>
+    <p class="muted small">Experiment only. Default layouts stay on the CPU worker. Larger graphs drop off-screen overlay work.</p>
   </section>
   <section id="paths-section"><h2>Paths</h2>
     <div class="row small"><label>Max hops <input type="number" id="paths-hops" value="4" min="1" max="8" style="width:3.5em"></label><select id="paths-mode" aria-label="Path mode"><option value="all">all simple</option><option value="shortest">shortest only</option><option value="kshortest">k-shortest</option><option value="temporal">time-respecting</option></select></div>
