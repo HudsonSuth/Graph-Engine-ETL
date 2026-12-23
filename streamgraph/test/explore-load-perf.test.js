@@ -1,5 +1,5 @@
 // Explore initial load: static compression, validators, a small eager payload, and a clean first paint.
-// Byte budgets are the post-split shell (HTML + boot.js). The Sigma runtime is a second request.
+// Byte budgets are the post-split shell (HTML + boot.js + the small responsive shell.js). The Sigma runtime is a second request.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { request } from 'node:http';
@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../explore/server/app.js';
 import { startCombined } from '../explore/combined.js';
 
-const EAGER_RAW_BUDGET = 48_000;
+// 52 KB covers the 2026-12-23 startup shell: HTML + boot.js + responsive shell.js (4.8 KB raw) + auth-bar.js measured at 49.7 KB raw.
+const EAGER_RAW_BUDGET = 52_000;
 const EAGER_GZIP_BUDGET = 16_000;
 const LINE_BUDGET = 4000;
 const HEAVY = ['/explore/map.js', '/explore/three-d.js', '/explore/vendor/maplibre/maplibre-gl.mjs', '/explore/vendor/maplibre/maplibre-gl.css', '/explore/milsymbol.js'];
@@ -97,7 +98,8 @@ test('initial /explore document and eager scripts stay within the size budget', 
   const page = await get('/explore', { 'accept-encoding': 'identity' });
   const html = page.body.toString();
   const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(scripts, ['/explore/boot.js', '/auth-bar.js']);
+  // shell.js holds the narrow-window drawers and landmarks; it is part of the startup shell.
+  assert.deepEqual(scripts, ['/explore/shell.js', '/explore/boot.js', '/auth-bar.js']);
   assert.match(html, /rel="modulepreload" href="\/explore\/explore\.js"/);
   assert.doesNotMatch(html, /maplibre|three-d\.js|\/explore\/map\.js|milsymbol\.js/);
   let raw = page.body.length;
@@ -142,7 +144,11 @@ test('graph and map explore pages render without console errors', { skip: exe ? 
       return { page, errors, urls };
     };
     const graph = await open('/explore', 'body[data-ready="1"]');
-    assert.equal(await graph.page.locator('#canvas canvas').count(), 1);
+    // WebGL draws through one sigma canvas. The WebGPU renderer adds its own pair: the GPU canvas plus a label/picking overlay.
+    const canvases = await graph.page.locator('#canvas canvas').evaluateAll(els => els.map(e => ({ cls: String(e.className), w: e.width, h: e.height })));
+    const gpu = canvases.filter(c => /(^|\s)gpu-canvas(\s|$)/.test(c.cls)).length;
+    assert.equal(canvases.length, gpu ? 2 : 1, `#canvas holds only the active renderer's canvases: ${JSON.stringify(canvases)}`);
+    assert.ok(canvases.every(c => c.w > 0 && c.h > 0), `renderer canvases are sized: ${JSON.stringify(canvases)}`);
     assert.equal(await graph.page.locator('#boot-status').isHidden(), true);
     for (const heavy of HEAVY) assert.equal(graph.urls.includes(heavy), false, heavy);
     assert.equal(graph.urls.includes('/explore/layout.worker.js'), false);
