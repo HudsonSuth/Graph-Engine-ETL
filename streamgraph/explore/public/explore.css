@@ -269,6 +269,9 @@ body.presenting #bulkbar, body.presenting #enc-legend, body.presenting #ctx-menu
 #perf-badge .pb-bar i { display: block; height: 100%; background: var(--hover); }
 #algo-cost[data-level="high"] { color: #e5484d; } #algo-cost[data-level="medium"] { color: #f5a524; }
 #cost-dialog p { max-width: 420px; }
+.rnd-ctl { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; }
+.rnd-status { font-size: 12px; }
+.rnd-status.warn { color: var(--hover); }
 #sg-auth { display: inline-flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #sg-auth a { color: var(--hover); text-decoration: none; }
 
