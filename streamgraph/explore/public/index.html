@@ -66,6 +66,9 @@
     <div class="row"><button id="expand">Expand</button><button id="collapse">Collapse</button><button id="more" hidden>More…</button></div>
     <div class="row"><button id="group-selection" title="Replace the selected nodes with one supernode">Group selection</button><button id="expand-supernode" title="Put a supernode's members back where they were">Expand supernode</button></div>
     <div class="row"><button id="collapse-community" title="Collapse a community from Analyze into one supernode">Collapse community</button></div>
+    <div class="row small"><label title="Draw parent nodes as boxes around their children"><input type="checkbox" id="containers-on" checked> Containers</label></div>
+    <div class="row"><button type="button" id="collapse-container" title="Hide the children of the selected container">Collapse container</button><button type="button" id="expand-container" title="Show the children of the selected container">Expand container</button></div>
+    <p class="muted small">A parent from a containment link or parent property is drawn as a box. Nested boxes keep their own open state. Moving a parent moves its children. Supernodes stay separate.</p>
     <div class="row"><button id="pin">Pin</button><button id="unpin">Unpin</button><button id="path">Path</button><label class="small"><input type="checkbox" id="path-directed"> directed</label></div>
     <label class="small">Expand limit <input type="number" id="expand-limit" value="500" min="1" max="20000" title="Most nodes one expand may add (the server streams them in chunks)"></label>
     <button id="undo">Undo</button>

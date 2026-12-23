@@ -14,6 +14,7 @@ import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-vi
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
+import { bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, moveContainerMembers, refreshContainers, toggleContainer } from './containers-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
 import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
@@ -72,6 +73,7 @@ const S = {
   flowOpen: false, flowGrouping: 'type', flowProperty: '', flowWeight: 'auto', flowModel: null, flowLayout: null,
   diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
+  containers: { on: true, collapsed: new Set(), wrong: params.get('containerWrong') === '1' }, containerHidden: new Set(),
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
@@ -412,15 +414,15 @@ function wireRenderer(withSymbols) {
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else expand([node]); });
-  renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
+  renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
   const menuAt = ev => { ev?.original?.preventDefault?.(); ev?.preventSigmaDefault?.(); const r = $('main').getBoundingClientRect(); return [ev.original.clientX - r.left, ev.original.clientY - r.top]; };
   renderer.on('rightClickNode', ({ node, event }) => { const [x, y] = menuAt(event); CL.nodeMenu(node, x, y); });
   renderer.on('rightClickEdge', ({ edge, event }) => { const [x, y] = menuAt(event); CL.edgeMenu(edge, x, y); });
   renderer.on('rightClickStage', ({ event }) => { const [x, y] = menuAt(event); CL.stageMenu(x, y); });
-  renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); if (S.layout.kind === 'hyperbolic') S.hyperDrag = { id: node, start: hyperbolicSnapshot() }; });
-  renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); scheduleLabelPlan(); });
-  renderer.on('nodeDragEnd', ({ node, allDraggedNodes }) => { if (S.layout.kind === 'hyperbolic') { if (S.hyperDrag) applyHyperbolicDrag(node); S.hyperDragged = true; S.hyperDrag = null; } else { separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of allDraggedNodes) pin(n, true); } if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
+  renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); beginContainerDrag(node); if (S.layout.kind === 'hyperbolic') S.hyperDrag = { id: node, start: hyperbolicSnapshot() }; });
+  renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); else followContainerDrag(node); scheduleLabelPlan(); });
+  renderer.on('nodeDragEnd', ({ node, allDraggedNodes }) => { if (S.layout.kind === 'hyperbolic') { if (S.hyperDrag) applyHyperbolicDrag(node); S.hyperDragged = true; S.hyperDrag = null; } else { const grouped = endContainerDrag(); const dragged = grouped.length ? grouped : allDraggedNodes; if (!grouped.length) separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of dragged) pin(n, true); } if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
   renderer.on('beforeRender', () => { S.rnd.t0 = performance.now(); });
   renderer.on('afterRender', () => { S.rnd.drawMs.push(performance.now() - S.rnd.t0); if (S.rnd.drawMs.length > 120) S.rnd.drawMs.shift(); });
   if (S.scale) SC.api.rendererChanged();
@@ -473,6 +475,7 @@ function itemTime(it) { const t = Date.parse(it.eventTime || it.updatedAt); retu
 function nodeHidden(id) {
   const it = graph.getNodeAttribute(id, 'item');
   if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
+  if (S.containerHidden?.has(id)) return true; // child of a collapsed container
   if (S.scale?.hidden.has(id)) return true; // inside a collapsed / zoomed-out cluster bubble (SPEC §24.1)
   if (S.hiddenTypes.has(it.type)) return true;
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
@@ -497,6 +500,7 @@ function computeNeighborhood() {
   S.nbSet = ok;
 }
 function applyVisibility() {
+  refreshContainers({ S, graph, renderer: () => renderer });
   computeNeighborhood();
   const hidden = [], shown = [];
   graph.forEachNode(n => (nodeHidden(n) ? hidden : shown).push(n));
@@ -892,6 +896,67 @@ function supernodeApi() {
     scheduleLabelPlan, runAlgo: (...args) => CL.runAlgo(...args),
   };
 }
+function containerUiApi() {
+  return {
+    S, graph, renderer: () => renderer,
+    applyVisibility, select, toast, scheduleLabelPlan,
+  };
+}
+function beginContainerDrag(node) {
+  if (!S.containers?.on || S.layout.kind === 'hyperbolic') { S.containerDrag = null; return; }
+  refreshContainers(containerUiApi());
+  const forest = S.containers.forest;
+  if (!forest?.childrenOf?.[node]?.length) { S.containerDrag = null; return; }
+  S.containerDrag = {
+    id: node,
+    x: graph.getNodeAttribute(node, 'x'),
+    y: graph.getNodeAttribute(node, 'y'),
+    members: [node, ...(forest.childrenOf[node] ? descendantsForDrag(forest, node) : [])],
+  };
+}
+function descendantsForDrag(forest, id) {
+  const out = [];
+  const walk = current => {
+    for (const child of forest.childrenOf[current] || []) {
+      out.push(child);
+      walk(child);
+    }
+  };
+  walk(id);
+  return out;
+}
+function followContainerDrag(node) {
+  const drag = S.containerDrag;
+  if (!drag || drag.id !== node || !graph.hasNode(node)) return;
+  const x = graph.getNodeAttribute(node, 'x'), y = graph.getNodeAttribute(node, 'y');
+  const dx = x - drag.x, dy = y - drag.y;
+  if (!dx && !dy) return;
+  moveContainerMembers(containerUiApi(), node, dx, dy, { includeParent: false });
+  graph.mergeNodeAttributes(node, { x, y });
+  drag.x = x; drag.y = y;
+}
+function endContainerDrag() {
+  const members = S.containerDrag?.members || [];
+  S.containerDrag = null;
+  return members;
+}
+function viewportPoint(event) {
+  const original = event?.original || event;
+  const host = document.querySelector('#canvas');
+  if (!host || !original) return null;
+  const rect = host.getBoundingClientRect();
+  return { x: original.clientX - rect.left, y: original.clientY - rect.top };
+}
+function onContainerStageClick(event) {
+  if (!S.containers?.on || !S.containerBoxes?.length) return false;
+  const point = viewportPoint(event);
+  if (!point) return false;
+  const hit = hitContainer(S.containerBoxes, point);
+  if (!hit) return false;
+  if (point.y <= hit.y + 18) toggleContainer(containerUiApi(), hit.id);
+  if (graph.hasNode(hit.id)) select(hit.id);
+  return true;
+}
 function insightsApi() {
   return {
     S, graph, renderer: () => renderer, applyHighlight, fitCamera, toast,
@@ -1206,7 +1271,7 @@ function showDetails() {
   const fields = inspectorFields({ id, type: it.type, label: displayLabel(it), properties: it.properties });
   $('#details').innerHTML = `<h3>${esc(displayLabel(it))}</h3><p class="muted">${esc(it.type)} · v${it.version}${S.pinned.has(id) ? ' · pinned' : ''}</p>
     <table>${fields.map(field => `<tr><th>${esc(field.name)}</th><td>${esc(field.value)}</td></tr>`).join('')}</table>
-    <p class="muted small">sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${S.core ? CL.detailsExtra(id) : ''}`;
+    <p class="muted small">sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${containerDetails(containerUiApi(), id)}${S.core ? CL.detailsExtra(id) : ''}`;
 }
 const status = {};
 function setStatus(k, v) { status[k] = v; $('#status').textContent = Object.entries(status).map(([a, b]) => `${a}: ${b}`).join('  ·  '); }
@@ -1337,6 +1402,7 @@ function bind() {
   bindProjectionView(projectionApi());
   bindFlowView(flowApi());
   bindSupernodes(supernodeApi());
+  bindContainers(containerUiApi());
   bindTemporal(temporalApi());
   bindTemporalMetrics(temporalApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
@@ -1628,6 +1694,14 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   ctx.textBaseline = 'middle';
   const fg = S.style?.colors?.text || '#111827';
   const panel = S.style?.colors?.panel || '#FFFFFF';
+  if (S.containers?.on) {
+    const containerApi = containerUiApi();
+    refreshContainers(containerApi);
+    S.containerBoxes = containerMemberBoxes(containerApi, nodes);
+    drawContainerBoxes(ctx, S.containerBoxes, { text: fg, panel });
+  } else {
+    S.containerBoxes = [];
+  }
   if (S.communityGroups !== false && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
@@ -2062,6 +2136,7 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   setFlowOpen: open => setFlowOpen(flowApi(), open), renderFlowView: () => renderFlowView(flowApi()),
   startDiffusion: () => startDiffusion(flowApi()), resetDiffusion: () => resetDiffusion(flowApi()), setDiffusionStep: step => setDiffusionStep(flowApi(), step),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
+  refreshContainers: () => refreshContainers(containerUiApi()), collapseContainer: id => collapseContainer(containerUiApi(), id), expandContainer: id => expandContainer(containerUiApi(), id), containerBoxes: () => S.containerBoxes || [], containerForest: () => S.containers?.forest || null,
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),
