@@ -63,7 +63,7 @@ export function installAlerts({ $, toast, ensureMap, setMapMode, mapView, send }
   function paintBadge() {
     const unread = alerts.filter(alert => !alert.acked).length;
     if (count) count.textContent = String(unread);
-    badge.setAttribute('aria-label', `${unread} unread alerts`);
+    badge.setAttribute('aria-label', `Alerts ${unread} unread`);
   }
 
   function paintAlerts() {
