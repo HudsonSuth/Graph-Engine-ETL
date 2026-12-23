@@ -6,32 +6,39 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/explore/explore.css">
 </head>
-<body>
+<body class="explore-shell">
 <header>
-  <a class="brand" href="/" title="Back to StreamGraph">StreamGraph <b>Explore</b></a>
-  <input id="search" type="search" placeholder="Search view (Enter) · graph (Shift+Enter)   /" aria-label="Search">
-  <button id="search-graph" title="Search the whole graph and add results">Graph</button>
-  <span id="search-info" class="muted"></span>
-  <span class="spacer"></span>
-  <button type="button" id="alerts-badge" aria-haspopup="dialog" aria-controls="alerts-drawer" title="H3 convergence and flow health alerts">Alerts <span id="alerts-count">0</span></button>
-  <div id="view-mode" class="seg" role="group" aria-label="View mode"><button data-m="graph" class="on" title="Graph view">Graph</button><button data-m="map" title="Map view: nodes with a position on a base map">Map</button><button data-m="split" title="Graph and map side by side, selection synced">Split</button></div>
-  <label>Layout <select id="layout-kind" aria-label="Layout kind"></select></label>
-  <button id="relayout" title="Full relayout">Relayout</button>
-  <button type="button" id="view-tree" title="Tree of visible nodes">Tree</button>
-  <button type="button" id="view-table" title="Table of visible nodes">Table</button>
-  <button type="button" id="view-matrix" title="Adjacency matrix of visible nodes">Matrix</button>
-  <button type="button" id="view-projection" title="Embedding projection of visible nodes">Projection</button>
-  <button type="button" id="view-flow" title="Sankey-style flow and diffusion on the visible graph">Flow</button>
-  <button type="button" id="view-events" title="Time-aligned plot of nodes and links">Events</button>
-  <button type="button" id="view-history" title="Changes over time and compare two times">History</button>
-  <button id="theme" aria-label="Toggle theme"></button>
-  <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
-  <span class="seg" role="group" aria-label="Selection tools"><button data-tool="lasso" title="Lasso select (L): drag around nodes; Shift adds, Alt removes">Lasso</button><button data-tool="box" title="Box select (B): drag a rectangle; Shift adds, Alt removes">Box</button></span>
-  <span id="sg-auth"></span>
-  <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
-  <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
+  <div class="hgroup hgroup-search">
+    <h1 class="brand"><a href="/" title="Back to StreamGraph">StreamGraph <b>Explore</b></a></h1>
+    <button type="button" id="toggle-left" class="panel-toggle" aria-controls="left" aria-expanded="false" title="Show or hide the tools panel">Tools</button>
+    <input id="search" type="search" placeholder="Search view (Enter) · graph (Shift+Enter)   /" aria-label="Search">
+    <button id="search-graph" title="Search the whole graph and add results">Graph</button>
+    <span id="search-info" class="muted"></span>
+  </div>
+  <div class="hgroup hgroup-view" role="group" aria-label="Layout and views">
+    <div id="view-mode" class="seg" role="group" aria-label="View mode"><button data-m="graph" class="on" title="Graph view" aria-pressed="true">Graph</button><button data-m="map" title="Map view: nodes with a position on a base map" aria-pressed="false">Map</button><button data-m="split" title="Graph and map side by side, selection synced" aria-pressed="false">Split</button></div>
+    <label>Layout <select id="layout-kind" aria-label="Layout kind"></select></label>
+    <button id="relayout" title="Full relayout">Relayout</button>
+    <button type="button" id="view-tree" title="Tree of visible nodes">Tree</button>
+    <button type="button" id="view-table" title="Table of visible nodes">Table</button>
+    <button type="button" id="view-matrix" title="Adjacency matrix of visible nodes">Matrix</button>
+    <button type="button" id="view-projection" title="Embedding projection of visible nodes">Projection</button>
+    <button type="button" id="view-flow" title="Sankey-style flow and diffusion on the visible graph">Flow</button>
+    <button type="button" id="view-events" title="Time-aligned plot of nodes and links">Events</button>
+    <button type="button" id="view-history" title="Changes over time and compare two times">History</button>
+  </div>
+  <div class="hgroup hgroup-meta">
+    <button type="button" id="alerts-badge" aria-haspopup="dialog" aria-controls="alerts-drawer" title="H3 convergence and flow health alerts">Alerts <span id="alerts-count">0</span></button>
+    <button id="theme" title="Switch between light and dark">☾ Dark</button>
+    <button id="models-brain" type="button" title="Choose your own LLM">Models</button>
+    <span class="seg" role="group" aria-label="Selection tools"><button data-tool="lasso" title="Lasso select (L): drag around nodes; Shift adds, Alt removes">Lasso</button><button data-tool="box" title="Box select (B): drag a rectangle; Shift adds, Alt removes">Box</button></span>
+    <button type="button" id="toggle-right" class="panel-toggle" aria-controls="right" aria-expanded="false" title="Show or hide the inspector panel">Inspector</button>
+    <span id="sg-auth"></span>
+    <button id="help" title="Keyboard shortcuts (?)" onclick="document.querySelector('#help-dialog').showModal()">?</button>
+    <button id="present" title="Presenter mode: hide tools, step through saved views with ← →, Esc exits">Present</button>
+  </div>
 </header>
-<aside id="left">
+<aside id="left" aria-label="Tools" tabindex="-1">
   <section id="ask-section"><h2>Ask</h2>
     <p class="muted small">Plain-English questions, including analytics. Read-only. Built-in rules, no paid model.</p>
     <input id="ask" type="search" placeholder="e.g. highest betweenness bridges" aria-label="Ask a question">
@@ -281,13 +288,13 @@
   <div id="enc-legend" hidden></div><div id="ctx-menu" hidden role="menu"></div>
   <div id="ask-banner" hidden role="status" aria-live="polite"></div>
   <div id="present-overlay"><div id="present-head"><h1 id="present-title"></h1><p id="present-caption"></p></div><div id="present-legend"></div><div id="present-count"></div></div><div id="banner" hidden></div><div id="toast" hidden></div></main>
-<aside id="right"><h2>Inspector</h2><div id="linked-view" hidden></div><div id="details"></div></aside>
+<aside id="right" aria-label="Inspector" tabindex="-1"><h2>Inspector</h2><div id="linked-view" hidden></div><div id="details"></div></aside>
 <footer><span id="counts"></span><span id="scope-badge" hidden></span><span id="perf-badge" title="Loaded in the browser vs total the server holds (that you may see)"></span><span id="perf"></span><span id="status"></span></footer>
 <dialog id="cost-dialog"><form method="dialog"><h2>This may take a while</h2><p id="cost-text"></p><p id="cost-basis" class="muted small"></p><div class="row"><button value="run" id="cost-run">Run anyway</button><button value="cancel" id="cost-cancel">Cancel</button></div></form></dialog>
 <dialog id="help-dialog"><form method="dialog"><h2>Keyboard shortcuts</h2><table id="help-list"></table><div class="row"><button value="close">Close</button></div></form></dialog>
 <dialog id="style-dialog"><form method="dialog">
   <h2>Style config (versioned JSON)</h2>
-  <textarea id="style-json" spellcheck="false"></textarea>
+  <textarea id="style-json" spellcheck="false" aria-label="Style configuration (JSON)"></textarea>
   <pre id="style-warnings"></pre>
   <div class="row"><button id="style-apply">Apply</button><button id="style-reset">Reset to file</button><button id="style-download">Download</button><button value="close">Close</button></div>
 </form></dialog>
@@ -323,6 +330,7 @@
   </form>
 </dialog>
 <link rel="modulepreload" href="/explore/explore.js">
+<script src="/explore/shell.js" defer></script>
 <script type="module" src="/explore/boot.js"></script>
 <script src="/auth-bar.js"></script>
 </body>

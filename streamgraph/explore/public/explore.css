@@ -2,8 +2,15 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; background: var(--background); color: var(--text); font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
 body { display: grid; grid-template: "h h h" 46px "l m r" 1fr "f f f" 26px / 230px 1fr 260px; }
+body.explore-shell { grid-template: "h h h" auto "l m r" 1fr "f f f" 26px / 230px 1fr 260px; }
 header { grid-area: h; display: flex; gap: 8px; align-items: center; padding: 0 12px; background: var(--panel); border-bottom: 1px solid var(--dim); }
+body.explore-shell header { position: relative; z-index: 40; flex-wrap: wrap; gap: 6px 12px; padding: 7px 12px; overflow: visible; }
+.hgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.hgroup-meta { margin-left: auto; justify-content: flex-end; }
+body.explore-shell .panel-toggle { display: none; }
 .brand { color: var(--text); text-decoration: none; font-size: 15px; margin-right: 8px; white-space: nowrap; }
+.brand a { color: inherit; text-decoration: none; }
+h1.brand { margin: 0; font-weight: 700; }
 .spacer { flex: 1; }
 #search { width: 200px; }
 #ask { width: 100%; }
@@ -113,8 +120,8 @@ dialog { background: var(--panel); color: var(--text); border: 1px solid var(--d
 #view-list { width: 100%; background: var(--background); color: var(--text); border: 1px solid var(--dim); border-radius: 4px; font: inherit; }
 /* presenter mode (SPEC §19.4): tools hidden, clean title + legend, larger labels */
 #present-overlay { display: none; }
-body.presenting header > :not(.brand):not(#present), body.presenting #left, body.presenting #right, body.presenting footer, body.presenting #banner { display: none !important; }
-body.presenting { grid-template: "h" 40px "m" 1fr / 1fr; }
+body.presenting .hgroup-view, body.presenting .hgroup > :not(.brand):not(#present), body.presenting header > :not(.brand):not(#present):not(.hgroup), body.presenting #left, body.presenting #right, body.presenting footer, body.presenting #banner { display: none !important; }
+body.explore-shell.presenting { grid-template: "h" auto "m" 1fr / 1fr; }
 body.presenting header { justify-content: space-between; }
 body.presenting #present-overlay { display: block; pointer-events: none; }
 #present-head { position: absolute; top: 14px; left: 18px; max-width: 60%; background: color-mix(in srgb, var(--panel) 85%, transparent); padding: 10px 14px; border-radius: 8px; }
@@ -145,7 +152,7 @@ ul.er-ps { padding-left: 16px; font-size: 12px; margin: 2px 0; }
 
 /* map viewer (SPEC §22): graph | map | split */
 #view-mode { display: inline-flex; }
-#view-mode button.on { background: var(--hover, #3b82f6); color: #fff; }
+#view-mode button.on { background: var(--hover, #3b82f6); color: #111; }
 #map { position: absolute; inset: 0; }
 body[data-mode="map"] #canvas, body[data-mode="map"] #edge-label-layer { visibility: hidden; }
 body[data-mode="split"] #canvas, body[data-mode="split"] #edge-label-layer { right: 50%; }
@@ -191,7 +198,7 @@ body.presenting #map .maplibregl-ctrl-top-right { display: none; }
 #alerts-drawer h2, #alerts-drawer h3 { margin: 8px 0 4px; }
 #alerts-drawer label { display: block; margin: 6px 0; }
 #alerts-drawer fieldset { border: 1px solid var(--dim); border-radius: 6px; margin: 6px 0; }
-#alerts-drawer fieldset label { display: inline-flex; align-items: center; gap: 4px; margin: 2px 8px 2px 0; }
+#alerts-drawer fieldset label { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; margin: 2px 8px 2px 0; }
 #alerts-drawer input[type="text"], #alerts-drawer input[type="url"], #alerts-drawer input[type="number"], #alerts-drawer select { width: 100%; box-sizing: border-box; }
 .alerts-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 #alerts-count { display: inline-block; min-width: 1.2em; margin-left: 4px; text-align: center; border-radius: 999px; background: var(--hover); color: #111; font-size: 11px; padding: 0 5px; }
@@ -264,3 +271,34 @@ body.presenting #bulkbar, body.presenting #enc-legend, body.presenting #ctx-menu
 #cost-dialog p { max-width: 420px; }
 #sg-auth { display: inline-flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #sg-auth a { color: var(--hover); text-decoration: none; }
+
+/* Narrow windows: the toolbar wraps instead of hiding controls, and the side panels become drawers. */
+#drawer-backdrop { display: none; }
+@media (max-width: 1100px) {
+  body.explore-shell:not(.presenting) { grid-template-columns: 0 1fr 0; }
+  body.explore-shell:not(.presenting).matrix-open { grid-template-columns: 0 1fr 0; }
+  body.explore-shell .panel-toggle { display: inline-flex; align-items: center; }
+  body.explore-shell #toggle-left, body.explore-shell #toggle-right { white-space: nowrap; }
+  body.explore-shell.drawer-left-open #toggle-left, body.explore-shell.drawer-right-open #toggle-right { border-color: var(--hover); box-shadow: inset 0 0 0 1px var(--hover); }
+  body.explore-shell #left, body.explore-shell #right { position: fixed; top: var(--header-h, 46px); bottom: 0; z-index: 35; width: min(330px, 88vw); visibility: hidden; pointer-events: none; box-shadow: 0 10px 30px rgba(0,0,0,.28); overscroll-behavior: contain; transition: transform .18s ease, visibility 0s linear .18s; }
+  body.explore-shell #left { left: 0; transform: translateX(-104%); border-right: 1px solid var(--dim); }
+  body.explore-shell #right { right: 0; transform: translateX(104%); border-left: 1px solid var(--dim); }
+  body.explore-shell.drawer-left-open #left, body.explore-shell.drawer-right-open #right { transform: none; visibility: visible; pointer-events: auto; transition: transform .18s ease, visibility 0s; }
+  body.explore-shell #drawer-backdrop:not([hidden]) { display: block; position: fixed; left: 0; right: 0; top: var(--header-h, 46px); bottom: 0; z-index: 30; background: rgba(15, 23, 42, .36); }
+  /* Table, projection, flow, events, history and designer side views get the whole drawing area while open. */
+  body.explore-shell #matrix-view, body.explore-shell #projection-view, body.explore-shell #flow-view, body.explore-shell #events-view, body.explore-shell #history-view { left: 8px; width: auto; }
+  body.explore-shell.matrix-open #canvas, body.explore-shell.matrix-open #edge-label-layer, body.explore-shell.matrix-open #lasso-layer,
+  body.explore-shell.projection-open #canvas, body.explore-shell.projection-open #edge-label-layer, body.explore-shell.projection-open #lasso-layer,
+  body.explore-shell.flow-open #canvas, body.explore-shell.flow-open #edge-label-layer, body.explore-shell.flow-open #lasso-layer,
+  body.explore-shell.events-open #canvas, body.explore-shell.events-open #edge-label-layer, body.explore-shell.events-open #lasso-layer,
+  body.explore-shell.history-open #canvas, body.explore-shell.history-open #edge-label-layer, body.explore-shell.history-open #lasso-layer,
+  body.explore-shell.designer-open #canvas, body.explore-shell.designer-open #edge-label-layer { right: 8px; }
+}
+@media (max-width: 520px) {
+  body.explore-shell header { padding: 6px 8px; gap: 5px 8px; }
+  body.explore-shell .hgroup { gap: 5px; }
+  body.explore-shell #search { width: 150px; flex: 0 1 150px; min-width: 90px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.explore-shell #left, body.explore-shell #right { transition: none !important; }
+}
