@@ -288,7 +288,7 @@ The loop is **query → expand → analyse → select → query again**. It runs
   * New links touching what you see appear live, in both in-process and Kafka mode.
 * **Paths.** The Paths panel or **G** with two nodes selected shows the shortest path and all simple paths up to N hops (≤ 8). **k-shortest** uses Yen's algorithm and returns up to k paths ordered from cheapest to dearest. Cost is hop count, or a numeric link property when **Weight** is set (same rule as Analyze `shortest_path`: missing values cost 1). **Allow** / **Block** link types, **Must pass**, and **Avoid** constrain the search. Click a row, or use **Prev** / **Next**, to highlight that path. **Isolate** hides everything else.
 * **Analyze.**
-  * Algorithms: degree, PageRank, betweenness (sampled above 2,000 nodes), Louvain, Leiden, connected components, hop distance, Jaccard.
+  * Algorithms: degree, PageRank, betweenness (sampled above 2,000 nodes), Louvain, Leiden, connected components, hop distance, Jaccard, role similarity (neighbourhood degree profiles). Compare Jaccard and role from the node menu.
   * Scope: the whole graph, the current filter (server side), the visible nodes or the selection.
   * Map the result with one click to **Size**, **Colour** (with a legend; click a group to select it) or **Edge width**.
   * Filter- and visible-scoped mappings re-run automatically when the filter changes.

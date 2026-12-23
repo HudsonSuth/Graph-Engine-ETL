@@ -8,6 +8,7 @@
 // Brandes & Pich 2007), Jaccard similarity, modularity, eigenvector centrality by power iteration
 // (Bonacich 1972), closeness centrality (Freeman 1978; Wasserman & Faust 1994 for disconnected graphs),
 // and clustering coefficient with graph density (Watts & Strogatz 1998).
+// Role-based structural similarity (neighbourhood degree profiles) is in structural-sim.js.
 import Graph from 'graphology';
 import pagerankLib from 'graphology-metrics/centrality/pagerank.js';
 import louvainLib from 'graphology-communities-louvain';
@@ -15,6 +16,7 @@ import { connectedComponents } from 'graphology-components';
 import { bidirectional } from 'graphology-shortest-path/unweighted.js';
 import { singleSourceLength } from 'graphology-shortest-path/unweighted.js';
 import dijkstra from 'graphology-shortest-path/dijkstra.js';
+import { structuralSim } from './structural-sim-impl.js';
 
 export const ALGORITHMS = {
   degree: { level: 'node', kind: 'numeric', title: 'Degree', params: {} },
@@ -25,6 +27,7 @@ export const ALGORITHMS = {
   components: { level: 'node', kind: 'categorical', title: 'Connected components', params: {} },
   shortest_path: { level: 'node', kind: 'numeric', title: 'Shortest path / hop distance from a source', params: { source: null, target: null, weightProperty: null } },
   jaccard: { level: 'link', kind: 'numeric', title: 'Jaccard similarity (per link, or top-k similar to one node)', params: { node: null, k: 20 } },
+  structural_sim: { level: 'link', kind: 'numeric', title: 'Role similarity (neighbourhood degree profiles, or top-k similar to one node)', params: { node: null, k: 20 } },
   eigenvector: { level: 'node', kind: 'numeric', title: 'Eigenvector centrality', params: { directed: false, maxIterations: 100, tolerance: 1e-6 } },
   closeness: { level: 'node', kind: 'numeric', title: 'Closeness centrality', params: { directed: false } },
   clustering: { level: 'node', kind: 'numeric', title: 'Clustering coefficient', params: { directed: false } },
@@ -367,7 +370,7 @@ export function jaccard(input, { node = null, k = 20 } = {}) {
 export function runAlgorithm(name, input, params = {}) {
   const def = ALGORITHMS[name]; if (!def) throw Object.assign(new Error(`unknown algorithm ${name}; one of ${ALGORITHM_NAMES.join(', ')}`), { code: 'bad_request' });
   const p = { ...def.params, ...Object.fromEntries(Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== '')) };
-  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard, eigenvector, closeness, clustering }[name];
+  const fn = { degree, pagerank, betweenness, louvain, leiden, components, shortest_path: shortestPath, jaccard, structural_sim: structuralSim, eigenvector, closeness, clustering }[name];
   const t0 = performance.now(), r = fn(input, p), ms = performance.now() - t0;
   const level = r.level || def.level, vals = Object.values(r.values);
   let min = Infinity, max = -Infinity, sum = 0; for (const x of vals) { if (x < min) min = x; if (x > max) max = x; sum += x; }
