@@ -211,11 +211,11 @@ export function stepPath(delta) {
 }
 
 // ---------------------------------------------------------------- algorithms + visual encoding (§23.5)
-const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]], eigenvector: [['directed', false]], closeness: [['directed', false]], clustering: [['directed', false]] };
+const PARAMS = { pagerank: [['alpha', 0.85], ['directed', true]], betweenness: [['samples', 256], ['exactMax', 2000]], louvain: [['resolution', 1], ['seed', 1]], leiden: [['resolution', 1], ['seed', 1]], shortest_path: [['source', ''], ['target', '']], jaccard: [['node', ''], ['k', 20]], structural_sim: [['node', ''], ['k', 20]], eigenvector: [['directed', false]], closeness: [['directed', false]], clustering: [['directed', false]] };
 function renderParams() {
   const a = $('#algo').value, ps = PARAMS[a] || [];
   $('#algo-params').innerHTML = ps.map(([k, d]) => typeof d === 'boolean' ? `<label class="small"><input type="checkbox" data-p="${k}" ${d ? 'checked' : ''}> ${k}</label>` : `<label class="small">${k} <input data-p="${k}" value="${esc(d)}" size="8"></label>`).join('');
-  if (['shortest_path', 'jaccard'].includes(a)) { const sel = [...X.S.selected]; const f = $('#algo-params [data-p="source"], #algo-params [data-p="node"]'); if (f && sel[0]) f.value = sel[0]; const t = $('#algo-params [data-p="target"]'); if (t && sel[1]) t.value = sel[1]; }
+  if (['shortest_path', 'jaccard', 'structural_sim'].includes(a)) { const sel = [...X.S.selected]; const f = $('#algo-params [data-p="source"], #algo-params [data-p="node"]'); if (f && sel[0]) f.value = sel[0]; const t = $('#algo-params [data-p="target"]'); if (t && sel[1]) t.value = sel[1]; }
 }
 function readParams() {
   const p = {}; for (const el of document.querySelectorAll('#algo-params [data-p]')) { const k = el.dataset.p; if (el.type === 'checkbox') p[k] = el.checked; else if (el.value !== '') p[k] = /^-?\d+(\.\d+)?$/.test(el.value) ? Number(el.value) : el.value; }
@@ -245,7 +245,7 @@ export async function runAlgo(algo = $('#algo').value, { params = readParams(), 
     const scope = scopePayload(scopeKind);
     const t0 = performance.now(), r = await X.api('/api/explore/algo/run', { algo, params, scope });
     r.clientMs = performance.now() - t0; r.scopeKind = scopeKind; r.request = { algo, params, scopeKind };
-    S.core.result = r; S.core.runs++;
+    S.core.result = r; S.core.runs++; S.core.compare = null;
     if (algo === 'louvain' || algo === 'leiden') { S.communityResult = r; renderEncLegend(); X.renderCommunityList?.(); }
     renderResult(r);
     X.scheduleLabelPlan?.();
@@ -257,9 +257,58 @@ export async function runAlgo(algo = $('#algo').value, { params = readParams(), 
 function renderResult(r) {
   const el = $('#algo-result'); if (!el) return;
   const head = `<p class="small"><b>${esc(r.algo)}</b> on ${r.scope.nodes.toLocaleString()} nodes / ${r.scope.links.toLocaleString()} links (${esc(r.scopeKind)}) · ${Math.round(r.stats.ms)} ms server${r.approximate ? ` · sampled ${r.samples}` : ''}${r.cached ? ' · cached' : ''}</p>`;
-  const extra = r.modularity != null ? `<p class="small">${r.count} communities · modularity ${r.modularity.toFixed(4)}</p>` : r.average != null ? `<p class="small">average clustering ${fmt(r.average)} · transitivity ${fmt(r.transitivity)} · density ${fmt(r.density)}</p>` : r.count != null ? `<p class="small">${r.count} components, largest ${r.sizes?.[0]}</p>` : r.path ? `<p class="small">distance ${r.distance} via ${r.path.length} nodes</p>` : '';
+  const extra = r.modularity != null ? `<p class="small">${r.count} communities · modularity ${r.modularity.toFixed(4)}</p>` : r.average != null ? `<p class="small">average clustering ${fmt(r.average)} · transitivity ${fmt(r.transitivity)} · density ${fmt(r.density)}</p>` : r.count != null ? `<p class="small">${r.count} components, largest ${r.sizes?.[0]}</p>` : r.path ? `<p class="small">distance ${r.distance} via ${r.path.length} nodes</p>` : r.algo === 'structural_sim' ? `<p class="small">Role similarity from neighbourhood degree profiles. Jaccard stays available beside this ranking.</p>` : '';
   const top = (r.top || []).slice(0, 8).map(t => `<div class="top-item" data-id="${esc(t.id)}"><span>${esc(X.graph.hasNode(t.id) ? X.label(t.id) : t.id)}</span><span class="muted">${fmt(t.value)}</span></div>`).join('');
   el.innerHTML = head + extra + top;
+}
+function simRows(values) {
+  return Object.entries(values || {}).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, 8)
+    .map(([id, value]) => `<div class="top-item" data-id="${esc(id)}"><span class="muted">${fmt(value)}</span><span>${esc(X.graph.hasNode(id) ? X.label(id) : id)}</span></div>`).join('')
+    || '<p class="muted small">none</p>';
+}
+function renderCompare(node, jac, role) {
+  const el = $('#algo-result'); if (!el) return;
+  const lab = X.graph.hasNode(node) ? X.label(node) : node;
+  el.innerHTML = `<p class="small"><b>Similar to ${esc(lab)}</b> · Jaccard next to role</p>
+    <div class="sim-compare" id="sim-compare">
+      <div><div class="sim-h">Jaccard (shared neighbours)</div>${simRows(jac.values)}</div>
+      <div><div class="sim-h">Role (degree profiles)</div>${simRows(role.values)}</div>
+    </div>`;
+}
+async function similarBy(algo, id) {
+  const r = await runAlgo(algo, { params: { node: id, k: 20 }, scopeKind: 'all', channels: ['color'] });
+  if (!r) return null;
+  const ids = Object.keys(r.values);
+  await expandStream([id, ...ids].slice(0, 21), { hops: 0, quiet: true });
+  applySelection(ids, 'replace');
+  return r;
+}
+async function compareSimilar(id) {
+  const { S } = X;
+  S.core.pending++; document.body.dataset.algoBusy = '1';
+  try {
+    const scope = scopePayload('all');
+    const [jac, role] = await Promise.all([
+      X.api('/api/explore/algo/run', { algo: 'jaccard', params: { node: id, k: 20 }, scope }),
+      X.api('/api/explore/algo/run', { algo: 'structural_sim', params: { node: id, k: 20 }, scope }),
+    ]);
+    jac.scopeKind = 'all'; jac.request = { algo: 'jaccard', params: { node: id, k: 20 }, scopeKind: 'all' };
+    role.scopeKind = 'all'; role.request = { algo: 'structural_sim', params: { node: id, k: 20 }, scopeKind: 'all' };
+    S.core.result = role; S.core.compare = { node: id, jaccard: jac, role }; S.core.runs++;
+    renderCompare(id, jac, role);
+    mapTo('color', role);
+    if (S.enc.color) {
+      S.enc.color.values.set(id, 1);
+      if (S.enc.color.max < 1) S.enc.color.max = 1;
+      X.graph.forEachNode(X.restyleNode); X.renderer()?.refresh(); renderEncLegend();
+    }
+    const ids = [...new Set([...Object.keys(jac.values), ...Object.keys(role.values)])];
+    await expandStream([id, ...ids].slice(0, 41), { hops: 0, quiet: true });
+    applySelection([id, ...ids], 'replace');
+    X.scheduleLabelPlan?.();
+    return S.core.compare;
+  } catch (e) { X.toast(`compare failed: ${e.message}`); return null; }
+  finally { if (--S.core.pending === 0) delete document.body.dataset.algoBusy; }
 }
 /** Map a result to one visual channel. Numeric -> linear scale; categorical -> palette (colour) or community size (size). */
 export function mapTo(ch, r = X.S.core.result) {
@@ -437,7 +486,9 @@ export async function nodeMenu(id, x, y) {
     ...(sel.length === 2 ? [{ label: 'Find paths between', key: 'paths', hint: 'G', run: () => findPaths(sel[0], sel[1]) }] : []),
     '-',
     { label: 'Hop distance from here', key: 'distance', run: () => runAlgo('shortest_path', { params: { source: id }, scopeKind: $('#algo-scope').value === 'selection' ? 'all' : $('#algo-scope').value, channels: ['color'] }) },
-    { label: 'Similar nodes (Jaccard)', key: 'similar', run: async () => { const r = await runAlgo('jaccard', { params: { node: id, k: 20 }, scopeKind: 'all', channels: ['color'] }); if (r) { const ids = Object.keys(r.values); await expandStream([id, ...ids].slice(0, 21), { hops: 0, quiet: true }); applySelection(ids, 'replace'); } } },
+    { label: 'Similar nodes (Jaccard)', key: 'similar', run: () => similarBy('jaccard', id) },
+    { label: 'Similar nodes (role)', key: 'similar-role', run: () => similarBy('structural_sim', id) },
+    { label: 'Compare Jaccard and role', key: 'similar-compare', run: () => compareSimilar(id) },
     { label: 'Save selection as view…', key: 'saveview', run: () => bulk.saveAsView() },
   ];
   const m = showMenu(x, y, multi ? `${sel.length} nodes` : X.label(id), items);

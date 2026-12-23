@@ -1708,6 +1708,7 @@ Phase 1 makes the loop **query → expand → analyse → select → query again
 | `components` | node / categorical | graphology-components (weakly connected); ids sorted by size |
 | `shortest_path` | node / numeric | hop distance from `source` (optional `target` path) |
 | `jaccard` | link / numeric, or node top-k with `node` | ours (NetworkX convention) |
+| `structural_sim` | link / numeric, or node top-k with `node` | ours: neighbourhood degree-profile cosine × degree ratio (role similarity) |
 
 All algorithms are permissively licensed (see LICENSES.md); GPL/AGPL options were rejected. Results include `stats {count, min, max, mean, ms, nodes, links}`, plus `modularity` and `count` for communities, and `approximate` and `samples` for sampled betweenness.
 
@@ -1774,7 +1775,7 @@ All of these tools are read-only and pass the MCP guard and access rules (§16.4
 
 **Context menus:**
 
-* **Node**: expand / 2 hops / expand-collapse per relationship type with counts, collapse, select neighbours, pin, hide, isolate, find paths (2 selected), hop distance from here, similar nodes (Jaccard), save selection as view.
+* **Node**: expand / 2 hops / expand-collapse per relationship type with counts, collapse, select neighbours, pin, hide, isolate, find paths (2 selected), hop distance from here, similar nodes (Jaccard), similar nodes (role), compare Jaccard and role, save selection as view.
 * **Link**: select both ends, isolate both ends, hide all links of its type, expand both ends over its type, show properties.
 * **Canvas**: fit, select all, lasso, box, show hidden, clear isolate / path filter, clear analysis, relayout, shortcuts.
 
