@@ -7,12 +7,13 @@ import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 import { nodeBlockBox } from './labels.js';
 import { layoutHyperbolic } from './hyperbolic.js';
 import { embedGraph, scaleEmbedding, separateEmbeddingBoxes } from './embedding.js';
+import { nestedLayoutIfEnabled, nestedLayoutOptions } from './nested-layout.js';
 
 export const LAYOUT_KINDS = ['force', 'hierarchy', 'radial', 'circular', 'grid', 'structural', 'timeline', 'geo', 'community', 'bundle', 'symmetric', 'hyperbolic', 'embedding'];
 // Edge routing follows Tom Sawyer's split between node placement and connector routing.
 // 'auto' draws orthogonal routes: horizontal and vertical segments with right-angle turns.
 export { ROUTING_KINDS };
-export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false };
+export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false, nested: false, nestedChild: 'hierarchy', nestedContainer: 'hierarchy' };
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.SCALE_IMPL === 'wrong'; // SPEC §24.7 deliberately wrong build (Node); the browser passes it explicitly
 export function rng(seed = 42) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -24,6 +25,10 @@ export function layoutOptions(o = {}) {
   for (const k of Object.keys(DEFAULT_LAYOUT)) if (o[k] !== undefined) out[k] = o[k];
   if (!LAYOUT_KINDS.includes(out.kind)) out.kind = 'force';
   if (!ROUTING_KINDS.includes(out.routing)) out.routing = 'auto';
+  const nested = nestedLayoutOptions(out);
+  out.nested = nested.nested;
+  out.nestedChild = nested.nestedChild;
+  out.nestedContainer = nested.nestedContainer;
   out.wrong = !!(o.wrong ?? ENV_WRONG) || ENV_WRONG;
   return out;
 }
@@ -1012,6 +1017,11 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   const prevMap = prev instanceof Map ? prev : new Map(Object.entries(prev || {}));
   const pins = new Set(pinned), fresh = new Set(newIds);
   if (o.incremental && prevMap.size) for (const n of nodes) if (!prevMap.has(n.id)) fresh.add(n.id);
+  const nestedPos = nestedLayoutIfEnabled(nodes, links, o, { prev: prevMap });
+  if (nestedPos) {
+    for (const id of pins) { const p = prevMap.get(id); if (p && nestedPos.has(id)) nestedPos.set(id, { x: p.x, y: p.y }); }
+    return nestedPos;
+  }
   let pos;
   if (o.kind === 'force' || o.kind === 'bundle') { for (const s of forceSteps(nodes, links, o, prevMap, pins, fresh)) pos = s.positions; }
   else if (o.kind === 'hierarchy') pos = hierarchy(nodes, links, o, pins, prevMap).pos;

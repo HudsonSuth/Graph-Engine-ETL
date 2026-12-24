@@ -6,7 +6,9 @@ self.onmessage = async ({ data: m }) => {
   if (m.type === 'cancel') { if (m.runId === current) current = -1; return; }
   if (m.type !== 'run') return;
   const runId = current = m.runId, t0 = performance.now();
-  const nodes = m.nodes, links = m.links.map(([source, target]) => ({ source, target }));
+  const nodes = m.nodes, links = m.links.map(link => Array.isArray(link)
+    ? { source: link[0], target: link[1], type: link[2] || '' }
+    : { source: link.source, target: link.target, type: link.type || '' });
   const prev = new Map(Object.entries(m.prev || {}).map(([k, v]) => [k, { x: v[0], y: v[1] }]));
   const pinned = new Set(m.pinned || []), newIds = new Set(m.newIds || []);
   const o = layoutOptions(m.options);
@@ -16,7 +18,10 @@ self.onmessage = async ({ data: m }) => {
     self.postMessage({ type: 'positions', runId, positions: buf, progress, done, ms: performance.now() - t0, ...extra }, [buf.buffer]);
   };
   try {
-    if (o.kind === 'force' && !(o.incremental && prev.size)) {
+    if (o.nested) {
+      const pos = computeLayout({ nodes, links, options: o, prev, pinned: [...pinned], newIds: [...newIds] });
+      if (current === runId) send(pos, 1, true);
+    } else if (o.kind === 'force' && !(o.incremental && prev.size)) {
       for (const n of nodes) if (newIds.size && !newIds.has(n.id) && !prev.has(n.id)) newIds.add(n.id);
       let last = null;
       for (const step of forceSteps(nodes, links, { ...o, incremental: false }, prev, pinned, newIds)) {
