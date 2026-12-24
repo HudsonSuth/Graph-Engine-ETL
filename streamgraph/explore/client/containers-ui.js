@@ -130,6 +130,7 @@ export function collapseContainer(api, id) {
   refreshContainers(api);
   api.applyVisibility();
   api.scheduleLabelPlan?.();
+  if (api.S.layout?.nested) api.runLayout?.({ full: true });
   return true;
 }
 
@@ -139,6 +140,7 @@ export function expandContainer(api, id) {
   refreshContainers(api);
   api.applyVisibility();
   api.scheduleLabelPlan?.();
+  if (api.S.layout?.nested) api.runLayout?.({ full: true });
   return true;
 }
 

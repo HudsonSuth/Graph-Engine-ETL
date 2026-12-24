@@ -9,6 +9,7 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
+import { NESTED_CHILD_LAYOUTS, NESTED_CONTAINER_LAYOUTS, routeNestedEdge } from '../shared/nested-layout.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
@@ -66,7 +67,7 @@ const S = {
   theme: localStorage.getItem('explore.theme') || params.get('theme') || 'light',
   styleConfig: null, style: null,
   designer: { ...DEFAULT_DESIGNER, ...(JSON.parse(localStorage.getItem('explore.designer') || 'null') || {}) },
-  layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}') },
+  layout: { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem('explore.layout') || '{}'), ...(params.get('nested') === '1' ? { nested: true } : {}) },
   pinned: new Set(), selected: new Set(), selectedLinks: new Set(), hovered: null, hoveredEdge: null,
   matrixOpen: false, matrixOrder: 'default', matrixModel: null, matrixMarks: null, matrixLayout: null,
   projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
@@ -74,6 +75,7 @@ const S = {
   diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   containers: { on: true, collapsed: new Set(), wrong: params.get('containerWrong') === '1' }, containerHidden: new Set(),
+  nestedWrong: params.get('nestedWrong') === '1',
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
@@ -568,7 +570,7 @@ function onLayoutMessage({ data: m }) {
     const w = layoutWaiters.splice(0); w.forEach(f => f());
     const fit = S.lastLayoutFull && S.map.mode !== 'map';
     const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
-    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit && S.layout.kind === 'embedding') fitEmbeddingCamera(); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
+    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit && S.layout.kind === 'embedding') fitEmbeddingCamera(); else if (fit && S.layout.nested) fitNestedCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
   }
 }
 function runLayout({ full = false } = {}) {
@@ -581,7 +583,7 @@ function runLayout({ full = false } = {}) {
   const vis = new Set(visible);
   const incremental = !full && S.layout.incremental;
   const kindNow = incremental ? 'force' : S.layout.kind;
-  const needProps = S.layout.levelProperty || (S.layout.orderBy && !['type', 'insertion'].includes(S.layout.orderBy)) || (kindNow === 'community' && S.layout.groupBy && S.layout.groupBy !== 'louvain' && S.layout.groupBy !== 'encoding');
+  const needProps = S.layout.nested || S.layout.levelProperty || (S.layout.orderBy && !['type', 'insertion'].includes(S.layout.orderBy)) || (kindNow === 'community' && S.layout.groupBy && S.layout.groupBy !== 'louvain' && S.layout.groupBy !== 'encoding');
   // Phase 2 layouts (SPEC §24.4): time for timeline, lat/lon for geo, group for group-in-a-box (current categorical colour, else Louvain in the worker)
   const encGroup = kindNow === 'community' && (S.layout.groupBy === 'encoding' || !S.layout.groupBy) && S.enc?.color?.kind === 'categorical' ? S.enc.color.values : null;
   const nodes = visible.map(id => { const a = graph.getNodeAttributes(id), it = a.item, n = { id, type: a.type, label: a.label, ...(needProps ? { properties: it.properties } : {}) };
@@ -590,12 +592,12 @@ function runLayout({ full = false } = {}) {
     else if (encGroup) { const v = encGroup.get(id); if (v != null) n.group = v; }
     return n; });
   if (!incremental && visible.length > 5000) { const e = SC.layoutEstimate(kindNow, visible.length, 0); setStatus('layout', `${kindNow} on ${visible.length.toLocaleString()} nodes, est. ${e.estMs < 1000 ? Math.round(e.estMs) + ' ms' : (e.estMs / 1000).toFixed(1) + ' s'}`); }
-  const links = []; graph.forEachEdge((e, a, s, t) => { if (vis.has(s) && vis.has(t)) links.push([s, t]); });
+  const links = []; graph.forEachEdge((e, a, s, t) => { if (vis.has(s) && vis.has(t)) links.push([s, t, a.item?.type || a.edgeType || '']); });
   const prev = {}; for (const id of visible) { const a = graph.getNodeAttributes(id); if (Number.isFinite(a.x) && a.placed !== false) prev[id] = [a.x, a.y]; }
   const kind = incremental ? 'force' : S.layout.kind; // incremental placement always uses stable local relaxation
   S.lastLayoutFull = !incremental;
   runNodes = visible; runId++; layoutT0 = performance.now();
-  layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental, groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
+  layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental: S.layout.nested ? false : incremental, nested: !!S.layout.nested, nestedChild: S.layout.nestedChild || 'hierarchy', nestedContainer: S.layout.nestedContainer || 'hierarchy', groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
   S.newNodes.clear();
 }
 let incTimer = null;
@@ -603,7 +605,7 @@ function scheduleIncremental() {
   if (S.playbackPlaying) return; // playback hides and shows nodes; placed nodes keep their coordinates
   if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutDeferred = true; return; }
   if (incTimer) return;
-  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: false }); }, 120);
+  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: !!S.layout.nested }); }, 120);
 }
 
 // animation: blend from current to latest target (§9.5)
@@ -899,7 +901,7 @@ function supernodeApi() {
 function containerUiApi() {
   return {
     S, graph, renderer: () => renderer,
-    applyVisibility, select, toast, scheduleLabelPlan,
+    applyVisibility, select, toast, scheduleLabelPlan, runLayout,
   };
 }
 function beginContainerDrag(node) {
@@ -1394,6 +1396,8 @@ function bindDesigner() {
 }
 function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
+  if ($('#nested-child')) $('#nested-child').innerHTML = NESTED_CHILD_LAYOUTS.map(k => `<option ${k === (S.layout.nestedChild || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
+  if ($('#nested-container')) $('#nested-container').innerHTML = NESTED_CONTAINER_LAYOUTS.map(k => `<option ${k === (S.layout.nestedContainer || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
   $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
@@ -1412,6 +1416,12 @@ function bind() {
   $('#spacing').value = S.layout.spacing; $('#spacing').oninput = e => { S.layout.spacing = Number(e.target.value); saveLayout(); };
   $('#orientation').value = S.layout.orientation; $('#orientation').onchange = e => { S.layout.orientation = e.target.value; saveLayout(); restyleAll(); if (S.layout.kind === 'hierarchy') runLayout({ full: true }); };
   if ($('#edge-routing')) { $('#edge-routing').value = S.layout.routing || 'auto'; $('#edge-routing').onchange = e => { S.layout.routing = e.target.value; saveLayout(); restyleAll(); }; }
+  if ($('#nested-layout')) {
+    $('#nested-layout').checked = !!S.layout.nested;
+    $('#nested-layout').onchange = e => { S.layout.nested = e.target.checked; saveLayout(); runLayout({ full: true }); };
+  }
+  if ($('#nested-child')) $('#nested-child').onchange = e => { S.layout.nestedChild = e.target.value; saveLayout(); if (S.layout.nested) runLayout({ full: true }); };
+  if ($('#nested-container')) $('#nested-container').onchange = e => { S.layout.nestedContainer = e.target.value; saveLayout(); if (S.layout.nested) runLayout({ full: true }); };
   $('#roots-from-selection').onclick = () => { S.layout.roots = [...S.selected]; saveLayout(); toast(`Roots: ${S.layout.roots.length ? S.layout.roots.join(', ') : 'auto'}`); if (['hierarchy', 'radial'].includes(S.layout.kind)) runLayout({ full: true }); };
   $('#theme').onclick = () => setTheme(S.theme === 'dark' ? 'light' : 'dark');
   $('#search').onkeydown = e => { if (e.key === 'Enter') (e.shiftKey ? searchGraph : searchView)(e.target.value); if (e.key === 'Escape') { e.target.value = ''; clearSelection(); } };
@@ -1475,6 +1485,11 @@ function fitCamera(ids, animate = true) {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity; for (const d of pts) { x0 = Math.min(x0, d.x); x1 = Math.max(x1, d.x); y0 = Math.min(y0, d.y); y1 = Math.max(y1, d.y); }
   const st = { x: (x0 + x1) / 2, y: (y0 + y1) / 2, ratio: Math.max(0.08, Math.min(1.35, Math.max(x1 - x0, y1 - y0) * 1.4)), angle: 0 };
   return animate ? renderer.getCamera().animate(st, { duration: 450 }) : renderer.getCamera().setState(st);
+}
+function fitNestedCamera(ids) {
+  fitCamera(ids, false);
+  const cam = renderer.getCamera().getState();
+  if (cam.ratio > 1) renderer.getCamera().setState({ ...cam, ratio: 1 });
 }
 
 /** Place node and edge labels in viewport pixels so text stays readable and does not pile up. */
@@ -1541,6 +1556,13 @@ function applyLabelPlan() {
     });
   }
   const bundled = S.layout.kind === 'bundle' ? bundledViewportPaths(bundleInput) : null;
+  const nestedOn = !!S.layout.nested && !!S.containers?.on && !S.nestedWrong;
+  let nestedForest = null, nestedBoxes = [];
+  if (nestedOn) {
+    refreshContainers(containerUiApi());
+    nestedForest = S.containers.forest;
+    nestedBoxes = containerMemberBoxes(containerUiApi(), routeNodes);
+  }
   graph.forEachEdge((e, a, s, t) => {
     if (!lod.drawConnectors) return;
     if (renderer.getEdgeState(e).isHidden) return;
@@ -1548,7 +1570,12 @@ function applyLabelPlan() {
     let points = bundled?.get(e);
     if (!points) {
       const obstacles = lod.obstacleRouting ? routeNodes.map(n => n.block) : [];
-      const routed = routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null });
+      const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
+      if (nestedOn) {
+        routeOpts.forest = nestedForest;
+        routeOpts.boxes = nestedBoxes;
+      }
+      const routed = nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts);
       points = projectRoute(routed, A.block, B.block, scale);
     }
     const st = renderer.getEdgeState(e);
@@ -1998,6 +2025,9 @@ async function applyAnalysis(a) {
 }
 function syncLayoutControls() {
   $('#layout-kind').value = S.layout.kind; $('#spacing').value = S.layout.spacing; $('#orientation').value = S.layout.orientation; if ($('#edge-routing')) $('#edge-routing').value = S.layout.routing || 'auto';
+  if ($('#nested-layout')) $('#nested-layout').checked = !!S.layout.nested;
+  if ($('#nested-child')) $('#nested-child').value = S.layout.nestedChild || 'hierarchy';
+  if ($('#nested-container')) $('#nested-container').value = S.layout.nestedContainer || 'hierarchy';
   $('#incremental').checked = !!S.layout.incremental; $('#animate').checked = !!S.layout.animate;
   $('#layout-seed').value = S.layout.seed ?? 1234; $('#layout-time').value = S.layout.timeProperty || ''; $('#layout-group').value = S.layout.groupBy || '';
 }
@@ -2137,6 +2167,7 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   startDiffusion: () => startDiffusion(flowApi()), resetDiffusion: () => resetDiffusion(flowApi()), setDiffusionStep: step => setDiffusionStep(flowApi(), step),
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   refreshContainers: () => refreshContainers(containerUiApi()), collapseContainer: id => collapseContainer(containerUiApi(), id), expandContainer: id => expandContainer(containerUiApi(), id), containerBoxes: () => S.containerBoxes || [], containerForest: () => S.containers?.forest || null,
+  setNestedLayout: on => { S.layout.nested = !!on; saveLayout(); if ($('#nested-layout')) $('#nested-layout').checked = !!on; runLayout({ full: true }); },
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),
