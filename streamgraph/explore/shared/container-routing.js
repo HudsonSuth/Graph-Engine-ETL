@@ -1,0 +1,498 @@
+// Container-aware orthogonal edge routing for the Explore drawing.
+//
+// When Nested layout is on, container boxes are already drawn around their children. An
+// edge that crosses a container boundary leaves and enters through a port on the side that faces its destination,
+// and the port line is aligned with the child it serves so sibling edges spread out
+// instead of piling onto one point. Between ports every leg of the edge is routed on an
+// orthogonal grid that goes around sibling blocks, unrelated containers and other
+// children, keeping a real gap from them. Edges with no container crossing keep the
+// ordinary router when that route is already clear.
+//
+// Written in this repo. No third-party orthogonal-routing code is copied.
+
+import { ancestorsOf } from './container-nodes.js';
+import { resolveRouting, rectPort, routeEdge } from './routing.js';
+
+const WRONG = typeof process !== 'undefined' && process.env?.CONTAINER_ROUTING_IMPL === 'wrong';
+const EPS = 1e-6;
+const STUB = 9; // length of the straight segment off a block or through a container boundary
+const CLEARANCE = 5; // minimum gap kept from blocks and boxes
+const TURN_COST = 28; // extra cost of a bend, so routes prefer fewer corners
+const WINDOW_MARGIN = 72;
+const MAX_SOLIDS = 96;
+const MAX_GRID_POINTS = 90000;
+
+const isBox = box => !!box && [box.x, box.y, box.w, box.h].every(Number.isFinite) && box.w > 0 && box.h > 0;
+const boxRight = box => box.x + box.w;
+const boxBottom = box => box.y + box.h;
+const centerX = box => box.x + box.w / 2;
+const centerY = box => box.y + box.h / 2;
+const clamp = (v, lo, hi) => (hi < lo ? (lo + hi) / 2 : Math.min(hi, Math.max(lo, v)));
+
+function inflate(box, pad) {
+  return { x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 };
+}
+
+function sideNormal(side) {
+  if (side === 'n') return { x: 0, y: -1 };
+  if (side === 's') return { x: 0, y: 1 };
+  if (side === 'w') return { x: -1, y: 0 };
+  return { x: 1, y: 0 };
+}
+
+function insideBoxInterior(point, box) {
+  return point.x > box.x + EPS && point.x < boxRight(box) - EPS && point.y > box.y + EPS && point.y < boxBottom(box) - EPS;
+}
+
+/**
+ * True when an orthogonal segment passes through the inside of a box. Running along the
+ * boundary or ending on it is not a crossing.
+ */
+export function segmentCrossesBoxInterior(p, q, box) {
+  if (!p || !q || !isBox(box)) return false;
+  const left = box.x, right = boxRight(box), top = box.y, bottom = boxBottom(box);
+  if (Math.abs(p.y - q.y) < EPS) {
+    if (!(p.y > top + EPS && p.y < bottom - EPS)) return false;
+    const lo = Math.min(p.x, q.x), hi = Math.max(p.x, q.x);
+    return hi > left + EPS && lo < right - EPS;
+  }
+  if (Math.abs(p.x - q.x) < EPS) {
+    if (!(p.x > left + EPS && p.x < right - EPS)) return false;
+    const lo = Math.min(p.y, q.y), hi = Math.max(p.y, q.y);
+    return hi > top + EPS && lo < bottom - EPS;
+  }
+  return false;
+}
+
+function polylineCrossesBoxes(points, boxes) {
+  for (let i = 1; i < points.length; i++) {
+    for (const box of boxes) if (segmentCrossesBoxInterior(points[i - 1], points[i], box)) return true;
+  }
+  return false;
+}
+
+/** Box facing the target point: the same dominant-axis rule as rectPort. */
+function chooseSide(box, toward) {
+  const dx = toward.x - centerX(box), dy = toward.y - centerY(box);
+  const vertical = Math.abs(dy) * Math.max(box.w, 1) >= Math.abs(dx) * Math.max(box.h, 1);
+  if (vertical) return dy >= 0 ? 's' : 'n';
+  return dx >= 0 ? 'e' : 'w';
+}
+
+/**
+ * Port on a container side, aligned with the edge that uses it so one child's edge exits
+ * where that child sits. Clamped away from the corners so connectors never cut a corner.
+ */
+function containerPort(box, side, align) {
+  // Keep ports clear of the corners and of the caption strip at the top of the box.
+  const insetX = Math.min(14, box.w / 4), insetY = Math.min(24, box.h / 4);
+  if (side === 'n' || side === 's') {
+    return { x: clamp(align.x, box.x + insetX, boxRight(box) - insetX), y: side === 'n' ? box.y : boxBottom(box), side };
+  }
+  return { x: side === 'w' ? box.x : boxRight(box), y: clamp(align.y, box.y + insetY, boxBottom(box) - insetY), side };
+}
+
+function dedupe(points) {
+  const out = [];
+  for (const p of points) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.x - p.x) < 1e-6 && Math.abs(prev.y - p.y) < 1e-6) continue;
+    out.push({ x: p.x, y: p.y });
+  }
+  return out;
+}
+
+/**
+ * Drop synthetic stub points that only sit on a straight run. Container ports and path
+ * ends are kept as vertices so callers can see where an edge crosses a boundary.
+ */
+function pruneCollinear(points, keepKeys) {
+  const keyOf = p => `${p.x.toFixed(3)},${p.y.toFixed(3)}`;
+  let pts = dedupe(points);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const out = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (i > 0 && i < pts.length - 1 && !keepKeys.has(keyOf(p))) {
+        const a = out[out.length - 1], c = pts[i + 1];
+        const straightH = a && Math.abs(a.y - p.y) < 1e-6 && Math.abs(p.y - c.y) < 1e-6;
+        const straightV = a && Math.abs(a.x - p.x) < 1e-6 && Math.abs(p.x - c.x) < 1e-6;
+        if (straightH || straightV) { changed = true; continue; }
+      }
+      out.push(p);
+    }
+    if (out.length !== pts.length) pts = out;
+  }
+  return pts;
+}
+
+/** Drop grid points that only continue a straight run, keeping the bends. */
+function dropCollinear(points) {
+  const out = [];
+  for (const p of points) {
+    out.push(p);
+    while (out.length >= 3) {
+      const a = out[out.length - 3], b = out[out.length - 2], c = out[out.length - 1];
+      const straight = (Math.abs(a.x - b.x) < 1e-6 && Math.abs(b.x - c.x) < 1e-6) || (Math.abs(a.y - b.y) < 1e-6 && Math.abs(b.y - c.y) < 1e-6);
+      if (!straight) break;
+      out.splice(out.length - 2, 1);
+    }
+  }
+  return out;
+}
+
+// ---- orthogonal grid search ---------------------------------------------------------
+
+class MinHeap {
+  constructor() { this.score = []; this.value = []; }
+  get size() { return this.score.length; }
+  push(score, value) {
+    const s = this.score, v = this.value;
+    let i = s.length;
+    s.push(score); v.push(value);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (s[p] < score || (s[p] === score && v[p] <= value)) break;
+      s[i] = s[p]; v[i] = v[p]; i = p;
+    }
+    s[i] = score; v[i] = value;
+  }
+  pop() {
+    const s = this.score, v = this.value;
+    const topScore = s[0], topValue = v[0];
+    const lastScore = s.pop(), lastValue = v.pop();
+    if (s.length) {
+      let i = 0;
+      const n = s.length;
+      while (true) {
+        let c = i * 2 + 1;
+        if (c >= n) break;
+        if (c + 1 < n && (s[c + 1] < s[c] || (s[c + 1] === s[c] && v[c + 1] < v[c]))) c++;
+        if (lastScore < s[c] || (lastScore === s[c] && lastValue <= v[c])) break;
+        s[i] = s[c]; v[i] = v[c]; i = c;
+      }
+      s[i] = lastScore; v[i] = lastValue;
+    }
+    return [topScore, topValue];
+  }
+}
+
+function uniqueCoords(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const out = [];
+  for (const v of sorted) if (!out.length || v - out[out.length - 1] > 1e-4) out.push(v);
+  return out;
+}
+
+function nearestIndex(values, x) {
+  let lo = 0, hi = values.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid] < x) lo = mid + 1; else hi = mid;
+  }
+  if (lo > 0 && Math.abs(values[lo - 1] - x) < Math.abs(values[lo] - x)) return lo - 1;
+  return lo;
+}
+
+function pointInsideAny(x, y, boxes) {
+  for (const s of boxes) {
+    if (x > s.x + EPS && x < boxRight(s) - EPS && y > s.y + EPS && y < boxBottom(s) - EPS) return true;
+  }
+  return false;
+}
+
+function horizontalBlocked(x1, x2, y, boxes) {
+  const lo = Math.min(x1, x2), hi = Math.max(x1, x2);
+  for (const s of boxes) {
+    if (!(y > s.y + EPS && y < boxBottom(s) - EPS)) continue;
+    if (hi > s.x + EPS && lo < boxRight(s) - EPS) return true;
+  }
+  return false;
+}
+
+function verticalBlocked(y1, y2, x, boxes) {
+  const lo = Math.min(y1, y2), hi = Math.max(y1, y2);
+  for (const s of boxes) {
+    if (!(x > s.x + EPS && x < boxRight(s) - EPS)) continue;
+    if (hi > s.y + EPS && lo < boxBottom(s) - EPS) return true;
+  }
+  return false;
+}
+
+/**
+ * Shortest orthogonal path from start to goal that keeps out of the inflated solid boxes,
+ * with a cost per bend. Candidate tracks run along obstacle edges (inflated) plus the
+ * start and goal lines, which is enough to find a minimal route when one exists.
+ */
+function gridRoute(start, goal, solids, bound = null) {
+  if (Math.abs(start.x - goal.x) < 1e-6 && Math.abs(start.y - goal.y) < 1e-6) return [{ x: start.x, y: start.y }];
+  // A leg inside a container may not wander out of it: candidate tracks stay just inside
+  // the container rectangle, so any detour happens inside the box the leg belongs to.
+  const loX = bound ? bound.x + 1 : -Infinity, hiX = bound ? boxRight(bound) - 1 : Infinity;
+  const loY = bound ? bound.y + 1 : -Infinity, hiY = bound ? boxBottom(bound) - 1 : Infinity;
+  if (bound && (start.x < loX || start.x > hiX || start.y < loY || start.y > hiY || goal.x < loX || goal.x > hiX || goal.y < loY || goal.y > hiY)) return null;
+  const clampX = v => Math.min(hiX, Math.max(loX, v));
+  const clampY = v => Math.min(hiY, Math.max(loY, v));
+  const xv = [start.x, goal.x], yv = [start.y, goal.y];
+  for (const s of solids) { xv.push(clampX(s.x), clampX(boxRight(s))); yv.push(clampY(s.y), clampY(boxBottom(s))); }
+  const xs = uniqueCoords(xv), ys = uniqueCoords(yv);
+  const nx = xs.length, ny = ys.length;
+  if (nx * ny > MAX_GRID_POINTS) return null;
+
+  const sx = nearestIndex(xs, start.x), sy = nearestIndex(ys, start.y);
+  const gx = nearestIndex(xs, goal.x), gy = nearestIndex(ys, goal.y);
+  const stateCount = nx * ny * 3;
+  const dist = new Float64Array(stateCount).fill(Infinity);
+  const prev = new Int32Array(stateCount).fill(-1);
+  const heap = new MinHeap();
+  const startState = (sy * nx + sx) * 3;
+  dist[startState] = 0;
+  heap.push(Math.abs(xs[sx] - goal.x) + Math.abs(ys[sy] - goal.y), startState);
+  let goalState = -1;
+
+  while (heap.size) {
+    const [f, state] = heap.pop();
+    const dir = state % 3;
+    const cell = (state - dir) / 3;
+    const ix = cell % nx, iy = (cell - ix) / nx;
+    const g = dist[state];
+    // Skip an outdated heap entry for a state that has since been reached more cheaply.
+    if (f > g + Math.abs(xs[ix] - goal.x) + Math.abs(ys[iy] - goal.y) + 1e-9) continue;
+    if (ix === gx && iy === gy) { goalState = state; break; }
+    const x = xs[ix], y = ys[iy];
+    // Left / right.
+    for (const step of [-1, 1]) {
+      const jx = ix + step;
+      if (jx < 0 || jx >= nx) continue;
+      if (horizontalBlocked(x, xs[jx], y, solids)) continue;
+      const nd = dir === 2 ? g + Math.abs(xs[jx] - x) + TURN_COST : g + Math.abs(xs[jx] - x);
+      const ns = (iy * nx + jx) * 3 + 1;
+      if (nd < dist[ns] - 1e-9) {
+        dist[ns] = nd; prev[ns] = state;
+        heap.push(nd + Math.abs(xs[jx] - goal.x) + Math.abs(y - goal.y), ns);
+      }
+    }
+    // Up / down.
+    for (const step of [-1, 1]) {
+      const jy = iy + step;
+      if (jy < 0 || jy >= ny) continue;
+      if (verticalBlocked(y, ys[jy], x, solids)) continue;
+      const nd = dir === 1 ? g + Math.abs(ys[jy] - y) + TURN_COST : g + Math.abs(ys[jy] - y);
+      const ns = (jy * nx + ix) * 3 + 2;
+      if (nd < dist[ns] - 1e-9) {
+        dist[ns] = nd; prev[ns] = state;
+        heap.push(nd + Math.abs(x - goal.x) + Math.abs(ys[jy] - goal.y), ns);
+      }
+    }
+  }
+  if (goalState < 0) return null;
+
+  const points = [];
+  let state = goalState;
+  let guard = 0;
+  while (state >= 0 && guard++ < stateCount) {
+    const dir = state % 3;
+    const cell = (state - dir) / 3;
+    const ix = cell % nx, iy = (cell - ix) / nx;
+    points.push({ x: xs[ix], y: ys[iy] });
+    if (state === startState) break;
+    state = prev[state];
+  }
+  points.reverse();
+  return dropCollinear(points);
+}
+
+function pointInAny(point, solids) {
+  return solids.some(s => insideBoxInterior(point, s));
+}
+
+function routeFreeLeg(start, goal, solids, bound = null) {
+  // Window around the two anchors keeps the grid small on big drawings. Boxes outside the
+  // window cannot be touched by a route that stays inside it.
+  const win = {
+    x: Math.min(start.x, goal.x) - WINDOW_MARGIN,
+    y: Math.min(start.y, goal.y) - WINDOW_MARGIN,
+    x2: Math.max(start.x, goal.x) + WINDOW_MARGIN,
+    y2: Math.max(start.y, goal.y) + WINDOW_MARGIN,
+  };
+  const near = solids.filter(s => s.x < win.x2 && boxRight(s) > win.x && s.y < win.y2 && boxBottom(s) > win.y);
+  if (near.length > MAX_SOLIDS) return null;
+  const path = gridRoute(start, goal, near, bound);
+  if (!path) return null;
+  const strayed = path.some(p => p.x < win.x - EPS || p.x > win.x2 + EPS || p.y < win.y - EPS || p.y > win.y2 + EPS);
+  if (strayed) {
+    if (solids.length > MAX_SOLIDS || polylineCrossesBoxes(path, solids)) return null;
+  } else if (polylineCrossesBoxes(path, near)) return null;
+  return path;
+}
+
+// ---- edge plan ----------------------------------------------------------------------
+
+function routeLeg(a, b, ctx) {
+  const aPort = { x: a.port.x, y: a.port.y };
+  const bPort = { x: b.port.x, y: b.port.y };
+  // Direction of the stub leaving each anchor port into this leg's free space.
+  const aSign = a.kind === 'enter' ? -1 : 1;
+  const bSign = b.kind === 'exit' ? -1 : 1;
+  const an = { x: a.normal.x * aSign, y: a.normal.y * aSign };
+  const bn = { x: b.normal.x * bSign, y: b.normal.y * bSign };
+
+  const solids = [];
+  for (const box of ctx.boxes) if (!ctx.allowed.has(box.id)) solids.push(inflate(box, CLEARANCE));
+  for (const block of ctx.obstacles) {
+    if (block === ctx.sourceBox || block === ctx.targetBox) continue;
+    const grown = inflate(block, CLEARANCE);
+    // A block already inside a solid container adds nothing to the search.
+    const covered = solids.some(s => grown.x >= s.x - EPS && grown.y >= s.y - EPS && boxRight(grown) <= boxRight(s) + EPS && boxBottom(grown) <= boxBottom(s) + EPS);
+    if (!covered) solids.push(grown);
+  }
+
+  let len = STUB;
+  // Ports facing each other across a narrow gap: share the gap instead of crossing stubs.
+  const facing = Math.abs(an.x + bn.x) < EPS && Math.abs(an.y + bn.y) < EPS;
+  if (facing) {
+    if (Math.abs(an.y) < EPS && Math.abs(aPort.y - bPort.y) < 0.5) {
+      const gap = (bPort.x - aPort.x) * an.x;
+      if (gap > 0) len = Math.min(len, Math.max(0.75, gap / 2 - 0.1));
+    } else if (Math.abs(an.x) < EPS && Math.abs(aPort.x - bPort.x) < 0.5) {
+      const gap = (bPort.y - aPort.y) * an.y;
+      if (gap > 0) len = Math.min(len, Math.max(0.75, gap / 2 - 0.1));
+    }
+  }
+  const stubOf = (port, n, l) => ({ x: port.x + n.x * l, y: port.y + n.y * l });
+  let start = stubOf(aPort, an, len), end = stubOf(bPort, bn, len);
+  for (let i = 0; i < 6 && (pointInAny(start, solids) || pointInAny(end, solids)); i++) {
+    len *= 0.6;
+    start = stubOf(aPort, an, len); end = stubOf(bPort, bn, len);
+  }
+  if (pointInAny(start, solids) || pointInAny(end, solids)) return null;
+  if (Math.abs(start.x - end.x) < 1e-6 && Math.abs(start.y - end.y) < 1e-6) return dedupe([aPort, start, bPort]);
+  const free = routeFreeLeg(start, end, solids, ctx.bound || null);
+  if (!free) return null;
+  return dedupe([aPort, ...free, bPort]);
+}
+
+/**
+ * Plan a container-aware orthogonal route. Returns { points, exits, enters, ports } or
+ * null when the ordinary router should be used instead (no containers in play, a
+ * non-orthogonal routing choice, or a crowded leg with no clear grid route).
+ */
+export function planContainerRoute(source, target, options = {}) {
+  if (WRONG) return null;
+  const routingKind = resolveRouting(options.routing, options.layoutKind);
+  if (routingKind !== 'orthogonal' && routingKind !== 'rounded') return null;
+  const { forest, sourceBox, targetBox, sourceId, targetId } = options;
+  if (options.wrong || !forest || !isBox(sourceBox) || !isBox(targetBox) || sourceId == null || targetId == null) return null;
+  const boxes = (options.boxes instanceof Map ? [...options.boxes.values()] : (options.boxes || [])).filter(isBox);
+  if (!boxes.length) return null;
+  const obstacles = (options.obstacles || []).filter(isBox);
+
+  const byId = new Map(boxes.map(box => [box.id, box]));
+  const chainFor = id => {
+    const ids = [];
+    if (byId.has(id)) ids.push(id);
+    for (const ancestor of ancestorsOf(forest, id)) if (byId.has(ancestor) && !ids.includes(ancestor)) ids.push(ancestor);
+    return ids.map(item => byId.get(item));
+  };
+  const srcChain = chainFor(sourceId), tgtChain = chainFor(targetId);
+  const srcIds = new Set(srcChain.map(box => box.id)), tgtIds = new Set(tgtChain.map(box => box.id));
+  const exits = srcChain.filter(box => !tgtIds.has(box.id)); // inner to outer
+  const enters = tgtChain.filter(box => !srcIds.has(box.id)).reverse(); // outer to inner
+  const commonIds = new Set(srcChain.filter(box => tgtIds.has(box.id)).map(box => box.id));
+
+  if (!exits.length && !enters.length) {
+    // Both ends live in the same container (or outside all of them). Keep the ordinary
+    // route when it is already clear of blocks and of the boxes it must not enter, and
+    // when it stays inside the innermost container the two ends share.
+    const plain = routeEdge(source, target, options);
+    if (!Array.isArray(plain) || plain.length < 2) return null;
+    const innerCommon = srcChain.find(box => tgtIds.has(box.id)) || null;
+    const staysInside = !innerCommon || plain.every(p =>
+      p.x >= innerCommon.x - EPS && p.x <= boxRight(innerCommon) + EPS &&
+      p.y >= innerCommon.y - EPS && p.y <= boxBottom(innerCommon) + EPS);
+    const solids = [];
+    for (const box of boxes) if (!commonIds.has(box.id)) solids.push(inflate(box, CLEARANCE));
+    for (const block of obstacles) {
+      if (block === sourceBox || block === targetBox) continue;
+      const grown = inflate(block, CLEARANCE);
+      if (!solids.some(s => grown.x >= s.x - EPS && grown.y >= s.y - EPS && boxRight(grown) <= boxRight(s) + EPS && boxBottom(grown) <= boxBottom(s) + EPS)) solids.push(grown);
+    }
+    if (staysInside && !polylineCrossesBoxes(plain, solids)) return { points: plain, exits: [], enters: [], ports: [], direct: true };
+  }
+
+  const srcCenter = { x: centerX(sourceBox), y: centerY(sourceBox) };
+  const tgtCenter = { x: centerX(targetBox), y: centerY(targetBox) };
+
+  let align = srcCenter;
+  const exitPorts = exits.map(box => {
+    const port = containerPort(box, chooseSide(box, tgtCenter), align);
+    align = { x: port.x, y: port.y };
+    return { ...port, box };
+  });
+  // Entering containers: the side faces where the edge comes from, while the port line is
+  // aligned from the target outward, so the last outside leg and the inside leg line up.
+  let back = exitPorts.length ? { x: exitPorts[exitPorts.length - 1].x, y: exitPorts[exitPorts.length - 1].y } : srcCenter;
+  const enterSides = enters.map(box => {
+    const port = containerPort(box, chooseSide(box, back), back);
+    back = { x: port.x, y: port.y };
+    return { box, side: port.side };
+  });
+  let alignEnter = tgtCenter;
+  const enterReversed = [];
+  for (let i = enterSides.length - 1; i >= 0; i--) {
+    const { box, side } = enterSides[i];
+    const port = containerPort(box, side, alignEnter);
+    alignEnter = { x: port.x, y: port.y };
+    enterReversed.push({ ...port, box });
+  }
+  const enterPorts = enterReversed.reverse();
+
+  // Node ports face the first and last boundary port (or the other node when the edge
+  // never crosses a container), so a straight exit line continues into the container port.
+  const firstExitPort = exitPorts[0], firstEnter = enterPorts[0];
+  const srcToward = firstExitPort || firstEnter || tgtCenter;
+  const srcPort = rectPort(sourceBox, srcToward);
+  const lastEnter = enterPorts[enterPorts.length - 1], lastExitPort = exitPorts[exitPorts.length - 1];
+  const tgtToward = lastEnter || lastExitPort || srcCenter;
+  const tgtPort = rectPort(targetBox, tgtToward);
+
+  const checkpoints = [
+    { kind: 'src', box: sourceBox, port: srcPort, normal: sideNormal(srcPort.side) },
+    ...exitPorts.map(p => ({ kind: 'exit', box: p.box, port: p, normal: sideNormal(p.side) })),
+    ...enterPorts.map(p => ({ kind: 'enter', box: p.box, port: p, normal: sideNormal(p.side) })),
+    { kind: 'tgt', box: targetBox, port: tgtPort, normal: sideNormal(tgtPort.side) },
+  ];
+
+  let region = srcChain.map(box => box.id);
+  const points = [];
+  for (let i = 0; i < checkpoints.length - 1; i++) {
+    const a = checkpoints[i], b = checkpoints[i + 1];
+    // The region is the chain of containers the open space of this leg lives in, innermost
+    // first. Only the containers on it may be entered freely; the first one also bounds the
+    // leg so a detour cannot slip out of a container through an unplanned gap in its wall.
+    const allowedIds = region.filter(id => (b.kind === 'enter' || b.kind === 'tgt') ? tgtIds.has(id) : true);
+    const allowed = new Set(allowedIds);
+    const bound = allowedIds.length ? byId.get(allowedIds[0]) || null : null;
+    const leg = routeLeg(a, b, { allowed, bound, boxes, obstacles, sourceBox, targetBox });
+    if (!leg) return null;
+    if (!points.length) points.push(...leg);
+    else points.push(...leg.slice(1));
+    if (b.kind === 'exit') region = region.filter(id => id !== b.box.id);
+    else if (b.kind === 'enter') region = tgtChain.slice(tgtChain.indexOf(b.box)).map(box => box.id);
+  }
+
+  const ports = [...exitPorts, ...enterPorts].map(p => ({ id: p.box.id, x: p.x, y: p.y, side: p.side }));
+  const keep = new Set(ports.map(p => `${p.x.toFixed(3)},${p.y.toFixed(3)}`));
+  return { points: pruneCollinear(points, keep), exits: exits.map(box => box.id), enters: enters.map(box => box.id), ports, direct: false };
+}
+
+/**
+ * Convenience wrapper: the container-aware polyline, or the ordinary route for this
+ * routing choice when there is nothing container-specific to do.
+ */
+export function routeContainerEdge(source, target, options = {}) {
+  const plan = planContainerRoute(source, target, options);
+  return plan ? plan.points : routeEdge(source, target, options);
+}

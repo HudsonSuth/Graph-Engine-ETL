@@ -7,7 +7,8 @@
 
 import { nodeBlockBox } from './labels.js';
 import { computeLayout, layoutOptions } from './layouts.js';
-import { rectPort, routeEdge, routeIsOrthogonal } from './routing.js';
+import { resolveRouting, routeEdge } from './routing.js';
+import { planContainerRoute } from './container-routing.js';
 import {
   ancestorsOf, buildContainmentForest, childInsideParent, containerBoxes,
   isContainerGroupId, nestingStyle,
@@ -545,23 +546,6 @@ export function nestedContainmentReport(nodes, links, positions, {
   return { boxes, outside, siblingOverlaps, members };
 }
 
-function boxCenter(box) {
-  return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
-}
-
-function containersToExit(nodeId, otherId, forest) {
-  const otherAnc = new Set([otherId, ...ancestorsOf(forest, otherId)]);
-  const chain = [];
-  let walk = forest.parentOf?.[nodeId];
-  const seen = new Set();
-  while (walk && !seen.has(walk)) {
-    seen.add(walk);
-    if (!otherAnc.has(walk)) chain.push(walk);
-    walk = forest.parentOf[walk];
-  }
-  return chain;
-}
-
 function pointOnBox(point, box, slack = 1.5) {
   if (!box || !point) return false;
   const onX = point.x >= box.x - slack && point.x <= box.x + box.w + slack;
@@ -573,27 +557,11 @@ function pointOnBox(point, box, slack = 1.5) {
   return onX && onY && (onLeft || onRight || onTop || onBottom);
 }
 
-function orthogonalJoin(points) {
-  const out = [];
-  for (const point of points) {
-    const prev = out[out.length - 1];
-    if (!prev) {
-      out.push({ x: point.x, y: point.y });
-      continue;
-    }
-    if (Math.abs(prev.x - point.x) < 1e-6 && Math.abs(prev.y - point.y) < 1e-6) continue;
-    if (Math.abs(prev.x - point.x) > 1e-6 && Math.abs(prev.y - point.y) > 1e-6) {
-      out.push({ x: point.x, y: prev.y });
-    }
-    out.push({ x: point.x, y: point.y });
-  }
-  return out;
-}
-
 /**
- * Route a link that crosses containers through ports on the container boundary.
- * Internal links keep ordinary orthogonal routing. Line jumps stay with the
- * existing crossing-hop pass.
+ * Route a link that crosses containers through spread ports on the container boundary,
+ * keeping clear of sibling blocks and unrelated containers. Falls back to ordinary
+ * routing when the routing choice is not orthogonal or a crowded leg has no clear path.
+ * Line jumps stay with the existing crossing-hop pass.
  */
 export function routeNestedEdge(source, target, options = {}) {
   const {
@@ -606,37 +574,12 @@ export function routeNestedEdge(source, target, options = {}) {
   if (wrong || !forest || !sourceId || !targetId) {
     return routeEdge(source, target, options);
   }
-  const boxById = boxes instanceof Map ? boxes : new Map((boxes || []).map(box => [box.id, box]));
-  const exitSrc = containersToExit(sourceId, targetId, forest).map(id => boxById.get(id)).filter(Boolean);
-  const exitTgt = containersToExit(targetId, sourceId, forest).map(id => boxById.get(id)).filter(Boolean);
-  if (!exitSrc.length && !exitTgt.length) return routeEdge(source, target, options);
-
-  const start = options.sourceBox
-    ? rectPort(options.sourceBox, exitSrc[0] ? boxCenter(exitSrc[0]) : target)
-    : source;
-  const end = options.targetBox
-    ? rectPort(options.targetBox, exitTgt[0] ? boxCenter(exitTgt[0]) : source)
-    : target;
-
-  const waypoints = [{ x: start.x, y: start.y }];
-  let cursor = start;
-  for (const box of exitSrc) {
-    const port = rectPort(box, exitTgt[0] ? boxCenter(exitTgt[0]) : target);
-    waypoints.push(port);
-    cursor = port;
+  const kind = resolveRouting(options.routing, options.layoutKind);
+  if (kind === 'orthogonal' || kind === 'rounded') {
+    const plan = planContainerRoute(source, target, { ...options, boxes, wrong });
+    if (plan) return plan.points;
   }
-  const enter = [...exitTgt].reverse();
-  for (const box of enter) {
-    const port = rectPort(box, cursor);
-    waypoints.push(port);
-    cursor = port;
-  }
-  waypoints.push({ x: end.x, y: end.y });
-  const joined = orthogonalJoin(waypoints);
-  if (joined.length >= 2 && (options.routing === 'orthogonal' || options.routing === 'auto' || !options.routing || routeIsOrthogonal(joined))) {
-    return joined;
-  }
-  return joined;
+  return routeEdge(source, target, options);
 }
 
 export function routeHitsContainerPort(points, boxes, slack = 2) {
