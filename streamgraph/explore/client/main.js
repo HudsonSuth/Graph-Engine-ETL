@@ -1598,9 +1598,24 @@ function applyLabelPlan() {
       group.forEach((e, i) => parallelLanes.set(e, { lane: i - (group.length - 1) / 2, rank: i }));
     }
   }
+  // Several self-links on one node each get their own loop off the block.
+  const selfLoops = new Map();
+  {
+    const byNode = new Map();
+    graph.forEachEdge((e, _a, s, t) => {
+      if (s !== t || renderer.getEdgeState(e).isHidden) return;
+      if (!byNode.has(s)) byNode.set(s, []);
+      byNode.get(s).push(e);
+    });
+    for (const group of byNode.values()) {
+      if (group.length < 2) continue;
+      group.forEach((e, i) => selfLoops.set(e, { index: i, count: group.length }));
+    }
+  }
   const routeOptsFor = (a, s, t, RA, RB, e) => {
     const parallel = parallelLanes.get(e);
-    const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: obstacleBoxes, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', lane: parallel?.lane ?? 0, laneRank: parallel?.rank ?? 0, center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
+    const loop = selfLoops.get(e);
+    const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: obstacleBoxes, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', lane: parallel?.lane ?? 0, laneRank: parallel?.rank ?? 0, selfLoopIndex: loop?.index ?? 0, selfLoopCount: loop?.count ?? 1, center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
     if (nestedOn) {
       routeOpts.forest = nestedForest;
       routeOpts.boxes = nestedBoxes;

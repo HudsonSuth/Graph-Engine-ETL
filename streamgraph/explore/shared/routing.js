@@ -203,15 +203,47 @@ function shiftBusOffBlocks(points, aBox, bBox, obstacles) {
   return null;
 }
 
-function selfLoopOrthogonal(box, depth = 12) {
-  const right = box.x + box.w, cy = box.y + box.h / 2;
-  const sep = Math.min(Math.max(6, box.h * 0.6), Math.max(0, box.h - 2));
-  return [
-    { x: right, y: cy - sep / 2, side: 'e' },
-    { x: right + depth, y: cy - sep / 2 },
-    { x: right + depth, y: cy + sep / 2 },
-    { x: right, y: cy + sep / 2, side: 'e' },
-  ];
+const SELF_LOOP_SIDES = ['e', 'w', 's', 'n'];
+
+/** Two attachment points for one self loop, sharing a side when several loops land on it. */
+function selfLoopSpan(box, side, tier, tiers) {
+  const vertical = side === 'e' || side === 'w';
+  const len = vertical ? box.h : box.w;
+  const mid = vertical ? box.y + box.h / 2 : box.x + box.w / 2;
+  const inset = vertical ? Math.min(4, Math.max(0, box.h / 4)) : Math.min(6, Math.max(0, box.w / 4));
+  const lo = (vertical ? box.y : box.x) + inset + 1;
+  const hi = (vertical ? box.y + box.h : box.x + box.w) - inset - 1;
+  if (tiers <= 1 || hi <= lo) {
+    const sep = Math.min(Math.max(6, len * 0.6), Math.max(0, len - 2));
+    return { a: mid - sep / 2, b: mid + sep / 2 };
+  }
+  const band = (hi - lo) / tiers;
+  const center = lo + (tier + 0.5) * band;
+  const sep = Math.min(Math.max(2, band - 2), Math.max(0, len - 2));
+  return { a: center - sep / 2, b: center + sep / 2 };
+}
+
+function selfLoopOnSide(box, side, a, b, depth) {
+  if (side === 'e') { const x = box.x + box.w, x2 = x + depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
+  if (side === 'w') { const x = box.x, x2 = x - depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
+  if (side === 's') { const y = box.y + box.h, y2 = y + depth; return [{ x: a, y, side }, { x: a, y: y2 }, { x: b, y: y2 }, { x: b, y, side }]; }
+  const y = box.y, y2 = y - depth;
+  return [{ x: a, y, side }, { x: a, y: y2 }, { x: b, y: y2 }, { x: b, y, side }];
+}
+
+/**
+ * Loop off one block side. Several loops from the same block rotate across the four sides,
+ * then take separate bands along a side and step further out, so none draw on top of another.
+ */
+function selfLoopOrthogonal(box, index = 0, count = 1) {
+  const loopIndex = Math.max(0, Math.floor(Number.isFinite(index) ? index : 0));
+  const loops = Math.max(loopIndex + 1, Math.floor(Number.isFinite(count) ? count : 1));
+  const sideIndex = loopIndex % SELF_LOOP_SIDES.length;
+  const side = SELF_LOOP_SIDES[sideIndex];
+  const tier = Math.floor(loopIndex / SELF_LOOP_SIDES.length);
+  const tiers = Math.floor((loops - 1 - sideIndex) / SELF_LOOP_SIDES.length) + 1;
+  const { a, b } = selfLoopSpan(box, side, tier, Math.max(1, tiers));
+  return selfLoopOnSide(box, side, a, b, 12 + tier * 6);
 }
 
 export function routeOrthogonal(source, target, options = {}) {
@@ -219,7 +251,7 @@ export function routeOrthogonal(source, target, options = {}) {
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
   const sameBox = !!(options.sourceBox && options.targetBox && options.sourceBox === options.targetBox);
   const sameSpot = Math.abs((source.x ?? 0) - (target.x ?? 0)) < 1e-6 && Math.abs((source.y ?? 0) - (target.y ?? 0)) < 1e-6;
-  if ((sameBox || sameSpot) && aBox.w > 0 && aBox.h > 0) return selfLoopOrthogonal(aBox);
+  if ((sameBox || sameSpot) && aBox.w > 0 && aBox.h > 0) return selfLoopOrthogonal(aBox, options.selfLoopIndex, options.selfLoopCount);
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
     const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });

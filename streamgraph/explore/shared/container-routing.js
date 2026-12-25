@@ -536,6 +536,23 @@ function routeLeg(a, b, ctx) {
 const SELF_LOOP_DEPTHS = [10, 14, 6, 4, 20, 28];
 const SELF_LOOP_SIDES = ['e', 'w', 's', 'n'];
 
+/** Attachment span for a self loop on one side; wider blocks give it more room. */
+function selfLoopSideSpan(box, side, tier, tiers) {
+  const vertical = side === 'e' || side === 'w';
+  const inset = nodePortInsets(box);
+  if (tiers <= 1) {
+    const half = Math.min(6, Math.max(1, ((vertical ? box.h - 2 * inset.y : box.w - 2 * inset.x)) / 2));
+    const mid = vertical ? centerY(box) : centerX(box);
+    return { a: mid - half, b: mid + half };
+  }
+  const lo = (vertical ? box.y : box.x) + (vertical ? inset.y : inset.x) + 1;
+  const hi = (vertical ? boxBottom(box) : boxRight(box)) - (vertical ? inset.y : inset.x) - 1;
+  const band = Math.max(2, (hi - lo) / tiers);
+  const center = lo + (tier + 0.5) * band;
+  const half = Math.min(6, Math.max(1, (band - 2) / 2));
+  return { a: center - half, b: center + half };
+}
+
 function selfLoopPoints(box, side, a, b, depth) {
   if (side === 'e') { const x = boxRight(box), x2 = x + depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
   if (side === 'w') { const x = box.x, x2 = x - depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
@@ -564,27 +581,34 @@ function selfLoopPlan(points) {
  * Route a link from a block back to itself: a small orthogonal loop off one side of the
  * block, kept inside the innermost shared container and clear of other blocks/boxes.
  * Pinned batch ports stay on their side so sibling links can spread their attachment points.
+ * Several self loops on one node rotate across the four sides, then take separate bands
+ * along a shared side and step further out so they do not draw on top of each other.
  */
-function planSelfLoop(box, solids, bound, pinned = null) {
+function planSelfLoop(box, solids, bound, pinned = null, loopIndex = 0, loopCount = 1) {
+  const idx = Math.max(0, Math.floor(Number.isFinite(loopIndex) ? loopIndex : 0));
+  const loops = Math.max(idx + 1, Math.floor(Number.isFinite(loopCount) ? loopCount : 1));
+  const sideIndex = idx % SELF_LOOP_SIDES.length;
+  const tier = Math.floor(idx / SELF_LOOP_SIDES.length);
+  const tiers = Math.max(1, Math.floor((loops - 1 - sideIndex) / SELF_LOOP_SIDES.length) + 1);
+  const depthOrder = SELF_LOOP_DEPTHS.map(depth => depth + tier * 10);
   if (pinned?.source && pinned?.target && pinned.source.side === pinned.target.side && ['n', 's', 'e', 'w'].includes(pinned.source.side)) {
     const side = pinned.source.side;
     const along = p => (side === 'n' || side === 's' ? p.x : p.y);
     const a = along(pinned.source), b = along(pinned.target);
     if (Math.abs(a - b) > 0.5) {
-      for (const depth of SELF_LOOP_DEPTHS) {
+      for (const depth of depthOrder) {
         const points = selfLoopPoints(box, side, a, b, depth);
         if (selfLoopFits(points, solids, bound)) return selfLoopPlan(points);
       }
       return null;
     }
   }
-  const inset = nodePortInsets(box);
-  for (const depth of SELF_LOOP_DEPTHS) {
-    for (const side of SELF_LOOP_SIDES) {
-      const vertical = side === 'e' || side === 'w';
-      const half = Math.min(6, Math.max(1, ((vertical ? box.h - 2 * inset.y : box.w - 2 * inset.x)) / 2));
-      const mid = vertical ? centerY(box) : centerX(box);
-      const points = selfLoopPoints(box, side, mid - half, mid + half, depth);
+  const order = SELF_LOOP_SIDES.map((_, k) => SELF_LOOP_SIDES[(sideIndex + k) % SELF_LOOP_SIDES.length]);
+  for (const depth of depthOrder) {
+    for (const side of order) {
+      const primary = side === SELF_LOOP_SIDES[sideIndex];
+      const { a, b } = selfLoopSideSpan(box, side, primary ? tier : idx, primary ? tiers : loops);
+      const points = selfLoopPoints(box, side, a, b, depth + (primary ? 0 : idx * 10));
       if (selfLoopFits(points, solids, bound)) return selfLoopPlan(points);
     }
   }
@@ -644,7 +668,7 @@ export function planContainerRoute(source, target, options = {}) {
     const loop = planSelfLoop(sourceBox, solids, innerCommon, {
       source: nodeOverrideFor('source'),
       target: nodeOverrideFor('target'),
-    });
+    }, options.selfLoopIndex, options.selfLoopCount);
     return loop || null;
   }
 

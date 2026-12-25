@@ -28,6 +28,7 @@ before(async () => {
     ['e7', 'a1', 'a2'], ['e8', 'a1', 'a3'],
     ['e9', 'a1', 'c2'], ['e10', 'a1', 'c3'], ['e11', 'a2', 'c2'],
     ['e12', 'b1', 'b1'], ['e13', 'a2', 'c1'], ['e14', 'a2', 'c1'],
+    ['e15', 'b2', 'b2'], ['e16', 'b2', 'b2'],
   ];
   for (const [id, fromId, toId] of links) producer.push('link.upsert', { id, type: 'REF', fromId, toId, properties: {} });
   await producer.flush();
@@ -52,7 +53,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
   await page.goto(`http://127.0.0.1:${app.port}/explore?nested=1`);
   await page.waitForSelector('body[data-ready="1"]', { timeout: 60000 });
-  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 14, null, { timeout: 30000 });
+  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 16, null, { timeout: 30000 });
   const before = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
   await page.evaluate(() => {
     const X = window.__explore;
@@ -62,7 +63,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
     X.runLayout({ full: true });
   });
   await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, before, { timeout: 30000 });
-  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 14 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 16 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
   await page.waitForTimeout(3000);
 
   const report = await page.evaluate(() => {
@@ -180,7 +181,25 @@ test('nested links spread node and container ports in the live view', { skip, ti
       const overlap = sharedLength(parallel[i].points, parallel[j].points);
       if (overlap > 0.5) failures.push(`${parallel[i].id} and ${parallel[j].id} share ${overlap.toFixed(1)}px of drawn line`);
     }
-    return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, parallel: parallel.length, routes: plan.length };
+    // Two self-links on b2 each get their own loop inside container B.
+    const b2Block = blockOf('b2');
+    const twinLoops = plan.filter(e => e.id === 'e15' || e.id === 'e16');
+    if (twinLoops.length !== 2 || !b2Block || !boxB) failures.push('twin self-loop fixture is missing');
+    else {
+      for (const edge of twinLoops) {
+        const pts = edge.points;
+        if (pts.length < 4) failures.push(`${edge.id} twin loop has too few points: ${pts.length}`);
+        if (!onBoundary(pts[0], b2Block) || !onBoundary(pts[pts.length - 1], b2Block)) failures.push(`${edge.id} endpoints are off the b2 block`);
+        else if (sideOf(pts[0], b2Block) !== sideOf(pts[pts.length - 1], b2Block)) failures.push(`${edge.id} endpoints use different block sides`);
+        for (let i = 1; i < pts.length; i++) if (segHits(pts[i - 1], pts[i], b2Block)) failures.push(`${edge.id} cuts through its own block at segment ${i}`);
+        for (const p of pts) {
+          if (p.x < boxB.x - 1.5 || p.x > boxB.x + boxB.w + 1.5 || p.y < boxB.y - 1.5 || p.y > boxB.y + boxB.h + 1.5) failures.push(`${edge.id} leaves container B`);
+        }
+      }
+      const twinOverlap = sharedLength(twinLoops[0].points, twinLoops[1].points);
+      if (twinOverlap > 0.5) failures.push(`twin self loops share ${twinOverlap.toFixed(1)}px of drawn line`);
+    }
+    return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, parallel: parallel.length, twinLoops: twinLoops.length, routes: plan.length };
   });
   // With nested layout off the ordinary router still draws a clean self loop.
   const plainRuns = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
@@ -190,7 +209,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
     X.runLayout({ full: true });
   });
   await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, plainRuns, { timeout: 30000 });
-  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 14, null, { timeout: 20000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 16, null, { timeout: 20000 });
   await page.waitForTimeout(2000);
   const plainLoop = await page.evaluate(() => {
     const X = window.__explore;
@@ -212,14 +231,37 @@ test('nested links spread node and container ports in the live view', { skip, ti
         if (p.y > block.y + 0.01 && p.y < block.y + block.h - 0.01 && Math.max(p.x, q.x) > block.x + 0.01 && Math.min(p.x, q.x) < block.x + block.w - 0.01) failures.push(`ordinary self-loop cuts its block on segment ${i}`);
       } else if (p.x > block.x + 0.01 && p.x < block.x + block.w - 0.01 && Math.max(p.y, q.y) > block.y + 0.01 && Math.min(p.y, q.y) < block.y + block.h - 0.01) failures.push(`ordinary self-loop cuts its block on segment ${i}`);
     }
+    const twins = X.S.connectorPlan.filter(e => e.id === 'e15' || e.id === 'e16');
+    if (twins.length !== 2) failures.push('missing ordinary twin self loops');
+    else {
+      const overlapPiece = (a, b, c, d) => {
+        const aH = Math.abs(a.y - b.y) < 1e-4, bH = Math.abs(c.y - d.y) < 1e-4;
+        if (aH !== bH) return 0;
+        if (aH) return Math.abs(a.y - c.y) > 0.5 ? 0 : Math.max(0, Math.min(Math.max(a.x, b.x), Math.max(c.x, d.x)) - Math.max(Math.min(a.x, b.x), Math.min(c.x, d.x)));
+        return Math.abs(a.x - c.x) > 0.5 ? 0 : Math.max(0, Math.min(Math.max(a.y, b.y), Math.max(c.y, d.y)) - Math.max(Math.min(a.y, b.y), Math.min(c.y, d.y)));
+      };
+      let overlap = 0;
+      const A = twins[0].points, B = twins[1].points;
+      for (let i = 1; i < A.length; i++) for (let j = 1; j < B.length; j++) overlap += overlapPiece(A[i - 1], A[i], B[j - 1], B[j]);
+      if (overlap > 0.5) failures.push(`ordinary twin loops share ${overlap.toFixed(1)}px of drawn line`);
+      const rec2 = X.S.labelPlanDetail?.nodes?.get?.('b2');
+      const b2 = rec2?.block || rec2?.box;
+      if (!b2) failures.push('missing b2 block for ordinary twin loops');
+      else for (const e of twins) {
+        const P = e.points;
+        const onB2 = p => p.x >= b2.x - 1.5 && p.x <= b2.x + b2.w + 1.5 && p.y >= b2.y - 1.5 && p.y <= b2.y + b2.h + 1.5;
+        if (P.length < 4 || !onB2(P[0]) || !onB2(P[P.length - 1])) failures.push(`${e.id} ordinary loop endpoints are off b2`);
+      }
+    }
     return { failures };
   });
   await page.close();
   assert.deepEqual(errors, []);
   assert.deepEqual(report.failures, []);
   assert.deepEqual(plainLoop.failures, []);
-  assert.equal(report.routes, 14);
+  assert.equal(report.routes, 16);
   assert.equal(report.parallel, 3);
+  assert.equal(report.twinLoops, 2);
   assert.equal(report.a1Edges, 5);
   assert.ok(report.sharedSide >= 3, `a1 links share a side and spread: ${JSON.stringify(report.a1Sides)}`);
 });
