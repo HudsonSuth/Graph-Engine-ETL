@@ -418,6 +418,73 @@ test('links inside one container spread attachment points on a shared node side'
   }
 });
 
+test('a link from a block to itself loops clear of the block inside its container', () => {
+  const result = plan('a1', 'a1');
+  assert.ok(result, 'plan returned a self loop');
+  assert.equal(result.selfLoop, true);
+  assertOrthogonal(result.points, 'a1->a1');
+  assert.ok(result.points.length >= 4, 'the self loop has an outbound and return leg');
+  assert.equal(onBoundary(result.points[0], BLOCKS.a1), true, 'loop starts on the block');
+  assert.equal(onBoundary(result.points[result.points.length - 1], BLOCKS.a1), true, 'loop returns to the block');
+  assert.notDeepEqual(result.points[0], result.points[result.points.length - 1], 'loop uses two attachment points');
+  assert.equal(result.nodePorts.source.side, result.nodePorts.target.side, 'both loop ports share one side');
+  assertClear(result.points, [{ id: 'a2', ...BLOCKS.a2 }, { id: 'a3', ...BLOCKS.a3 }], 'a1->a1', 1);
+  assertClear(result.points, [{ id: 'a1', ...BLOCKS.a1 }], 'a1->a1 block interior', 0);
+  assert.equal(boundaryCrossings(result.points, boxOf('A')), 0, 'the loop stays inside A');
+  for (const p of result.points) {
+    assert.ok(p.x >= boxOf('A').x && p.x <= boxOf('A').x + boxOf('A').w && p.y >= boxOf('A').y && p.y <= boxOf('A').y + boxOf('A').h, `loop point ${JSON.stringify(p)} stays inside A`);
+  }
+  // The ordinary router also draws a loop for same-node links instead of a line across the block.
+  const plain = routeEdge(center(BLOCKS.a1), center(BLOCKS.a1), { routing: 'auto', layoutKind: 'hierarchy', sourceBox: BLOCKS.a1, targetBox: BLOCKS.a1 });
+  assertOrthogonal(plain, 'plain self loop');
+  assert.ok(plain.length >= 4, 'ordinary self loop goes out and back');
+  assertClear(plain, [{ id: 'a1', ...BLOCKS.a1 }], 'plain self loop block interior', 0);
+});
+
+test('a self loop chooses a free side when neighbours block the preferred side', () => {
+  const box = { id: 'G', x: 0, y: 0, w: 240, h: 140 };
+  const left = { x: 20, y: 62, w: 52, h: 16 };
+  const mid = { x: 80, y: 62, w: 40, h: 16 };
+  const right = { x: 128, y: 62, w: 40, h: 16 };
+  const forest = buildContainmentForest([node('G'), node('left', 'G'), node('mid', 'G'), node('right', 'G')], []);
+  const result = planContainerRoute(center(mid), center(mid), {
+    forest, boxes: [box], obstacles: [left, mid, right], sourceId: 'mid', targetId: 'mid',
+    sourceBox: mid, targetBox: mid, routing: 'auto', layoutKind: 'hierarchy',
+  });
+  assert.ok(result);
+  assert.equal(result.selfLoop, true);
+  assertOrthogonal(result.points, 'mid->mid');
+  assertClear(result.points, [{ id: 'left', ...left }, { id: 'right', ...right }], 'mid->mid', 1);
+  assert.equal(boundaryCrossings(result.points, box), 0, 'loop stays inside G');
+  assert.notEqual(result.nodePorts.source.side, 'e', 'east side is too narrow for a loop');
+  assert.notEqual(result.nodePorts.source.side, 'w', 'west side is too narrow for a loop');
+});
+
+test('a self loop joins batched port spreading on its block side', () => {
+  const box = { id: 'G', x: 0, y: 0, w: 320, h: 220 };
+  const a = { x: 20, y: 80, w: 60, h: 24 };
+  const b = { x: 210, y: 82, w: 60, h: 24 };
+  const c = { x: 210, y: 112, w: 60, h: 24 };
+  const blocks = { a, b, c };
+  const forest = buildContainmentForest([node('G'), node('a', 'G'), node('b', 'G'), node('c', 'G')], []);
+  const request = targetId => ({
+    source: center(a), target: center(blocks[targetId]),
+    options: { forest, boxes: [box], obstacles: [a, b, c], sourceId: 'a', targetId, sourceBox: a, targetBox: blocks[targetId], routing: 'auto', layoutKind: 'hierarchy' },
+  });
+  const routes = routeNestedEdges([request('a'), request('b'), request('c')], { boxes: [box] });
+  routes.forEach((points, i) => assertOrthogonal(points, `self loop batch ${i}`));
+  const loop = routes[0];
+  assert.ok(loop.length >= 4, 'batched self loop keeps its outbound and return legs');
+  assertClear(loop, [{ id: 'b', ...b }, { id: 'c', ...c }], 'batched self loop', 1);
+  assertClear(loop, [{ id: 'a', ...a }], 'batched self loop block interior', 0);
+  const starts = routes.map(points => points[0]);
+  for (const start of starts) assert.equal(onBoundary(start, a), true, `attachment ${JSON.stringify(start)} sits on a`);
+  const east = starts.filter(p => Math.abs(p.x - (a.x + a.w)) < 1e-4 && Math.abs(p.y - center(a).y) <= a.h / 2 + 1e-4);
+  const ys = east.map(p => p.y).sort((x, y) => x - y);
+  assert.ok(ys.length >= 2, `several links use a's east side: ${JSON.stringify(starts)}`);
+  for (let i = 1; i < ys.length; i++) assert.ok(ys[i] - ys[i - 1] >= 4.5, `east attachments are distinct: ${JSON.stringify(ys)}`);
+});
+
 test('crowded sibling ports stay inside the side bounds and clear of the caption strip', () => {
   const box = boxOf('A');
   const plans = Array.from({ length: 6 }, () => ({ ports: [{ id: 'A', x: box.x, y: 22, side: 'w' }] }));

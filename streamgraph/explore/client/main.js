@@ -1614,7 +1614,7 @@ function applyLabelPlan() {
       const batchRoute = nestedOn ? nestedRoutes.get(e) : null;
       const routed = batchRoute
         || (nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts));
-      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute);
+      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute || s === t);
     }
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
