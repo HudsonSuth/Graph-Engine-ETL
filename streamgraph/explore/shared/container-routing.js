@@ -523,6 +523,64 @@ function routeLeg(a, b, ctx) {
   return dedupe([aPort, ...free, bPort]);
 }
 
+const SELF_LOOP_DEPTHS = [10, 14, 6, 4, 20, 28];
+const SELF_LOOP_SIDES = ['e', 'w', 's', 'n'];
+
+function selfLoopPoints(box, side, a, b, depth) {
+  if (side === 'e') { const x = boxRight(box), x2 = x + depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
+  if (side === 'w') { const x = box.x, x2 = x - depth; return [{ x, y: a, side }, { x: x2, y: a }, { x: x2, y: b }, { x, y: b, side }]; }
+  if (side === 's') { const y = boxBottom(box), y2 = y + depth; return [{ x: a, y, side }, { x: a, y: y2 }, { x: b, y: y2 }, { x: b, y, side }]; }
+  const y = box.y, y2 = y - depth;
+  return [{ x: a, y, side }, { x: a, y: y2 }, { x: b, y: y2 }, { x: b, y, side }];
+}
+
+function selfLoopFits(points, solids, bound) {
+  if (bound && points.some(p => p.x < bound.x + 1 - EPS || p.x > boxRight(bound) - 1 + EPS || p.y < bound.y + 1 - EPS || p.y > boxBottom(bound) - 1 + EPS)) return false;
+  return !polylineCrossesBoxes(points, solids);
+}
+
+function selfLoopPlan(points) {
+  const first = points[0], last = points[points.length - 1];
+  return {
+    points, exits: [], enters: [], ports: [], direct: false, selfLoop: true,
+    nodePorts: {
+      source: { x: first.x, y: first.y, side: first.side },
+      target: { x: last.x, y: last.y, side: last.side },
+    },
+  };
+}
+
+/**
+ * Route a link from a block back to itself: a small orthogonal loop off one side of the
+ * block, kept inside the innermost shared container and clear of other blocks/boxes.
+ * Pinned batch ports stay on their side so sibling links can spread their attachment points.
+ */
+function planSelfLoop(box, solids, bound, pinned = null) {
+  if (pinned?.source && pinned?.target && pinned.source.side === pinned.target.side && ['n', 's', 'e', 'w'].includes(pinned.source.side)) {
+    const side = pinned.source.side;
+    const along = p => (side === 'n' || side === 's' ? p.x : p.y);
+    const a = along(pinned.source), b = along(pinned.target);
+    if (Math.abs(a - b) > 0.5) {
+      for (const depth of SELF_LOOP_DEPTHS) {
+        const points = selfLoopPoints(box, side, a, b, depth);
+        if (selfLoopFits(points, solids, bound)) return selfLoopPlan(points);
+      }
+      return null;
+    }
+  }
+  const inset = nodePortInsets(box);
+  for (const depth of SELF_LOOP_DEPTHS) {
+    for (const side of SELF_LOOP_SIDES) {
+      const vertical = side === 'e' || side === 'w';
+      const half = Math.min(6, Math.max(1, ((vertical ? box.h - 2 * inset.y : box.w - 2 * inset.x)) / 2));
+      const mid = vertical ? centerY(box) : centerX(box);
+      const points = selfLoopPoints(box, side, mid - half, mid + half, depth);
+      if (selfLoopFits(points, solids, bound)) return selfLoopPlan(points);
+    }
+  }
+  return null;
+}
+
 /**
  * Plan a container-aware orthogonal route. Returns { points, exits, enters, ports } or
  * null when the ordinary router should be used instead (no containers in play, a
@@ -563,6 +621,22 @@ export function planContainerRoute(source, target, options = {}) {
     return port;
   };
   const hasNodeOverride = !!(nodeOverrideFor('source') || nodeOverrideFor('target'));
+
+  if (sourceId === targetId || sourceBox === targetBox) {
+    const innerCommon = srcChain.find(box => tgtIds.has(box.id)) || null;
+    const solids = [];
+    for (const box of boxes) if (!commonIds.has(box.id)) solids.push(inflate(box, CLEARANCE));
+    for (const block of obstacles) {
+      if (block === sourceBox || block === targetBox) continue;
+      const grown = inflate(block, CLEARANCE);
+      if (!solids.some(s => grown.x >= s.x - EPS && grown.y >= s.y - EPS && boxRight(grown) <= boxRight(s) + EPS && boxBottom(grown) <= boxBottom(s) + EPS)) solids.push(grown);
+    }
+    const loop = planSelfLoop(sourceBox, solids, innerCommon, {
+      source: nodeOverrideFor('source'),
+      target: nodeOverrideFor('target'),
+    });
+    return loop || null;
+  }
 
   if (!exits.length && !enters.length) {
     // Both ends live in the same container (or outside all of them). Keep the ordinary

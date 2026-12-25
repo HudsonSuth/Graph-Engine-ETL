@@ -27,6 +27,7 @@ before(async () => {
     ['e4', 'b1', 'a1'], ['e5', 'b2', 'a3'], ['e6', 'c2', 'b1'],
     ['e7', 'a1', 'a2'], ['e8', 'a1', 'a3'],
     ['e9', 'a1', 'c2'], ['e10', 'a1', 'c3'], ['e11', 'a2', 'c2'],
+    ['e12', 'b1', 'b1'],
   ];
   for (const [id, fromId, toId] of links) producer.push('link.upsert', { id, type: 'REF', fromId, toId, properties: {} });
   await producer.flush();
@@ -51,7 +52,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
   await page.goto(`http://127.0.0.1:${app.port}/explore?nested=1`);
   await page.waitForSelector('body[data-ready="1"]', { timeout: 60000 });
-  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 11, null, { timeout: 30000 });
+  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 12, null, { timeout: 30000 });
   const before = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
   await page.evaluate(() => {
     const X = window.__explore;
@@ -61,7 +62,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
     X.runLayout({ full: true });
   });
   await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, before, { timeout: 30000 });
-  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 11 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 12 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
   await page.waitForTimeout(3000);
 
   const report = await page.evaluate(() => {
@@ -142,12 +143,60 @@ test('nested links spread node and container ports in the live view', { skip, ti
         if (p.x < boxA.x - 1.5 || p.x > boxA.x + boxA.w + 1.5 || p.y < boxA.y - 1.5 || p.y > boxA.y + boxA.h + 1.5) failures.push(`${edge.id} leaves container A`);
       }
     }
+    // A self-link loops off its block side, stays in its container and never cuts across the block.
+    const loopEdge = plan.find(e => e.id === 'e12');
+    const b1Block = blockOf('b1');
+    const boxB = boxes.find(b => b.id === 'B');
+    if (!loopEdge || !b1Block || !boxB) failures.push('self-loop fixture is missing');
+    else {
+      const pts = loopEdge.points;
+      if (pts.length < 4) failures.push(`self-loop has too few points: ${pts.length}`);
+      if (!onBoundary(pts[0], b1Block) || !onBoundary(pts[pts.length - 1], b1Block)) failures.push('self-loop endpoints are off the b1 block');
+      if (sideOf(pts[0], b1Block) !== sideOf(pts[pts.length - 1], b1Block)) failures.push('self-loop endpoints use different block sides');
+      for (let i = 1; i < pts.length; i++) if (segHits(pts[i - 1], pts[i], b1Block)) failures.push(`self-loop cuts through its own block at segment ${i}`);
+      for (const p of pts) {
+        if (p.x < boxB.x - 1.5 || p.x > boxB.x + boxB.w + 1.5 || p.y < boxB.y - 1.5 || p.y > boxB.y + boxB.h + 1.5) failures.push('self-loop leaves container B');
+      }
+    }
     return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, routes: plan.length };
+  });
+  // With nested layout off the ordinary router still draws a clean self loop.
+  const plainRuns = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
+  await page.evaluate(() => {
+    const X = window.__explore;
+    X.S.layout.nested = false;
+    X.runLayout({ full: true });
+  });
+  await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, plainRuns, { timeout: 30000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 12, null, { timeout: 20000 });
+  await page.waitForTimeout(2000);
+  const plainLoop = await page.evaluate(() => {
+    const X = window.__explore;
+    const edge = X.S.connectorPlan.find(e => e.id === 'e12');
+    const rec = X.S.labelPlanDetail?.nodes?.get?.('b1');
+    const block = rec?.block || rec?.box;
+    const failures = [];
+    if (!edge || !block) return { failures: ['missing self-loop edge or block'] };
+    const pts = edge.points;
+    if (pts.length < 4) failures.push(`ordinary self-loop has too few points: ${pts.length}`);
+    const onBoundary = p => p.x >= block.x - 1.5 && p.x <= block.x + block.w + 1.5 && p.y >= block.y - 1.5 && p.y <= block.y + block.h + 1.5
+      && Math.min(Math.abs(p.x - block.x), Math.abs(p.x - (block.x + block.w)), Math.abs(p.y - block.y), Math.abs(p.y - (block.y + block.h))) <= 1.5;
+    const sideOf = p => [['n', Math.abs(p.y - block.y)], ['s', Math.abs(p.y - (block.y + block.h))], ['w', Math.abs(p.x - block.x)], ['e', Math.abs(p.x - (block.x + block.w))]].sort((a, b) => a[1] - b[1])[0][0];
+    if (!onBoundary(pts[0]) || !onBoundary(pts[pts.length - 1])) failures.push('ordinary self-loop endpoints are off the block');
+    else if (sideOf(pts[0]) !== sideOf(pts[pts.length - 1])) failures.push('ordinary self-loop endpoints use different sides');
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i - 1], q = pts[i];
+      if (Math.abs(p.y - q.y) < 1e-6) {
+        if (p.y > block.y + 0.01 && p.y < block.y + block.h - 0.01 && Math.max(p.x, q.x) > block.x + 0.01 && Math.min(p.x, q.x) < block.x + block.w - 0.01) failures.push(`ordinary self-loop cuts its block on segment ${i}`);
+      } else if (p.x > block.x + 0.01 && p.x < block.x + block.w - 0.01 && Math.max(p.y, q.y) > block.y + 0.01 && Math.min(p.y, q.y) < block.y + block.h - 0.01) failures.push(`ordinary self-loop cuts its block on segment ${i}`);
+    }
+    return { failures };
   });
   await page.close();
   assert.deepEqual(errors, []);
   assert.deepEqual(report.failures, []);
-  assert.equal(report.routes, 11);
+  assert.deepEqual(plainLoop.failures, []);
+  assert.equal(report.routes, 12);
   assert.equal(report.a1Edges, 5);
   assert.ok(report.sharedSide >= 3, `a1 links share a side and spread: ${JSON.stringify(report.a1Sides)}`);
 });

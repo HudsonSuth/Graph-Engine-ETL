@@ -163,19 +163,31 @@ function shiftBusOffBlocks(points, aBox, bBox, obstacles) {
   return null;
 }
 
+function selfLoopOrthogonal(box, depth = 12) {
+  const right = box.x + box.w, cy = box.y + box.h / 2;
+  const sep = Math.min(Math.max(6, box.h * 0.6), Math.max(0, box.h - 2));
+  return [
+    { x: right, y: cy - sep / 2, side: 'e' },
+    { x: right + depth, y: cy - sep / 2 },
+    { x: right + depth, y: cy + sep / 2 },
+    { x: right, y: cy + sep / 2, side: 'e' },
+  ];
+}
+
 export function routeOrthogonal(source, target, options = {}) {
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  const sameBox = !!(options.sourceBox && options.targetBox && options.sourceBox === options.targetBox);
+  const sameSpot = Math.abs((source.x ?? 0) - (target.x ?? 0)) < 1e-6 && Math.abs((source.y ?? 0) - (target.y ?? 0)) < 1e-6;
+  if ((sameBox || sameSpot) && aBox.w > 0 && aBox.h > 0) return selfLoopOrthogonal(aBox);
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
     const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
     const obstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
     if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
-    const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
-    const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
     if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
     return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
   }
-  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
-  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
   const a = rectPort(aBox, boxCenter(bBox));
   const b = rectPort(bBox, boxCenter(aBox));
   const aStub = stubFrom(a);
