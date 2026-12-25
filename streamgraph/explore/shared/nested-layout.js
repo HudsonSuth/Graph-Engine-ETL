@@ -8,7 +8,7 @@
 import { nodeBlockBox } from './labels.js';
 import { computeLayout, layoutOptions } from './layouts.js';
 import { resolveRouting, routeEdge } from './routing.js';
-import { PORT_GAP, assignContainerPorts, planContainerRoute } from './container-routing.js';
+import { NODE_PORT_GAP, PORT_GAP, assignContainerPorts, assignNodePorts, planContainerRoute } from './container-routing.js';
 import {
   ancestorsOf, buildContainmentForest, childInsideParent, containerBoxes,
   isContainerGroupId, nestingStyle,
@@ -583,9 +583,9 @@ export function routeNestedEdge(source, target, options = {}) {
 }
 
 /**
- * Route a batch of links together so ports on a shared container side belong to separate
- * edges. Links are planned first, their boundary ports are spread along each side, and
- * only plans whose ports moved are planned again with the new port coordinates.
+ * Route a batch of links together so ports on a shared container side or node side belong
+ * to separate edges. Links are planned first, boundary ports and then node attachment
+ * points are spread along each side, and only plans whose ports moved are planned again.
  */
 export function routeNestedEdges(requests = [], shared = {}) {
   const plans = requests.map(({ source, target, options = {} }) => {
@@ -596,21 +596,35 @@ export function routeNestedEdges(requests = [], shared = {}) {
     return planContainerRoute(source, target, { ...options, boxes, wrong });
   });
   const boxes = shared.boxes || requests.find(request => request.options?.boxes)?.options.boxes || [];
-  const overrides = assignContainerPorts(plans, boxes, shared.portGap ?? PORT_GAP);
+  const containerOverrides = assignContainerPorts(plans, boxes, shared.portGap ?? PORT_GAP);
+  const containerPlans = plans.map((plan, i) => {
+    if (!plan || !containerOverrides[i]?.size) return plan;
+    const { source, target, options = {} } = requests[i];
+    const moved = planContainerRoute(source, target, {
+      ...options,
+      boxes: options.boxes ?? boxes,
+      wrong: options.wrong ?? WRONG,
+      portOverrides: containerOverrides[i],
+    });
+    return moved || plan;
+  });
+  const nodeOverrides = assignNodePorts(containerPlans, requests, shared.nodePortGap ?? NODE_PORT_GAP);
   return requests.map(({ source, target, options = {} }, i) => {
     const plan = plans[i];
     if (!plan) return routeEdge(source, target, options);
-    const override = overrides[i];
-    if (override?.size) {
+    const current = containerPlans[i] || plan;
+    const nodeOverride = nodeOverrides[i];
+    if (nodeOverride && (nodeOverride.source || nodeOverride.target)) {
       const moved = planContainerRoute(source, target, {
         ...options,
         boxes: options.boxes ?? boxes,
         wrong: options.wrong ?? WRONG,
-        portOverrides: override,
+        portOverrides: containerOverrides[i],
+        nodePorts: nodeOverride,
       });
       if (moved) return moved.points;
     }
-    return plan.points;
+    return current.points;
   });
 }
 

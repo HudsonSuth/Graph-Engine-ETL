@@ -18,6 +18,7 @@ const EPS = 1e-6;
 const STUB = 9; // length of the straight segment off a block or through a container boundary
 const CLEARANCE = 5; // minimum gap kept from blocks and boxes
 export const PORT_GAP = 10; // minimum gap between boundary ports shared by sibling edges
+export const NODE_PORT_GAP = 6; // minimum gap between attachment points on a shared node side
 const TURN_COST = 28; // extra cost of a bend, so routes prefer fewer corners
 const WINDOW_MARGIN = 72;
 const MAX_SOLIDS = 96;
@@ -87,6 +88,11 @@ function chooseSide(box, toward) {
 function portInsets(box) {
   // Keep ports clear of the corners and of the caption strip at the top of the box.
   return { x: Math.min(14, box.w / 4), y: Math.min(24, box.h / 4) };
+}
+
+function nodePortInsets(box) {
+  // Node blocks are smaller than container boxes, so keep a narrower corner margin.
+  return { x: Math.min(4, box.w / 4), y: Math.min(3, box.h / 4) };
 }
 
 function containerPort(box, side, align) {
@@ -170,6 +176,51 @@ export function assignContainerPorts(plans = [], boxes = [], gap = PORT_GAP) {
       const override = overrides[item.pi].get(item.id) || { x: item.x, y: item.y, side };
       if (alongX) override.x = next; else override.y = next;
       overrides[item.pi].set(item.id, override);
+    });
+  }
+  return overrides;
+}
+
+/**
+ * Coordinate node-side attachment points so several links from one node, or several links
+ * into one node, leave or reach the block at separate points. Overrides are keyed by edge
+ * endpoint (`source` / `target`) per plan; plans whose node ports did not move get nulls.
+ */
+export function assignNodePorts(plans = [], requests = [], gap = NODE_PORT_GAP) {
+  const groups = new Map();
+  plans.forEach((plan, pi) => {
+    if (!plan || plan.direct || !plan.nodePorts) return;
+    const options = requests[pi]?.options || {};
+    for (const end of ['source', 'target']) {
+      const port = plan.nodePorts[end];
+      const id = end === 'source' ? options.sourceId : options.targetId;
+      const box = end === 'source' ? options.sourceBox : options.targetBox;
+      if (id == null || !isBox(box) || !port || !['n', 's', 'e', 'w'].includes(port.side)) continue;
+      const item = { pi, end, side: port.side, x: port.x, y: port.y, box };
+      item.desired = port.side === 'n' || port.side === 's' ? port.x : port.y;
+      if (!Number.isFinite(item.desired)) continue;
+      const key = `${id}\u0000${port.side}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(item);
+    }
+  });
+  const overrides = plans.map(() => ({ source: null, target: null }));
+  for (const items of groups.values()) {
+    if (items.length < 2) continue;
+    const box = items[0].box, side = items[0].side;
+    const alongX = side === 'n' || side === 's';
+    items.sort((a, b) => a.desired - b.desired || a.pi - b.pi || (alongX ? a.y - b.y : a.x - b.x) || (a.end < b.end ? -1 : 1));
+    const inset = nodePortInsets(box);
+    const lo = alongX ? box.x + inset.x : box.y + inset.y;
+    const hi = alongX ? boxRight(box) - inset.x : boxBottom(box) - inset.y;
+    const positions = spreadCoordinates(items.map(item => item.desired), gap, lo, hi);
+    items.forEach((item, i) => {
+      const next = positions[i];
+      if (Math.abs(next - item.desired) < 0.01) return;
+      const port = overrides[item.pi][item.end] || { x: item.x, y: item.y, side: item.side };
+      if (alongX) port.x = next; else port.y = next;
+      port.side = item.side;
+      overrides[item.pi][item.end] = port;
     });
   }
   return overrides;
@@ -544,12 +595,26 @@ export function planContainerRoute(source, target, options = {}) {
 
   // Node ports face the first and last boundary port (or the other node when the edge
   // never crosses a container), so a straight exit line continues into the container port.
+  // A batch may move these ports along the same side to separate links sharing a node.
   const firstExitPort = exitPorts[0], firstEnter = enterPorts[0];
-  const srcToward = firstExitPort || firstEnter || tgtCenter;
-  const srcPort = rectPort(sourceBox, srcToward);
   const lastEnter = enterPorts[enterPorts.length - 1], lastExitPort = exitPorts[exitPorts.length - 1];
+  const srcToward = firstExitPort || firstEnter || tgtCenter;
   const tgtToward = lastEnter || lastExitPort || srcCenter;
-  const tgtPort = rectPort(targetBox, tgtToward);
+  const nodePort = (box, toward, override) => {
+    if (override && Number.isFinite(override.x) && Number.isFinite(override.y) && ['n', 's', 'e', 'w'].includes(override.side)) {
+      const along = override.side === 'n' || override.side === 's' ? override.x : override.y;
+      const edge = override.side === 'n' || override.side === 's'
+        ? (override.side === 'n' ? box.y : boxBottom(box))
+        : (override.side === 'w' ? box.x : boxRight(box));
+      const onSide = Math.abs((override.side === 'n' || override.side === 's' ? override.y : override.x) - edge) < 1e-3;
+      const within = along >= (override.side === 'n' || override.side === 's' ? box.x : box.y) - 1e-3 && along <= (override.side === 'n' || override.side === 's' ? boxRight(box) : boxBottom(box)) + 1e-3;
+      if (onSide && within) return { x: override.x, y: override.y, side: override.side };
+    }
+    return rectPort(box, toward);
+  };
+  const nodePorts = options.nodePorts || {};
+  const srcPort = nodePort(sourceBox, srcToward, nodePorts.source);
+  const tgtPort = nodePort(targetBox, tgtToward, nodePorts.target);
 
   const checkpoints = [
     { kind: 'src', box: sourceBox, port: srcPort, normal: sideNormal(srcPort.side) },
@@ -578,7 +643,17 @@ export function planContainerRoute(source, target, options = {}) {
 
   const ports = [...exitPorts, ...enterPorts].map(p => ({ id: p.box.id, x: p.x, y: p.y, side: p.side }));
   const keep = new Set(ports.map(p => `${p.x.toFixed(3)},${p.y.toFixed(3)}`));
-  return { points: pruneCollinear(points, keep), exits: exits.map(box => box.id), enters: enters.map(box => box.id), ports, direct: false };
+  return {
+    points: pruneCollinear(points, keep),
+    exits: exits.map(box => box.id),
+    enters: enters.map(box => box.id),
+    ports,
+    nodePorts: {
+      source: { x: srcPort.x, y: srcPort.y, side: srcPort.side },
+      target: { x: tgtPort.x, y: tgtPort.y, side: tgtPort.side },
+    },
+    direct: false,
+  };
 }
 
 /**

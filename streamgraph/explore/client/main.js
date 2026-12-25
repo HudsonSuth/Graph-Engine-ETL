@@ -1500,13 +1500,32 @@ function displayScale() {
   const c = renderer.framedGraphToViewport({ x: 0, y: 1 });
   return { sx: b.x - a.x || 1, sy: c.y - a.y || 1 };
 }
-function projectRoute(points, sourceBlock, targetBlock, scale) {
+/** Side of a block a point already sits on, or null when it is off the boundary. */
+function blockSide(block, point, slack = 1.5) {
+  if (!block || !point) return null;
+  const inX = point.x >= block.x - slack && point.x <= block.x + block.w + slack;
+  const inY = point.y >= block.y - slack && point.y <= block.y + block.h + slack;
+  if (!inX || !inY) return null;
+  const dist = [['n', Math.abs(point.y - block.y)], ['s', Math.abs(point.y - (block.y + block.h))], ['w', Math.abs(point.x - block.x)], ['e', Math.abs(point.x - (block.x + block.w))]];
+  const [side, gap] = dist.sort((a, b) => a[1] - b[1])[0];
+  return gap <= slack ? side : null;
+}
+function projectRoute(points, sourceBlock, targetBlock, scale, keepEnds = false) {
   const projected = points.map(p => renderer.framedGraphToViewport({ x: p.x / scale.sx, y: p.y / scale.sy }));
   if (projected.length < 2) return projected;
-  const start = rectPort(sourceBlock, projected[1] || projected[0]);
-  const end = rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]);
-  projected[0] = { ...projected[0], x: start.x, y: start.y, side: start.side };
-  projected[projected.length - 1] = { ...projected[projected.length - 1], x: end.x, y: end.y, side: end.side };
+  const first = projected[0], last = projected[projected.length - 1];
+  const startSide = keepEnds ? blockSide(sourceBlock, first) : null;
+  if (startSide) projected[0] = { ...first, side: startSide };
+  else {
+    const start = rectPort(sourceBlock, projected[1] || projected[0]);
+    projected[0] = { ...first, x: start.x, y: start.y, side: start.side };
+  }
+  const endSide = keepEnds ? blockSide(targetBlock, last) : null;
+  if (endSide) projected[projected.length - 1] = { ...last, side: endSide };
+  else {
+    const end = rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]);
+    projected[projected.length - 1] = { ...last, x: end.x, y: end.y, side: end.side };
+  }
   if (projected.length > 2 && S.layout.kind !== 'circular') {
     if (Math.abs(projected[1].x - projected[0].x) < Math.abs(projected[1].y - projected[0].y)) projected[1] = { ...projected[1], x: projected[0].x };
     else projected[1] = { ...projected[1], y: projected[0].y };
@@ -1592,10 +1611,10 @@ function applyLabelPlan() {
     let points = bundled?.get(e);
     if (!points) {
       const routeOpts = routeOptsFor(a, s, t, RA, RB);
-      const routed = nestedOn
-        ? (nestedRoutes.get(e) || routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts))
-        : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts);
-      points = projectRoute(routed, A.block, B.block, scale);
+      const batchRoute = nestedOn ? nestedRoutes.get(e) : null;
+      const routed = batchRoute
+        || (nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts));
+      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute);
     }
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
