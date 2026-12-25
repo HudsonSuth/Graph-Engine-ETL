@@ -7,7 +7,7 @@ import { buildContainmentForest, containerBoxes } from '../explore/shared/contai
 import { nestedLayout } from '../explore/shared/nested-layout.js';
 import { routeIsOrthogonal, routeEdge } from '../explore/shared/routing.js';
 import { routeNestedEdge, routeNestedEdges } from '../explore/shared/nested-layout.js';
-import { PORT_GAP, assignContainerPorts, planContainerRoute, routeContainerEdge, segmentCrossesBoxInterior } from '../explore/shared/container-routing.js';
+import { NODE_PORT_GAP, PORT_GAP, assignContainerPorts, planContainerRoute, routeContainerEdge, segmentCrossesBoxInterior } from '../explore/shared/container-routing.js';
 
 const EPS = 1e-4;
 const node = (id, parent) => ({ id, type: 'X', label: id, properties: parent ? { parent } : {} });
@@ -347,6 +347,40 @@ test('edges that share a child or target spread onto separate boundary ports in 
   const ePorts = [portOn(routes[1], boxOf('E'), 'w'), portOn(routes[2], boxOf('E'), 'w')];
   assert.ok(Math.abs(ePorts[0].y - ePorts[1].y) >= PORT_GAP - 1e-6, `edges into e1 use distinct E ports: ${JSON.stringify(ePorts)}`);
   assert.ok(Math.abs((ePorts[0].y + ePorts[1].y) / 2 - center(BLOCKS.e1).y) < 1e-6, 'E ports stay centred on e1');
+});
+
+test('sibling edges spread onto separate attachment points on a shared node side', () => {
+  const request = (sourceId, targetId) => ({
+    source: center(BLOCKS[sourceId]),
+    target: center(BLOCKS[targetId]),
+    options: {
+      forest: FOREST, boxes: BOXES, obstacles: OBSTACLES, sourceId, targetId,
+      sourceBox: BLOCKS[sourceId], targetBox: BLOCKS[targetId], routing: 'auto', layoutKind: 'hierarchy',
+    },
+  });
+  const routes = routeNestedEdges([request('a1', 'd1'), request('a1', 'e1'), request('a2', 'e1')], { boxes: BOXES });
+  routes.forEach((points, i) => assertOrthogonal(points, `node-port route ${i}`));
+  assertClear(routes[0], [{ id: 'E', ...boxOf('E') }], 'a1->d1', 1);
+  assertClear(routes[1], [{ id: 'D', ...boxOf('D') }], 'a1->e1', 1);
+  assertClear(routes[2], [{ id: 'D', ...boxOf('D') }], 'a2->e1', 1);
+  // Two links leave a1 through separate points on a1's east side, centred on a1.
+  const a1Starts = routes.slice(0, 2).map(points => points[0]);
+  for (const point of a1Starts) {
+    assert.ok(Math.abs(point.x - (BLOCKS.a1.x + BLOCKS.a1.w)) < 1e-4, `point sits on a1 east side: ${JSON.stringify(point)}`);
+    const inset = Math.min(3, BLOCKS.a1.h / 4);
+    assert.ok(point.y >= BLOCKS.a1.y + inset - 1e-4 && point.y <= BLOCKS.a1.y + BLOCKS.a1.h - inset + 1e-4, `point clears a1 corners: ${JSON.stringify(point)}`);
+  }
+  const startYs = a1Starts.map(point => point.y).sort((a, b) => a - b);
+  assert.ok(startYs[1] - startYs[0] >= NODE_PORT_GAP - 1e-4, `a1 starts are distinct: ${JSON.stringify(startYs)}`);
+  assert.ok(Math.abs((startYs[0] + startYs[1]) / 2 - center(BLOCKS.a1).y) < 1e-4, 'a1 starts stay centred on a1');
+  // Two links enter e1 through separate points on e1's west side, centred on e1.
+  const e1Ends = routes.slice(1).map(points => points[points.length - 1]);
+  for (const point of e1Ends) {
+    assert.ok(Math.abs(point.x - BLOCKS.e1.x) < 1e-4, `point sits on e1 west side: ${JSON.stringify(point)}`);
+  }
+  const endYs = e1Ends.map(point => point.y).sort((a, b) => a - b);
+  assert.ok(endYs[1] - endYs[0] >= NODE_PORT_GAP - 1e-4, `e1 ends are distinct: ${JSON.stringify(endYs)}`);
+  assert.ok(Math.abs((endYs[0] + endYs[1]) / 2 - center(BLOCKS.e1).y) < 1e-4, 'e1 ends stay centred on e1');
 });
 
 test('crowded sibling ports stay inside the side bounds and clear of the caption strip', () => {
