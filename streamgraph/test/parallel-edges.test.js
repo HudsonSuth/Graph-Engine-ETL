@@ -94,6 +94,48 @@ test('three parallel links keep distinct attachment points and lanes', () => {
   assert.deepEqual(starts.map(x => Math.round(x * 100) / 100), [22, 30, 38], 'source attachments are 8px apart');
 });
 
+function segmentDistance(p, q, u, v) {
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const d1 = cross(p, q, u), d2 = cross(p, q, v), d3 = cross(u, v, p), d4 = cross(u, v, q);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0;
+  const pointDist = (a, b, c) => {
+    const dx = c.x - b.x, dy = c.y - b.y, len = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((a.x - b.x) * dx + (a.y - b.y) * dy) / len));
+    return Math.hypot(a.x - (b.x + dx * t), a.y - (b.y + dy * t));
+  };
+  return Math.min(pointDist(p, u, v), pointDist(q, u, v), pointDist(u, p, q), pointDist(v, p, q));
+}
+
+function polylineDistance(a, b) {
+  let min = Infinity;
+  for (let i = 1; i < a.length; i++) for (let j = 1; j < b.length; j++) {
+    min = Math.min(min, segmentDistance(a[i - 1], a[i], b[j - 1], b[j]));
+  }
+  return min;
+}
+
+function quadSamples([a, c, b], n = 64) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    out.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y });
+  }
+  return out;
+}
+
+function innerCurve(points, n = 64) {
+  const samples = quadSamples(points, n);
+  return samples.slice(Math.round(0.2 * n), Math.round(0.8 * n) + 1);
+}
+
+function rimOn(point, centerPoint, radius, slack = 0.05) {
+  return Math.abs(Math.hypot(point.x - centerPoint.x, point.y - centerPoint.y) - radius) <= slack;
+}
+
+function lanes(count) {
+  return Array.from({ length: count }, (_, i) => ({ lane: i - (count - 1) / 2, laneRank: i }));
+}
+
 function nestedFixture() {
   const node = (id, parent) => ({ id, type: 'X', label: id, properties: parent ? { parent } : {} });
   const nodes = [node('A'), node('C'), node('a1', 'A'), node('a2', 'A'), node('c1', 'C')];
@@ -148,4 +190,69 @@ test('parallel nested links entering one container side keep separate approach c
   }
   const ends = routes.map(points => Math.round(points[points.length - 1].x * 100) / 100);
   assert.equal(new Set(ends).size, 3, `links end at separate points on the shared target block: ${ends}`);
+});
+
+test('parallel links on a circular layout fan into separate arcs', () => {
+  const a = { x: 40, y: 20, w: 44, h: 20 }, b = { x: 180, y: 120, w: 44, h: 20 };
+  const centerPoint = { x: 110, y: 80 };
+  const base = { routing: 'auto', layoutKind: 'circular', sourceBox: a, targetBox: b, sourceRadius: 22, targetRadius: 22, center: centerPoint };
+  const routes = lanes(3).map(opts => routeEdge(center(a), center(b), { ...base, ...opts }));
+  for (const points of routes) {
+    assert.equal(points.length, 3, 'circular connectors stay quadratic curves');
+    assert.equal(onBoundary(points[0], a), true, 'starts on the source block');
+    assert.equal(onBoundary(points[2], b), true, 'ends on the target block');
+  }
+  assert.deepEqual(routes[0][0], routes[1][0], 'parallel arcs share the source port');
+  assert.deepEqual(routes[0][2], routes[1][2], 'parallel arcs share the target port');
+  const chordMid = { x: (routes[0][0].x + routes[0][2].x) / 2, y: (routes[0][0].y + routes[0][2].y) / 2 };
+  const chordDist = Math.hypot(chordMid.x - centerPoint.x, chordMid.y - centerPoint.y);
+  for (const points of routes) {
+    const control = points[1];
+    assert.ok(Math.hypot(control.x - centerPoint.x, control.y - centerPoint.y) > chordDist + 2, 'arc bows away from the circle middle');
+  }
+  assert.notDeepEqual(routes[0][1], routes[1][1]);
+  assert.notDeepEqual(routes[1][1], routes[2][1]);
+  for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) {
+    const gap = polylineDistance(innerCurve(routes[i]), innerCurve(routes[j]));
+    assert.ok(gap > 2.5, `parallel circular arcs ${i} and ${j} are ${gap.toFixed(2)}px apart`);
+  }
+});
+
+test('parallel links across a circle diameter bow to the same side', () => {
+  const a = { x: 0, y: 70, w: 44, h: 20 }, b = { x: 220, y: 70, w: 44, h: 20 };
+  const centerPoint = { x: 132, y: 80 };
+  const base = { routing: 'auto', layoutKind: 'circular', sourceBox: a, targetBox: b, sourceRadius: 22, targetRadius: 22, center: centerPoint };
+  const routes = lanes(2).map(opts => routeEdge(center(a), center(b), { ...base, ...opts }));
+  const sideA = Math.sign(routes[0][1].y - centerPoint.y), sideB = Math.sign(routes[1][1].y - centerPoint.y);
+  assert.notEqual(sideA, 0, 'first arc bows off the diameter');
+  assert.equal(sideA, sideB, 'both parallel arcs bow to the same side of the diameter');
+  const gap = polylineDistance(innerCurve(routes[0]), innerCurve(routes[1]));
+  assert.ok(gap > 2.5, `diameter arcs are ${gap.toFixed(2)}px apart`);
+  assert.equal(routes[0][0].x, a.x + a.w, 'starts on the source block edge');
+  assert.equal(routes[0][2].x, b.x, 'ends on the target block edge');
+});
+
+test('parallel straight and slope links split into separate lanes', () => {
+  const a = { x: 40, y: 20, w: 44, h: 20 }, b = { x: 180, y: 120, w: 44, h: 20 };
+  const ca = center(a), cb = center(b), radius = 22;
+  const straight = lanes(3).map(opts => routeEdge(ca, cb, { routing: 'straight', layoutKind: 'hyperbolic', sourceRadius: radius, targetRadius: radius, ...opts }));
+  for (const points of straight) {
+    assert.equal(points.length, 2, 'straight links stay straight');
+    assert.equal(rimOn(points[0], ca, radius), true, 'straight link starts on the source rim');
+    assert.equal(rimOn(points[1], cb, radius), true, 'straight link ends on the target rim');
+  }
+  for (let i = 0; i < straight.length; i++) for (let j = i + 1; j < straight.length; j++) {
+    const gap = polylineDistance(straight[i], straight[j]);
+    assert.ok(gap > 1.5, `straight lanes ${i} and ${j} are ${gap.toFixed(2)}px apart`);
+  }
+  const slope = lanes(3).map(opts => routeEdge(ca, cb, { routing: 'slope', layoutKind: 'hierarchy', orientation: 'down', sourceRadius: radius, targetRadius: radius, ...opts }));
+  for (const points of slope) {
+    assert.equal(points.length, 4, 'hierarchy slope keeps its stubs and diagonal');
+    assert.equal(rimOn(points[0], ca, radius), true, 'slope link starts on the source rim');
+    assert.equal(rimOn(points[points.length - 1], cb, radius), true, 'slope link ends on the target rim');
+  }
+  for (let i = 0; i < slope.length; i++) for (let j = i + 1; j < slope.length; j++) {
+    const gap = polylineDistance(slope[i], slope[j]);
+    assert.ok(gap > 1.5, `slope lanes ${i} and ${j} are ${gap.toFixed(2)}px apart`);
+  }
 });

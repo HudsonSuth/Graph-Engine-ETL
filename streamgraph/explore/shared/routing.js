@@ -28,6 +28,15 @@ function rimPoint(from, to, radius) {
   return { x: from.x + (dx / d) * radius, y: from.y + (dy / d) * radius };
 }
 
+/** Slide a rim point sideways, keeping it on the node's rim circle when it has one. */
+function shiftRim(from, point, radius, dx, dy) {
+  if (!dx && !dy) return point;
+  const x = point.x + dx, y = point.y + dy;
+  if (!(radius > 0)) return { x, y };
+  const rx = x - from.x, ry = y - from.y, d = Math.hypot(rx, ry) || 1;
+  return { x: from.x + (rx / d) * radius, y: from.y + (ry / d) * radius };
+}
+
 function nodeBox(node, radius = 0, box = null) {
   if (box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.w) && Number.isFinite(box.h)) return box;
   const r = Math.max(0, radius || 0);
@@ -87,9 +96,17 @@ function channelX(aBox, bBox, a, b) {
  * Hierarchy uses short stubs along the layer axis, then a diagonal. Other layouts use one
  * straight diagonal so the line stays short and direct.
  */
-export function routeSlope(source, target, { sourceRadius = 0, targetRadius = 0, layoutKind = 'force', orientation = 'down', stub = 0.18 } = {}) {
-  const a = rimPoint(source, target, sourceRadius);
-  const b = rimPoint(target, source, targetRadius);
+export function routeSlope(source, target, options = {}) {
+  const { sourceRadius = 0, targetRadius = 0, layoutKind = 'force', orientation = 'down', stub = 0.18 } = options;
+  let a = rimPoint(source, target, sourceRadius);
+  let b = rimPoint(target, source, targetRadius);
+  const lane = laneShift(options);
+  if (lane) {
+    const ldx = b.x - a.x, ldy = b.y - a.y, llen = Math.hypot(ldx, ldy) || 1;
+    const ox = (-ldy / llen) * lane, oy = (ldx / llen) * lane;
+    a = shiftRim(source, a, sourceRadius, ox, oy);
+    b = shiftRim(target, b, targetRadius, ox, oy);
+  }
   const dx = b.x - a.x, dy = b.y - a.y;
   if (layoutKind !== 'hierarchy' || Math.abs(dx) < 1e-6 || Math.abs(dy) < 1e-6) return [a, b];
   const vertical = orientation !== 'left' && orientation !== 'right';
@@ -594,21 +611,70 @@ export function crossingAvoidBoxes(routes = [], radius = 12) {
   return listCrossingPoints(routes).map(hit => ({ x: hit.x - radius, y: hit.y - radius, w: radius * 2, h: radius * 2 }));
 }
 
+/** Side of a block facing away from the circle centre, so a circular self-loop opens outward. */
+function outwardSide(box, center) {
+  if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.y)) return 'e';
+  const c = boxCenter(box);
+  const dx = c.x - center.x, dy = c.y - center.y;
+  if (!dx && !dy) return 'e';
+  return Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? 'e' : 'w') : (dy >= 0 ? 's' : 'n');
+}
+
+/**
+ * Self-link on a circular layout: a quadratic loop off the block side facing away from
+ * the circle centre. Several self-links rotate around the sides and step further out.
+ */
+function circularSelfLoop(box, options = {}) {
+  const loopIndex = Math.max(0, Math.floor(Number.isFinite(options.selfLoopIndex) ? options.selfLoopIndex : 0));
+  const loops = Math.max(loopIndex + 1, Math.floor(Number.isFinite(options.selfLoopCount) ? options.selfLoopCount : 1));
+  const primary = outwardSide(box, options.center);
+  const order = [primary, ...SELF_LOOP_SIDES.filter(side => side !== primary)];
+  const slot = loopIndex % order.length;
+  const side = order[slot];
+  const tier = Math.floor(loopIndex / order.length);
+  const tiers = Math.max(1, Math.floor((loops - 1 - slot) / order.length) + 1);
+  const { a, b } = selfLoopSpan(box, side, tier, tiers);
+  const depth = 24 + tier * 14;
+  const mid = (a + b) / 2;
+  if (side === 'e') { const x = box.x + box.w; return [{ x, y: a, side }, { x: x + depth, y: mid }, { x, y: b, side }]; }
+  if (side === 'w') { const x = box.x; return [{ x, y: a, side }, { x: x - depth, y: mid }, { x, y: b, side }]; }
+  if (side === 's') { const y = box.y + box.h; return [{ x: a, y, side }, { x: mid, y: y + depth }, { x: b, y, side }]; }
+  const y = box.y;
+  return [{ x: a, y, side }, { x: mid, y: y - depth }, { x: b, y, side }];
+}
+
 export function routeEdge(source, target, options = {}) {
   const kind = resolveRouting(options.routing, options.layoutKind);
   if (kind === 'orthogonal' || kind === 'rounded') {
     return routeOrthogonal(source, target, options);
   }
+  const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
+  const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
+  const sameBox = !!(options.sourceBox && options.targetBox && options.sourceBox === options.targetBox);
+  const sameSpot = Math.abs((source.x ?? 0) - (target.x ?? 0)) < 1e-6 && Math.abs((source.y ?? 0) - (target.y ?? 0)) < 1e-6;
+  if ((sameBox || sameSpot) && aBox.w > 0 && aBox.h > 0) {
+    if (options.layoutKind === 'circular' && kind === 'slope') return circularSelfLoop(aBox, options);
+    return selfLoopOrthogonal(aBox, options.selfLoopIndex, options.selfLoopCount);
+  }
   if (kind === 'straight') {
-    const a = rimPoint(source, target, options.sourceRadius || 0);
-    const b = rimPoint(target, source, options.targetRadius || 0);
+    const radiusA = options.sourceRadius || 0, radiusB = options.targetRadius || 0;
+    let a = rimPoint(source, target, radiusA);
+    let b = rimPoint(target, source, radiusB);
+    const lane = laneShift(options);
+    if (lane) {
+      const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
+      const ox = (-dy / len) * lane, oy = (dx / len) * lane;
+      a = shiftRim(source, a, radiusA, ox, oy);
+      b = shiftRim(target, b, radiusB, ox, oy);
+    }
     return [a, b];
   }
   if (options.layoutKind === 'circular' && kind === 'slope') return routeCircularCurve(source, target, options);
   return routeSlope(source, target, options);
 }
 
-/** Curve a circular connector away from the middle of the circle. */
+/** Curve a circular connector away from the middle of the circle. Several links between
+ * the same blocks share the port and fan out as nested arcs, each bowing further out. */
 function routeCircularCurve(source, target, options = {}) {
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
@@ -616,7 +682,9 @@ function routeCircularCurve(source, target, options = {}) {
   const b = rectPort(bBox, boxCenter(aBox));
   const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
   const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1;
-  const bow = Math.min(90, len * 0.38);
+  const gap = Number.isFinite(options.laneGap) ? options.laneGap : 8;
+  const rank = Number.isFinite(options.laneRank) ? Math.max(0, options.laneRank) : 0;
+  const bow = Math.min(90, len * 0.38) + rank * gap * 1.5;
   const left = { x: mx - (dy / len) * bow, y: my + (dx / len) * bow };
   const right = { x: mx + (dy / len) * bow, y: my - (dx / len) * bow };
   const center = options.center || { x: (source.x + target.x) / 2, y: (source.y + target.y) / 2 };

@@ -45,6 +45,42 @@ function sharedLength(a, b) {
   return total;
 }
 
+function segmentDistance(p, q, u, v) {
+  const cross = (a, b, c) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const d1 = cross(p, q, u), d2 = cross(p, q, v), d3 = cross(u, v, p), d4 = cross(u, v, q);
+  if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))) return 0;
+  const pointDist = (a, b, c) => {
+    const dx = c.x - b.x, dy = c.y - b.y, len = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((a.x - b.x) * dx + (a.y - b.y) * dy) / len));
+    return Math.hypot(a.x - (b.x + dx * t), a.y - (b.y + dy * t));
+  };
+  return Math.min(pointDist(p, u, v), pointDist(q, u, v), pointDist(u, p, q), pointDist(v, p, q));
+}
+
+function polylineDistance(a, b) {
+  let min = Infinity;
+  for (let i = 1; i < a.length; i++) for (let j = 1; j < b.length; j++) {
+    min = Math.min(min, segmentDistance(a[i - 1], a[i], b[j - 1], b[j]));
+  }
+  return min;
+}
+
+function quadSamples([a, c, b], n = 64) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n, u = 1 - t;
+    out.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y });
+  }
+  return out;
+}
+
+function circularLoops(count, b = box, centerPoint = { x: 60, y: 30 }) {
+  return Array.from({ length: count }, (_, i) => routeEdge(center(b), center(b), {
+    routing: 'auto', layoutKind: 'circular', sourceBox: b, targetBox: b, sourceRadius: 20, targetRadius: 20,
+    center: centerPoint, selfLoopIndex: i, selfLoopCount: count,
+  }));
+}
+
 function ordinaryLoops(count, b = box) {
   return Array.from({ length: count }, (_, i) => routeEdge(center(b), center(b), {
     routing: 'auto', layoutKind: 'hierarchy', sourceBox: b, targetBox: b, selfLoopIndex: i, selfLoopCount: count,
@@ -121,5 +157,49 @@ test('five nested self-links on one node all stay separate and inside the contai
   });
   for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) {
     assert.equal(sharedLength(routes[i], routes[j]), 0, `loops ${i} and ${j} share no drawn segment`);
+  }
+});
+
+test('circular self-links loop off the side facing away from the circle centre', () => {
+  const [route] = circularLoops(1);
+  assert.equal(route.length, 3, 'circular self-links stay quadratic curves');
+  assert.equal(onBoundary(route[0], box) && onBoundary(route[2], box), true, 'loop touches its block');
+  assert.equal(sideOf(route[0], box), sideOf(route[2], box), 'loop uses one block side');
+  assert.equal(sideOf(route[0], box), 'w', 'the loop opens away from the circle centre');
+  for (const p of quadSamples(route)) {
+    const strictlyInside = p.x > box.x + 0.05 && p.x < box.x + box.w - 0.05 && p.y > box.y + 0.05 && p.y < box.y + box.h - 0.05;
+    assert.equal(strictlyInside, false, `loop stays off the block interior: ${JSON.stringify(p)}`);
+  }
+});
+
+test('five circular self-links on one node fan around the block', () => {
+  const routes = circularLoops(5);
+  routes.forEach((points, i) => {
+    assert.equal(points.length, 3, `loop ${i} stays a quadratic curve`);
+    assert.equal(onBoundary(points[0], box) && onBoundary(points[2], box), true, `loop ${i} touches its block`);
+    assert.equal(sideOf(points[0], box), sideOf(points[2], box), `loop ${i} uses one block side`);
+  });
+  const sides = routes.map(points => sideOf(points[0], box));
+  assert.equal(new Set(sides).size, 4, `loops use all four block sides: ${sides.join(',')}`);
+  assert.equal(sides[0], sides[4], 'fifth loop returns to the first side');
+  const samples = routes.map(points => quadSamples(points));
+  for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) {
+    const gap = polylineDistance(samples[i], samples[j]);
+    assert.ok(gap > 1.5, `circular loops ${i} and ${j} are ${gap.toFixed(2)}px apart`);
+  }
+});
+
+test('straight and slope self-links loop off their block instead of collapsing', () => {
+  for (const routing of ['straight', 'slope']) {
+    const routes = Array.from({ length: 2 }, (_, i) => routeEdge(center(box), center(box), {
+      routing, layoutKind: 'force', sourceBox: box, targetBox: box, sourceRadius: 20, targetRadius: 20,
+      selfLoopIndex: i, selfLoopCount: 2,
+    }));
+    routes.forEach((points, i) => {
+      assert.equal(routeIsOrthogonal(points), true, `${routing} loop ${i} orthogonal`);
+      assert.equal(onBoundary(points[0], box) && onBoundary(points[points.length - 1], box), true, `${routing} loop ${i} touches its block`);
+    });
+    assert.notEqual(sideOf(routes[0][0], box), sideOf(routes[1][0], box), `${routing} loops use different sides`);
+    assert.equal(sharedLength(routes[0], routes[1]), 0, `${routing} loops share no drawn segment`);
   }
 });
