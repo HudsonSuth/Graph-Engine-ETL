@@ -1017,7 +1017,7 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   const prevMap = prev instanceof Map ? prev : new Map(Object.entries(prev || {}));
   const pins = new Set(pinned), fresh = new Set(newIds);
   if (o.incremental && prevMap.size) for (const n of nodes) if (!prevMap.has(n.id)) fresh.add(n.id);
-  const nestedPos = nestedLayoutIfEnabled(nodes, links, o, { prev: prevMap });
+  const nestedPos = nestedLayoutIfEnabled(nodes, links, o, { prev: prevMap, collapsed: options?.collapsed || o.collapsed || [] });
   if (nestedPos) {
     for (const id of pins) { const p = prevMap.get(id); if (p && nestedPos.has(id)) nestedPos.set(id, { x: p.x, y: p.y }); }
     return nestedPos;

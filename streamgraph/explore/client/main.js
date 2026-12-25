@@ -15,7 +15,7 @@ import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-vi
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
-import { bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, moveContainerMembers, refreshContainers, toggleContainer } from './containers-ui.js';
+import { bindContainerDetails, bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, isContainerSummary, moveContainerMembers, refreshContainers, syncContainerCollapseDrawing, toggleContainer } from './containers-ui.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
 import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
@@ -74,7 +74,7 @@ const S = {
   flowOpen: false, flowGrouping: 'type', flowProperty: '', flowWeight: 'auto', flowModel: null, flowLayout: null,
   diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
-  containers: { on: true, collapsed: new Set(), wrong: params.get('containerWrong') === '1' }, containerHidden: new Set(),
+  containers: { on: true, collapsed: new Set(), snapshots: {}, originalLabels: {}, wrong: params.get('containerWrong') === '1', collapseWrong: params.get('containerCollapseWrong') === '1' }, containerHidden: new Set(),
   nestedWrong: params.get('nestedWrong') === '1',
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
@@ -139,7 +139,8 @@ function restyleNode(id) {
   const fontSize = drawn?.fontSize || st.fontSize || 13;
   const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize }, fontSize);
   const supernodeSize = it.supernode ? 12 + 3.2 * Math.sqrt(it.properties?.count || 1) : 0;
-  graph.mergeNodeAttributes(id, { size: Math.max(supernodeSize, Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2)), color: it.supernode ? '#7C3AED' : (drawn?.color || st.color), shape: it.supernode ? 'circle' : (drawn?.shape || 'square'), image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
+  const summarySize = it.containerSummary ? 12 + 3.2 * Math.sqrt(it.hiddenCount || it.properties?.count || 1) : 0;
+  graph.mergeNodeAttributes(id, { size: Math.max(supernodeSize, summarySize, Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2)), color: it.supernode ? '#7C3AED' : (it.containerSummary && isContainerSummary(id) ? '#2F5F8A' : (drawn?.color || st.color)), shape: it.supernode ? 'circle' : (drawn?.shape || 'square'), image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
     label: blockLabel, nodeType: it.type || '',
     labelSize: fontSize,
     borderColor: pinned ? S.style.colors.hover : alert ? (pm.alert.severity === 'high' ? '#e5484d' : '#f5a524') : st.borderWidth > 0 && st.borderColor ? st.borderColor : st.color, opacity: 0, labelShow: st.labelVisible,
@@ -415,7 +416,7 @@ function wireRenderer(withSymbols) {
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
-  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else expand([node]); });
+  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
   const menuAt = ev => { ev?.original?.preventDefault?.(); ev?.preventSigmaDefault?.(); const r = $('main').getBoundingClientRect(); return [ev.original.clientX - r.left, ev.original.clientY - r.top]; };
@@ -478,6 +479,7 @@ function nodeHidden(id) {
   const it = graph.getNodeAttribute(id, 'item');
   if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
   if (S.containerHidden?.has(id)) return true; // child of a collapsed container
+  if (isContainerSummary(id) && S.containers?.on === false) return true;
   if (S.scale?.hidden.has(id)) return true; // inside a collapsed / zoomed-out cluster bubble (SPEC §24.1)
   if (S.hiddenTypes.has(it.type)) return true;
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
@@ -502,7 +504,8 @@ function computeNeighborhood() {
   S.nbSet = ok;
 }
 function applyVisibility() {
-  refreshContainers({ S, graph, renderer: () => renderer });
+  refreshContainers(containerUiApi());
+  syncContainerCollapseDrawing(containerUiApi());
   computeNeighborhood();
   const hidden = [], shown = [];
   graph.forEachNode(n => (nodeHidden(n) ? hidden : shown).push(n));
@@ -597,7 +600,7 @@ function runLayout({ full = false } = {}) {
   const kind = incremental ? 'force' : S.layout.kind; // incremental placement always uses stable local relaxation
   S.lastLayoutFull = !incremental;
   runNodes = visible; runId++; layoutT0 = performance.now();
-  layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental: S.layout.nested ? false : incremental, nested: !!S.layout.nested, nestedChild: S.layout.nestedChild || 'hierarchy', nestedContainer: S.layout.nestedContainer || 'hierarchy', groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
+  layoutWorker().postMessage({ type: 'run', runId, nodes, links, options: { ...S.layout, kind, incremental: S.layout.nested ? false : incremental, nested: !!S.layout.nested, nestedChild: S.layout.nestedChild || 'hierarchy', nestedContainer: S.layout.nestedContainer || 'hierarchy', collapsed: [...(S.containers?.collapsed || [])], groupBy: S.layout.groupBy === 'encoding' ? (encGroup ? null : 'louvain') : S.layout.groupBy || (encGroup ? null : 'louvain'), wrong: !!S.core?.config?.scaleUiWrong }, prev: incremental || S.pinned.size ? prev : Object.fromEntries([...S.pinned].filter(id => prev[id]).map(id => [id, prev[id]])), pinned: [...S.pinned], newIds: [...S.newNodes] });
   S.newNodes.clear();
 }
 let incTimer = null;
@@ -901,7 +904,7 @@ function supernodeApi() {
 function containerUiApi() {
   return {
     S, graph, renderer: () => renderer,
-    applyVisibility, select, toast, scheduleLabelPlan, runLayout,
+    applyVisibility, select, toast, scheduleLabelPlan, runLayout, restyleNode, restyleEdge, showDetails,
   };
 }
 function beginContainerDrag(node) {
@@ -1274,6 +1277,7 @@ function showDetails() {
   $('#details').innerHTML = `<h3>${esc(displayLabel(it))}</h3><p class="muted">${esc(it.type)} · v${it.version}${S.pinned.has(id) ? ' · pinned' : ''}</p>
     <table>${fields.map(field => `<tr><th>${esc(field.name)}</th><td>${esc(field.value)}</td></tr>`).join('')}</table>
     <p class="muted small">sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${containerDetails(containerUiApi(), id)}${S.core ? CL.detailsExtra(id) : ''}`;
+  bindContainerDetails(containerUiApi(), id);
 }
 const status = {};
 function setStatus(k, v) { status[k] = v; $('#status').textContent = Object.entries(status).map(([a, b]) => `${a}: ${b}`).join('  ·  '); }

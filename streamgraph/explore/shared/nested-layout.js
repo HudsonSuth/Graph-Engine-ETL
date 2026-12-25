@@ -495,7 +495,7 @@ export function nestedLayoutIfEnabled(nodes, links, options, extra = {}) {
   if (!nested.nested) return null;
   const forest = extra.forest || buildContainmentForest(nodes, links, { allowedIds: extra.allowedIds || null });
   if (!forest.containers.length) return null;
-  return nestedLayout(nodes, links, options, { ...extra, forest });
+  return nestedLayout(nodes, links, options, { ...extra, forest, collapsed: extra.collapsed || options.collapsed || [] });
 }
 
 function memberBoxes(nodes, positions) {

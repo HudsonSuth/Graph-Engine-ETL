@@ -23,7 +23,7 @@ function originalNodes(api) {
 function originalLinks(api) {
   const rows = [];
   api.graph.forEachEdge((id, attr, source, target) => {
-    if (isMetaEdgeId(id) || attr.item?.meta) return;
+    if (isMetaEdgeId(id) || (attr.item?.meta && !attr.item?.containerMeta)) return;
     const item = attr.item || {};
     rows.push({
       id,
@@ -87,7 +87,10 @@ function metaItem(edge) {
 
 function dropMetaEdges(api) {
   const drop = [];
-  api.graph.forEachEdge(id => { if (isMetaEdgeId(id) || api.graph.getEdgeAttribute(id, 'item')?.meta) drop.push(id); });
+  api.graph.forEachEdge(id => {
+    const item = api.graph.getEdgeAttribute(id, 'item');
+    if (isMetaEdgeId(id) || (item?.meta && !item?.containerMeta)) drop.push(id);
+  });
   for (const id of drop) if (api.graph.hasEdge(id)) api.graph.dropEdge(id);
 }
 
