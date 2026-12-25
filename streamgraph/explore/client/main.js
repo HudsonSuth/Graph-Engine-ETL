@@ -9,7 +9,7 @@ import { fieldLevel, fieldLabel, resolveSymbol } from '../shared/symbols.js';
 import { compileStyle, THEMES } from '../shared/style.js';
 import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
-import { NESTED_CHILD_LAYOUTS, NESTED_CONTAINER_LAYOUTS, routeNestedEdge, routeNestedEdges } from '../shared/nested-layout.js';
+import { NESTED_CHILD_LAYOUTS, NESTED_CONTAINER_LAYOUTS, routeNestedEdge, routeNestedEdges, routingObstacles } from '../shared/nested-layout.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
@@ -1582,7 +1582,7 @@ function applyLabelPlan() {
     nestedForest = S.containers.forest;
     nestedBoxes = containerMemberBoxes(containerUiApi(), routeNodes);
   }
-  const obstacleBoxes = lod.obstacleRouting ? routeNodes.map(n => n.block) : [];
+  const obstacleBoxes = routingObstacles(lod, nestedOn, routeNodes);
   const routeOptsFor = (a, s, t, RA, RB) => {
     const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: obstacleBoxes, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
     if (nestedOn) {

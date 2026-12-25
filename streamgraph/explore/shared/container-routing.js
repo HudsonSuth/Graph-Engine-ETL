@@ -95,6 +95,21 @@ function nodePortInsets(box) {
   return { x: Math.min(4, box.w / 4), y: Math.min(3, box.h / 4) };
 }
 
+/** Side of a box a point sits on, or null when the point is off the outline. */
+function sideOfPoint(box, point, slack = 0.5) {
+  if (!isBox(box) || !point) return null;
+  const inX = point.x >= box.x - slack && point.x <= boxRight(box) + slack;
+  const inY = point.y >= box.y - slack && point.y <= boxBottom(box) + slack;
+  if (!inX || !inY) return null;
+  const sides = [
+    ['n', Math.abs(point.y - box.y)],
+    ['s', Math.abs(point.y - boxBottom(box))],
+    ['w', Math.abs(point.x - box.x)],
+    ['e', Math.abs(point.x - boxRight(box))],
+  ].sort((a, b) => a[1] - b[1]);
+  return sides[0][1] <= slack ? sides[0][0] : null;
+}
+
 function containerPort(box, side, align) {
   const insetX = Math.min(14, box.w / 4), insetY = Math.min(24, box.h / 4);
   if (side === 'n' || side === 's') {
@@ -189,7 +204,7 @@ export function assignContainerPorts(plans = [], boxes = [], gap = PORT_GAP) {
 export function assignNodePorts(plans = [], requests = [], gap = NODE_PORT_GAP) {
   const groups = new Map();
   plans.forEach((plan, pi) => {
-    if (!plan || plan.direct || !plan.nodePorts) return;
+    if (!plan || !plan.nodePorts) return;
     const options = requests[pi]?.options || {};
     for (const end of ['source', 'target']) {
       const port = plan.nodePorts[end];
@@ -542,10 +557,19 @@ export function planContainerRoute(source, target, options = {}) {
   const enters = tgtChain.filter(box => !srcIds.has(box.id)).reverse(); // outer to inner
   const commonIds = new Set(srcChain.filter(box => tgtIds.has(box.id)).map(box => box.id));
 
+  const nodeOverrideFor = end => {
+    const port = options.nodePorts?.[end];
+    if (!port || !Number.isFinite(port.x) || !Number.isFinite(port.y) || !['n', 's', 'e', 'w'].includes(port.side)) return null;
+    return port;
+  };
+  const hasNodeOverride = !!(nodeOverrideFor('source') || nodeOverrideFor('target'));
+
   if (!exits.length && !enters.length) {
     // Both ends live in the same container (or outside all of them). Keep the ordinary
     // route when it is already clear of blocks and of the boxes it must not enter, and
-    // when it stays inside the innermost container the two ends share.
+    // when it stays inside the innermost container the two ends share. A batch may move
+    // the attachment points along a block side, in which case the grid planner below
+    // connects the new points instead.
     const plain = routeEdge(source, target, options);
     if (!Array.isArray(plain) || plain.length < 2) return null;
     const innerCommon = srcChain.find(box => tgtIds.has(box.id)) || null;
@@ -559,7 +583,15 @@ export function planContainerRoute(source, target, options = {}) {
       const grown = inflate(block, CLEARANCE);
       if (!solids.some(s => grown.x >= s.x - EPS && grown.y >= s.y - EPS && boxRight(grown) <= boxRight(s) + EPS && boxBottom(grown) <= boxBottom(s) + EPS)) solids.push(grown);
     }
-    if (staysInside && !polylineCrossesBoxes(plain, solids)) return { points: plain, exits: [], enters: [], ports: [], direct: true };
+    if (!hasNodeOverride && staysInside && !polylineCrossesBoxes(plain, solids)) {
+      const srcSide = sideOfPoint(sourceBox, plain[0]);
+      const tgtSide = sideOfPoint(targetBox, plain[plain.length - 1]);
+      const nodePorts = srcSide && tgtSide ? {
+        source: { x: plain[0].x, y: plain[0].y, side: srcSide },
+        target: { x: plain[plain.length - 1].x, y: plain[plain.length - 1].y, side: tgtSide },
+      } : null;
+      return { points: plain, exits: [], enters: [], ports: [], nodePorts, direct: true };
+    }
   }
 
   const srcCenter = { x: centerX(sourceBox), y: centerY(sourceBox) };

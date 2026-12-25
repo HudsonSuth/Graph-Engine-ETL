@@ -383,6 +383,41 @@ test('sibling edges spread onto separate attachment points on a shared node side
   assert.ok(Math.abs((endYs[0] + endYs[1]) / 2 - center(BLOCKS.e1).y) < 1e-4, 'e1 ends stay centred on e1');
 });
 
+test('links inside one container spread attachment points on a shared node side', () => {
+  const box = { id: 'G', x: 0, y: 0, w: 180, h: 140 };
+  const a = { x: 72, y: 22, w: 36, h: 18 };
+  const b = { x: 26, y: 104, w: 36, h: 18 };
+  const c = { x: 118, y: 104, w: 36, h: 18 };
+  const blocks = { a, b, c };
+  const forest = buildContainmentForest([node('G'), node('a', 'G'), node('b', 'G'), node('c', 'G')], []);
+  const options = targetId => ({
+    forest, boxes: [box], obstacles: Object.values(blocks), sourceId: 'a', targetId,
+    sourceBox: a, targetBox: blocks[targetId], routing: 'auto', layoutKind: 'hierarchy',
+  });
+  const single = planContainerRoute(center(a), center(b), options('b'));
+  assert.equal(single.direct, true, 'a lone clear sibling link keeps the ordinary route');
+  assert.deepEqual(single.nodePorts.source, { x: center(a).x, y: a.y + a.h, side: 's' });
+  const routes = routeNestedEdges([
+    { source: center(a), target: center(b), options: options('b') },
+    { source: center(a), target: center(c), options: options('c') },
+  ], { boxes: [box] });
+  routes.forEach((points, i) => assertOrthogonal(points, `same-container route ${i}`));
+  assertClear(routes[0], [{ id: 'c', ...c }], 'a->b', 1);
+  assertClear(routes[1], [{ id: 'b', ...b }], 'a->c', 1);
+  const xs = routes.map(points => points[0]).map((p, i) => {
+    assert.ok(Math.abs(p.y - (a.y + a.h)) < 1e-4, `route ${i} leaves a from the south side: ${JSON.stringify(p)}`);
+    return p.x;
+  }).sort((x, y) => x - y);
+  assert.ok(xs[1] - xs[0] >= NODE_PORT_GAP - 1e-4, `same-container starts are spaced: ${JSON.stringify(xs)}`);
+  assert.ok(Math.abs((xs[0] + xs[1]) / 2 - center(a).x) < 1e-4, 'same-container starts stay centred on a');
+  for (const points of routes) {
+    for (const p of points) {
+      assert.ok(p.x >= box.x - EPS && p.x <= box.x + box.w + EPS && p.y >= box.y - EPS && p.y <= box.y + box.h + EPS,
+        `same-container route stays inside G: ${JSON.stringify(p)}`);
+    }
+  }
+});
+
 test('crowded sibling ports stay inside the side bounds and clear of the caption strip', () => {
   const box = boxOf('A');
   const plans = Array.from({ length: 6 }, () => ({ ports: [{ id: 'A', x: box.x, y: 22, side: 'w' }] }));
