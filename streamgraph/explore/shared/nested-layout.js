@@ -8,7 +8,7 @@
 import { nodeBlockBox } from './labels.js';
 import { computeLayout, layoutOptions } from './layouts.js';
 import { resolveRouting, routeEdge } from './routing.js';
-import { planContainerRoute } from './container-routing.js';
+import { PORT_GAP, assignContainerPorts, planContainerRoute } from './container-routing.js';
 import {
   ancestorsOf, buildContainmentForest, childInsideParent, containerBoxes,
   isContainerGroupId, nestingStyle,
@@ -580,6 +580,38 @@ export function routeNestedEdge(source, target, options = {}) {
     if (plan) return plan.points;
   }
   return routeEdge(source, target, options);
+}
+
+/**
+ * Route a batch of links together so ports on a shared container side belong to separate
+ * edges. Links are planned first, their boundary ports are spread along each side, and
+ * only plans whose ports moved are planned again with the new port coordinates.
+ */
+export function routeNestedEdges(requests = [], shared = {}) {
+  const plans = requests.map(({ source, target, options = {} }) => {
+    const { forest, boxes = [], sourceId, targetId, wrong = WRONG } = options;
+    if (wrong || !forest || !sourceId || !targetId) return null;
+    const kind = resolveRouting(options.routing, options.layoutKind);
+    if (kind !== 'orthogonal' && kind !== 'rounded') return null;
+    return planContainerRoute(source, target, { ...options, boxes, wrong });
+  });
+  const boxes = shared.boxes || requests.find(request => request.options?.boxes)?.options.boxes || [];
+  const overrides = assignContainerPorts(plans, boxes, shared.portGap ?? PORT_GAP);
+  return requests.map(({ source, target, options = {} }, i) => {
+    const plan = plans[i];
+    if (!plan) return routeEdge(source, target, options);
+    const override = overrides[i];
+    if (override?.size) {
+      const moved = planContainerRoute(source, target, {
+        ...options,
+        boxes: options.boxes ?? boxes,
+        wrong: options.wrong ?? WRONG,
+        portOverrides: override,
+      });
+      if (moved) return moved.points;
+    }
+    return plan.points;
+  });
 }
 
 export function routeHitsContainerPort(points, boxes, slack = 2) {
