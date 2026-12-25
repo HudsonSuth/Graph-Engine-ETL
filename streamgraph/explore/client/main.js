@@ -16,6 +16,8 @@ import { bindProjectionView, renderProjectionView, setProjectionOpen } from './p
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindContainerDetails, bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, isContainerSummary, moveContainerMembers, refreshContainers, syncContainerCollapseDrawing, toggleContainer } from './containers-ui.js';
+import { applySwimLaneLayout, bindSwimLanes, clampDraggedNode, currentLaneBands, drawSwimLanes, expandLane, isLaneSummary, syncSwimLaneControls, syncSwimLaneDrawing, toggleLane } from './swim-lanes-ui.js';
+import { emptySwimLaneState, swimLaneStateFromUrl } from '../shared/swim-lanes.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
 import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
@@ -76,6 +78,8 @@ const S = {
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   containers: { on: true, collapsed: new Set(), snapshots: {}, originalLabels: {}, wrong: params.get('containerWrong') === '1', collapseWrong: params.get('containerCollapseWrong') === '1' }, containerHidden: new Set(),
   nestedWrong: params.get('nestedWrong') === '1',
+  swimLanes: { ...emptySwimLaneState(), ...swimLaneStateFromUrl(params), wrong: params.get('swimWrong') === '1' },
+  swimLaneHidden: new Set(),
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
@@ -416,15 +420,15 @@ function wireRenderer(withSymbols) {
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
-  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
-  renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
+  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isLaneSummary(node)) { if (expandLane(swimLaneApi(), node)) toast('Expanded swim lane'); } else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
+  renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onSwimLaneStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
   const menuAt = ev => { ev?.original?.preventDefault?.(); ev?.preventSigmaDefault?.(); const r = $('main').getBoundingClientRect(); return [ev.original.clientX - r.left, ev.original.clientY - r.top]; };
   renderer.on('rightClickNode', ({ node, event }) => { const [x, y] = menuAt(event); CL.nodeMenu(node, x, y); });
   renderer.on('rightClickEdge', ({ edge, event }) => { const [x, y] = menuAt(event); CL.edgeMenu(edge, x, y); });
   renderer.on('rightClickStage', ({ event }) => { const [x, y] = menuAt(event); CL.stageMenu(x, y); });
   renderer.on('nodeDragStart', ({ node }) => { stopAnimation(node); beginContainerDrag(node); if (S.layout.kind === 'hyperbolic') S.hyperDrag = { id: node, start: hyperbolicSnapshot() }; });
-  renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); else followContainerDrag(node); scheduleLabelPlan(); });
+  renderer.on('nodeDrag', ({ node }) => { if (S.layout.kind === 'hyperbolic' && S.hyperDrag?.id === node) applyHyperbolicDrag(node); else followContainerDrag(node); if (S.swimLanes?.on) clampDraggedNode(swimLaneApi(), node); scheduleLabelPlan(); });
   renderer.on('nodeDragEnd', ({ node, allDraggedNodes }) => { if (S.layout.kind === 'hyperbolic') { if (S.hyperDrag) applyHyperbolicDrag(node); S.hyperDragged = true; S.hyperDrag = null; } else { const grouped = endContainerDrag(); const dragged = grouped.length ? grouped : allDraggedNodes; if (!grouped.length) separateDraggedNodes(allDraggedNodes); if ($('#pin-on-drag').checked) for (const n of dragged) pin(n, true); } if (S.scale) SC.onLayoutDone(); scheduleLabelPlan(); });
   renderer.on('beforeRender', () => { S.rnd.t0 = performance.now(); });
   renderer.on('afterRender', () => { S.rnd.drawMs.push(performance.now() - S.rnd.t0); if (S.rnd.drawMs.length > 120) S.rnd.drawMs.shift(); });
@@ -480,6 +484,8 @@ function nodeHidden(id) {
   if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
   if (S.containerHidden?.has(id)) return true; // child of a collapsed container
   if (isContainerSummary(id) && S.containers?.on === false) return true;
+  if (S.swimLaneHidden?.has(id)) return true; // member of a collapsed swim lane
+  if (isLaneSummary(id) && !S.swimLanes?.on) return true;
   if (S.scale?.hidden.has(id)) return true; // inside a collapsed / zoomed-out cluster bubble (SPEC §24.1)
   if (S.hiddenTypes.has(it.type)) return true;
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
@@ -506,6 +512,7 @@ function computeNeighborhood() {
 function applyVisibility() {
   refreshContainers(containerUiApi());
   syncContainerCollapseDrawing(containerUiApi());
+  syncSwimLaneDrawing(swimLaneApi());
   computeNeighborhood();
   const hidden = [], shown = [];
   graph.forEachNode(n => (nodeHidden(n) ? hidden : shown).push(n));
@@ -579,6 +586,13 @@ function onLayoutMessage({ data: m }) {
 function runLayout({ full = false } = {}) {
   // Map mode draws from lat/lon. Starting the force worker here only steals CPU from the first map paint.
   if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutSkipped++; S.metrics.layoutDeferred = true; return; }
+  if (S.swimLanes?.on) {
+    applySwimLaneLayout(swimLaneApi(), { fit: !!full });
+    syncSwimLaneControls(swimLaneApi());
+    S.metrics.layoutDone = true;
+    S.metrics.layoutRuns++;
+    return;
+  }
   S.metrics.layoutDeferred = false;
   S.metrics.layoutDone = false;
   const visible = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
@@ -608,7 +622,7 @@ function scheduleIncremental() {
   if (S.playbackPlaying) return; // playback hides and shows nodes; placed nodes keep their coordinates
   if (!initialLayoutPlan(S.map.mode).run) { S.metrics.layoutDeferred = true; return; }
   if (incTimer) return;
-  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: !!S.layout.nested }); }, 120);
+  incTimer = setTimeout(() => { incTimer = null; runLayout({ full: !!S.layout.nested || !!S.swimLanes?.on }); }, 120);
 }
 
 // animation: blend from current to latest target (§9.5)
@@ -702,7 +716,7 @@ function drainDeltas() {
   for (const id of fresh) restyleNode(id);
   S.dirtyStyle.clear();
   if (S.er.enabled) erAfterDelta(batch);
-  if (fresh.length) { applyVisibility(); scheduleIncremental(); } else updateCounts();
+  if (fresh.length) { applyVisibility(); if (S.swimLanes?.on) applySwimLaneLayout(swimLaneApi()); else scheduleIncremental(); } else updateCounts();
   if (S.selected.size) applyHighlight();
   scheduleLabelPlan();
   const ms = performance.now() - t0; S.metrics.deltaApplyMs.push(ms); if (S.metrics.deltaApplyMs.length > 200) S.metrics.deltaApplyMs.shift();
@@ -724,7 +738,7 @@ async function searchGraph(text) {
   addItems(r.items); $('#search-info').textContent = `${r.items.length} from graph${r.truncated ? ' (more…)' : ''}`;
   setTimeout(() => searchView(text), 50);
 }
-function addItems(items) { store.addItems(items); const fresh = [...S.newNodes].filter(id => graph.hasNode(id) && !graph.getNodeAttribute(id, 'placed')); placeNewcomers(fresh); fresh.forEach(restyleNode); graph.forEachEdge((e, a) => { if (a.size == null) restyleEdge(e); }); applyVisibility(); if (fresh.length) scheduleIncremental(); scheduleLabelPlan(); }
+function addItems(items) { store.addItems(items); const fresh = [...S.newNodes].filter(id => graph.hasNode(id) && !graph.getNodeAttribute(id, 'placed')); placeNewcomers(fresh); fresh.forEach(restyleNode); graph.forEachEdge((e, a) => { if (a.size == null) restyleEdge(e); }); applyVisibility(); if (fresh.length) { if (S.swimLanes?.on) applySwimLaneLayout(swimLaneApi()); else scheduleIncremental(); } scheduleLabelPlan(); }
 let moreCursor = null;
 async function expand(ids, cursor = 0) {
   if (!cursor) return CL.expandStream(ids, { hops: 1 }); // streamed k-hop neighbourhood (SPEC §23.2)
@@ -907,6 +921,12 @@ function containerUiApi() {
     applyVisibility, select, toast, scheduleLabelPlan, runLayout, restyleNode, restyleEdge, showDetails,
   };
 }
+function swimLaneApi() {
+  return {
+    S, graph, renderer: () => renderer,
+    applyVisibility, select, toast, scheduleLabelPlan, runLayout, restyleNode, restyleEdge, showDetails, fitCamera,
+  };
+}
 function beginContainerDrag(node) {
   if (!S.containers?.on || S.layout.kind === 'hyperbolic') { S.containerDrag = null; return; }
   refreshContainers(containerUiApi());
@@ -951,6 +971,16 @@ function viewportPoint(event) {
   if (!host || !original) return null;
   const rect = host.getBoundingClientRect();
   return { x: original.clientX - rect.left, y: original.clientY - rect.top };
+}
+function onSwimLaneStageClick(event) {
+  if (!S.swimLanes?.on || !S.swimLaneBands?.length) return false;
+  const point = viewportPoint(event);
+  if (!point) return false;
+  const band = S.swimLaneBands.find(item => point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h);
+  if (!band) return false;
+  const header = point.y <= band.y + 26;
+  if (header) toggleLane(swimLaneApi(), band.key);
+  return header;
 }
 function onContainerStageClick(event) {
   if (!S.containers?.on || !S.containerBoxes?.length) return false;
@@ -1411,6 +1441,7 @@ function bind() {
   bindFlowView(flowApi());
   bindSupernodes(supernodeApi());
   bindContainers(containerUiApi());
+  bindSwimLanes(swimLaneApi());
   bindTemporal(temporalApi());
   bindTemporalMetrics(temporalApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
@@ -1794,6 +1825,17 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   ctx.textBaseline = 'middle';
   const fg = S.style?.colors?.text || '#111827';
   const panel = S.style?.colors?.panel || '#FFFFFF';
+  if (S.swimLanes?.on) {
+    S.swimLaneBands = currentLaneBands(swimLaneApi());
+    drawSwimLanes(ctx, S.swimLaneBands, {
+      text: fg,
+      panel,
+      muted: S.style?.colors?.muted || '#5B6475',
+      orientation: S.swimLanes.orientation || 'horizontal',
+    });
+  } else {
+    S.swimLaneBands = [];
+  }
   if (S.containers?.on) {
     const containerApi = containerUiApi();
     refreshContainers(containerApi);
@@ -2241,6 +2283,11 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   groupSelection: ids => groupSelection(supernodeApi(), ids), expandSupernode: id => expandSupernode(supernodeApi(), id), expandSelectedSupernodes: () => expandSelectedSupernodes(supernodeApi()), collapseCommunity: id => collapseCommunity(supernodeApi(), id), renderCommunityList: () => renderCommunityList(supernodeApi()),
   refreshContainers: () => refreshContainers(containerUiApi()), collapseContainer: id => collapseContainer(containerUiApi(), id), expandContainer: id => expandContainer(containerUiApi(), id), containerBoxes: () => S.containerBoxes || [], containerForest: () => S.containers?.forest || null,
   setNestedLayout: on => { S.layout.nested = !!on; saveLayout(); if ($('#nested-layout')) $('#nested-layout').checked = !!on; runLayout({ full: true }); },
+  setSwimLanes: on => { S.swimLanes.on = !!on; if ($('#swimlanes-on')) $('#swimlanes-on').checked = !!on; if (on) applySwimLaneLayout(swimLaneApi(), { fit: true }); applyVisibility(); syncSwimLaneControls(swimLaneApi()); },
+  setSwimLaneOrientation: orientation => { S.swimLanes.orientation = orientation === 'vertical' ? 'vertical' : 'horizontal'; if ($('#swimlanes-orientation')) $('#swimlanes-orientation').value = S.swimLanes.orientation; if (S.swimLanes.on) applySwimLaneLayout(swimLaneApi(), { fit: true }); syncSwimLaneControls(swimLaneApi()); },
+  setSwimLaneGroupBy: groupBy => { S.swimLanes.groupBy = groupBy || 'type'; S.swimLanes.order = []; if ($('#swimlanes-group')) $('#swimlanes-group').value = S.swimLanes.groupBy; if (S.swimLanes.on) applySwimLaneLayout(swimLaneApi(), { fit: true }); applyVisibility(); syncSwimLaneControls(swimLaneApi()); },
+  collapseSwimLane: key => toggleLane(swimLaneApi(), key),
+  swimLaneBands: () => S.swimLaneBands || [],
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),
