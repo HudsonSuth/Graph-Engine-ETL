@@ -375,7 +375,7 @@ function verticalBlocked(y1, y2, x, boxes) {
  * with a cost per bend. Candidate tracks run along obstacle edges (inflated) plus the
  * start and goal lines, which is enough to find a minimal route when one exists.
  */
-function gridRoute(start, goal, solids, bound = null) {
+function gridRoute(start, goal, solids, bound = null, trackShift = 0) {
   if (Math.abs(start.x - goal.x) < 1e-6 && Math.abs(start.y - goal.y) < 1e-6) return [{ x: start.x, y: start.y }];
   // A leg inside a container may not wander out of it: candidate tracks stay just inside
   // the container rectangle, so any detour happens inside the box the leg belongs to.
@@ -385,7 +385,12 @@ function gridRoute(start, goal, solids, bound = null) {
   const clampX = v => Math.min(hiX, Math.max(loX, v));
   const clampY = v => Math.min(hiY, Math.max(loY, v));
   const xv = [start.x, goal.x], yv = [start.y, goal.y];
-  for (const s of solids) { xv.push(clampX(s.x), clampX(boxRight(s))); yv.push(clampY(s.y), clampY(boxBottom(s))); }
+  // Parallel links between the same pair of blocks shift their free tracks off the shared
+  // centre line, so they run on separate corridors. Collision checks still use the solids.
+  for (const s of solids) {
+    xv.push(clampX(s.x + trackShift), clampX(boxRight(s) + trackShift));
+    yv.push(clampY(s.y + trackShift), clampY(boxBottom(s) + trackShift));
+  }
   const xs = uniqueCoords(xv), ys = uniqueCoords(yv);
   const nx = xs.length, ny = ys.length;
   if (nx * ny > MAX_GRID_POINTS) return null;
@@ -457,7 +462,7 @@ function pointInAny(point, solids) {
   return solids.some(s => insideBoxInterior(point, s));
 }
 
-function routeFreeLeg(start, goal, solids, bound = null) {
+function routeFreeLeg(start, goal, solids, bound = null, trackShift = 0) {
   // Window around the two anchors keeps the grid small on big drawings. Boxes outside the
   // window cannot be touched by a route that stays inside it.
   const win = {
@@ -468,7 +473,7 @@ function routeFreeLeg(start, goal, solids, bound = null) {
   };
   const near = solids.filter(s => s.x < win.x2 && boxRight(s) > win.x && s.y < win.y2 && boxBottom(s) > win.y);
   if (near.length > MAX_SOLIDS) return null;
-  const path = gridRoute(start, goal, near, bound);
+  const path = gridRoute(start, goal, near, bound, trackShift);
   if (!path) return null;
   const strayed = path.some(p => p.x < win.x - EPS || p.x > win.x2 + EPS || p.y < win.y - EPS || p.y > win.y2 + EPS);
   if (strayed) {
@@ -498,7 +503,9 @@ function routeLeg(a, b, ctx) {
     if (!covered) solids.push(grown);
   }
 
-  let len = STUB;
+  // Parallel links between the same blocks step out a little further on each lane, so
+  // their free-track corridors do not share one line along the stub depth.
+  let len = STUB + Math.max(0, ctx.stubExtra || 0);
   // Ports facing each other across a narrow gap: share the gap instead of crossing stubs.
   const facing = Math.abs(an.x + bn.x) < EPS && Math.abs(an.y + bn.y) < EPS;
   if (facing) {
@@ -511,14 +518,17 @@ function routeLeg(a, b, ctx) {
     }
   }
   const stubOf = (port, n, l) => ({ x: port.x + n.x * l, y: port.y + n.y * l });
+  // A port on a container boundary sits inside that container's inflated clearance box;
+  // ignore the box the port belongs to and check the outward stub against the rest.
+  const stubHits = (port, stub) => solids.some(s => !insideBoxInterior(port, s) && segmentCrossesBoxInterior(port, stub, s));
   let start = stubOf(aPort, an, len), end = stubOf(bPort, bn, len);
-  for (let i = 0; i < 6 && (pointInAny(start, solids) || pointInAny(end, solids)); i++) {
+  for (let i = 0; i < 8 && (pointInAny(start, solids) || pointInAny(end, solids) || stubHits(aPort, start) || stubHits(bPort, end)); i++) {
     len *= 0.6;
     start = stubOf(aPort, an, len); end = stubOf(bPort, bn, len);
   }
-  if (pointInAny(start, solids) || pointInAny(end, solids)) return null;
+  if (pointInAny(start, solids) || pointInAny(end, solids) || stubHits(aPort, start) || stubHits(bPort, end)) return null;
   if (Math.abs(start.x - end.x) < 1e-6 && Math.abs(start.y - end.y) < 1e-6) return dedupe([aPort, start, bPort]);
-  const free = routeFreeLeg(start, end, solids, ctx.bound || null);
+  const free = routeFreeLeg(start, end, solids, ctx.bound || null, ctx.trackShift || 0);
   if (!free) return null;
   return dedupe([aPort, ...free, bPort]);
 }
@@ -729,6 +739,11 @@ export function planContainerRoute(source, target, options = {}) {
     { kind: 'tgt', box: targetBox, port: tgtPort, normal: sideNormal(tgtPort.side) },
   ];
 
+  const lane = Number.isFinite(options.lane) ? options.lane : 0;
+  const laneGap = Number.isFinite(options.laneGap) ? options.laneGap : 8;
+  const laneRank = Number.isFinite(options.laneRank) ? options.laneRank : 0;
+  const trackShift = lane * laneGap;
+  const stubExtra = Math.max(0, laneRank) * laneGap;
   let region = srcChain.map(box => box.id);
   const points = [];
   for (let i = 0; i < checkpoints.length - 1; i++) {
@@ -739,7 +754,7 @@ export function planContainerRoute(source, target, options = {}) {
     const allowedIds = region.filter(id => (b.kind === 'enter' || b.kind === 'tgt') ? tgtIds.has(id) : true);
     const allowed = new Set(allowedIds);
     const bound = allowedIds.length ? byId.get(allowedIds[0]) || null : null;
-    const leg = routeLeg(a, b, { allowed, bound, boxes, obstacles, sourceBox, targetBox });
+    const leg = routeLeg(a, b, { allowed, bound, boxes, obstacles, sourceBox, targetBox, trackShift, stubExtra });
     if (!leg) return null;
     if (!points.length) points.push(...leg);
     else points.push(...leg.slice(1));

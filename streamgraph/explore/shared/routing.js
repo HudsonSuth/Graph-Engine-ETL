@@ -119,23 +119,63 @@ function facingPorts(aBox, bBox, vertical) {
   };
 }
 
+/** Sideways distance a parallel link is shifted off the centre line, zero for a lone link. */
+function laneShift(options = {}) {
+  const lane = Number.isFinite(options.lane) ? options.lane : 0;
+  if (!lane) return 0;
+  const gap = Number.isFinite(options.laneGap) ? options.laneGap : 8;
+  return lane * gap;
+}
+
+/** Slide a port along its block side, staying clear of the corners. */
+function shiftPortAlongSide(box, port, delta) {
+  if (!delta) return port;
+  const insetX = Math.min(6, box.w / 4), insetY = Math.min(4, box.h / 4);
+  if (port.side === 'n' || port.side === 's') {
+    return { ...port, x: Math.min(box.x + box.w - insetX, Math.max(box.x + insetX, port.x + delta)) };
+  }
+  return { ...port, y: Math.min(box.y + box.h - insetY, Math.max(box.y + insetY, port.y + delta)) };
+}
+
+/** Move a bus channel sideways for a parallel link, keeping it between the two blocks. */
+function nudgeChannel(value, delta, edgeA, edgeB) {
+  if (!delta) return value;
+  const lo = Math.min(edgeA, edgeB), hi = Math.max(edgeA, edgeB);
+  if (hi - lo <= 4) return value;
+  return Math.min(hi - 2, Math.max(lo + 2, value + delta));
+}
+
 /**
  * Hierarchy bus route: the parent drops to a shared channel, the channel runs across,
  * and a short stub drops into the child. Siblings that share a rank reuse the same
- * channel, so the drawing reads as one horizontal bus with vertical drops.
+ * channel, so the drawing reads as one horizontal bus with vertical drops. Parallel
+ * links between the same two blocks get their own lane off that centre line.
  */
 export function routeHierarchyBus(source, target, options = {}) {
   const aBox = nodeBox(source, options.sourceRadius || 0, options.sourceBox);
   const bBox = nodeBox(target, options.targetRadius || 0, options.targetBox);
   const vertical = options.orientation !== 'left' && options.orientation !== 'right';
-  const { a, b } = facingPorts(aBox, bBox, vertical);
+  const lane = laneShift(options);
+  let { a, b } = facingPorts(aBox, bBox, vertical);
+  if (lane) {
+    a = shiftPortAlongSide(aBox, a, lane);
+    b = shiftPortAlongSide(bBox, b, lane);
+  }
   const aStub = stubFrom(a);
   const bStub = stubFrom(b);
   if (vertical) {
-    const busY = channelY(aBox, bBox, aStub, bStub);
+    let busY = channelY(aBox, bBox, aStub, bStub);
+    if (lane) {
+      const edges = aStub.y <= bStub.y ? [aBox.y + aBox.h, bBox.y] : [bBox.y + bBox.h, aBox.y];
+      busY = nudgeChannel(busY, lane, edges[0], edges[1]);
+    }
     return simplify([a, aStub, { x: aStub.x, y: busY }, { x: bStub.x, y: busY }, bStub, b]);
   }
-  const busX = channelX(aBox, bBox, aStub, bStub);
+  let busX = channelX(aBox, bBox, aStub, bStub);
+  if (lane) {
+    const edges = aStub.x <= bStub.x ? [aBox.x + aBox.w, bBox.x] : [bBox.x + bBox.w, aBox.x];
+    busX = nudgeChannel(busX, lane, edges[0], edges[1]);
+  }
   return simplify([a, aStub, { x: busX, y: aStub.y }, { x: busX, y: bStub.y }, bStub, b]);
 }
 
@@ -188,18 +228,31 @@ export function routeOrthogonal(source, target, options = {}) {
     if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
     return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
   }
-  const a = rectPort(aBox, boxCenter(bBox));
-  const b = rectPort(bBox, boxCenter(aBox));
+  const lane = laneShift(options);
+  let a = rectPort(aBox, boxCenter(bBox));
+  let b = rectPort(bBox, boxCenter(aBox));
+  if (lane) {
+    a = shiftPortAlongSide(aBox, a, lane);
+    b = shiftPortAlongSide(bBox, b, lane);
+  }
   const aStub = stubFrom(a);
   const bStub = stubFrom(b);
   const aVert = a.side === 'n' || a.side === 's';
   const bVert = b.side === 'n' || b.side === 's';
   if (aVert && bVert) {
-    const midY = channelY(aBox, bBox, aStub, bStub);
+    let midY = channelY(aBox, bBox, aStub, bStub);
+    if (lane) {
+      const edges = aStub.y <= bStub.y ? [aBox.y + aBox.h, bBox.y] : [bBox.y + bBox.h, aBox.y];
+      midY = nudgeChannel(midY, lane, edges[0], edges[1]);
+    }
     return simplify([a, aStub, { x: aStub.x, y: midY }, { x: bStub.x, y: midY }, bStub, b]);
   }
   if (!aVert && !bVert) {
-    const midX = channelX(aBox, bBox, aStub, bStub);
+    let midX = channelX(aBox, bBox, aStub, bStub);
+    if (lane) {
+      const edges = aStub.x <= bStub.x ? [aBox.x + aBox.w, bBox.x] : [bBox.x + bBox.w, aBox.x];
+      midX = nudgeChannel(midX, lane, edges[0], edges[1]);
+    }
     return simplify([a, aStub, { x: midX, y: aStub.y }, { x: midX, y: bStub.y }, bStub, b]);
   }
   if (aVert) return simplify([a, aStub, { x: aStub.x, y: bStub.y }, bStub, b]);

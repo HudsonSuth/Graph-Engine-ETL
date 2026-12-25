@@ -1583,8 +1583,24 @@ function applyLabelPlan() {
     nestedBoxes = containerMemberBoxes(containerUiApi(), routeNodes);
   }
   const obstacleBoxes = routingObstacles(lod, nestedOn, routeNodes);
-  const routeOptsFor = (a, s, t, RA, RB) => {
-    const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: obstacleBoxes, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
+  // Links between the same pair of blocks get separate parallel lanes so they do not overlap.
+  const parallelLanes = new Map();
+  {
+    const pairs = new Map();
+    graph.forEachEdge((e, _a, s, t) => {
+      if (s === t || renderer.getEdgeState(e).isHidden) return;
+      const key = s < t ? `${s}\u0000${t}` : `${t}\u0000${s}`;
+      if (!pairs.has(key)) pairs.set(key, []);
+      pairs.get(key).push(e);
+    });
+    for (const group of pairs.values()) {
+      if (group.length < 2) continue;
+      group.forEach((e, i) => parallelLanes.set(e, { lane: i - (group.length - 1) / 2, rank: i }));
+    }
+  }
+  const routeOptsFor = (a, s, t, RA, RB, e) => {
+    const parallel = parallelLanes.get(e);
+    const routeOpts = { routing: S.layout.routing || 'auto', layoutKind: S.layout.kind, orientation: S.layout.orientation, sourceRadius: Math.max(RA.block.w, RA.block.h) / 2, targetRadius: Math.max(RB.block.w, RB.block.h) / 2, sourceBox: RA.block, targetBox: RB.block, obstacles: obstacleBoxes, sourceId: s, targetId: t, edgeType: a.item?.type || a.edgeType || '', lane: parallel?.lane ?? 0, laneRank: parallel?.rank ?? 0, center: S.layout.kind === 'circular' ? { x: routeNodes.reduce((sum, n) => sum + n.x, 0) / Math.max(1, routeNodes.length), y: routeNodes.reduce((sum, n) => sum + n.y, 0) / Math.max(1, routeNodes.length) } : null };
     if (nestedOn) {
       routeOpts.forest = nestedForest;
       routeOpts.boxes = nestedBoxes;
@@ -1599,7 +1615,7 @@ function applyLabelPlan() {
       if (!lod.drawConnectors || renderer.getEdgeState(e).isHidden || bundled?.get(e)) return;
       const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t);
       if (!A || !B || !RA || !RB) return;
-      nestedRequests.push({ id: e, source: { x: RA.x, y: RA.y }, target: { x: RB.x, y: RB.y }, options: routeOptsFor(a, s, t, RA, RB) });
+      nestedRequests.push({ id: e, source: { x: RA.x, y: RA.y }, target: { x: RB.x, y: RB.y }, options: routeOptsFor(a, s, t, RA, RB, e) });
     });
     const routedList = routeNestedEdges(nestedRequests, { boxes: nestedBoxes });
     nestedRequests.forEach((request, i) => nestedRoutes.set(request.id, routedList[i]));
@@ -1610,7 +1626,7 @@ function applyLabelPlan() {
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
     let points = bundled?.get(e);
     if (!points) {
-      const routeOpts = routeOptsFor(a, s, t, RA, RB);
+      const routeOpts = routeOptsFor(a, s, t, RA, RB, e);
       const batchRoute = nestedOn ? nestedRoutes.get(e) : null;
       const routed = batchRoute
         || (nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts));

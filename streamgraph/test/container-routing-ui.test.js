@@ -27,7 +27,7 @@ before(async () => {
     ['e4', 'b1', 'a1'], ['e5', 'b2', 'a3'], ['e6', 'c2', 'b1'],
     ['e7', 'a1', 'a2'], ['e8', 'a1', 'a3'],
     ['e9', 'a1', 'c2'], ['e10', 'a1', 'c3'], ['e11', 'a2', 'c2'],
-    ['e12', 'b1', 'b1'],
+    ['e12', 'b1', 'b1'], ['e13', 'a2', 'c1'], ['e14', 'a2', 'c1'],
   ];
   for (const [id, fromId, toId] of links) producer.push('link.upsert', { id, type: 'REF', fromId, toId, properties: {} });
   await producer.flush();
@@ -52,7 +52,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
   page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
   await page.goto(`http://127.0.0.1:${app.port}/explore?nested=1`);
   await page.waitForSelector('body[data-ready="1"]', { timeout: 60000 });
-  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 12, null, { timeout: 30000 });
+  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 14, null, { timeout: 30000 });
   const before = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
   await page.evaluate(() => {
     const X = window.__explore;
@@ -62,7 +62,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
     X.runLayout({ full: true });
   });
   await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, before, { timeout: 30000 });
-  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 12 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 14 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
   await page.waitForTimeout(3000);
 
   const report = await page.evaluate(() => {
@@ -158,7 +158,29 @@ test('nested links spread node and container ports in the live view', { skip, ti
         if (p.x < boxB.x - 1.5 || p.x > boxB.x + boxB.w + 1.5 || p.y < boxB.y - 1.5 || p.y > boxB.y + boxB.h + 1.5) failures.push('self-loop leaves container B');
       }
     }
-    return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, routes: plan.length };
+    // Parallel links between the same two blocks draw on separate lanes.
+    const sharedLength = (a, b) => {
+      let total = 0;
+      const segs = pts => pts.slice(1).map((q, i) => [pts[i], q]);
+      for (const [p, q] of segs(a)) for (const [u, v] of segs(b)) {
+        const aH = Math.abs(p.y - q.y) < 1e-4, bH = Math.abs(u.y - v.y) < 1e-4;
+        if (aH !== bH) continue;
+        if (aH && Math.abs(p.y - u.y) <= 0.5) {
+          const overlap = Math.min(Math.max(p.x, q.x), Math.max(u.x, v.x)) - Math.max(Math.min(p.x, q.x), Math.min(u.x, v.x));
+          if (overlap > 0.5) total += overlap;
+        } else if (!aH && Math.abs(p.x - u.x) <= 0.5) {
+          const overlap = Math.min(Math.max(p.y, q.y), Math.max(u.y, v.y)) - Math.max(Math.min(p.y, q.y), Math.min(u.y, v.y));
+          if (overlap > 0.5) total += overlap;
+        }
+      }
+      return total;
+    };
+    const parallel = plan.filter(e => (e.source === 'a2' && e.target === 'c1') || (e.source === 'c1' && e.target === 'a2'));
+    for (let i = 0; i < parallel.length; i++) for (let j = i + 1; j < parallel.length; j++) {
+      const overlap = sharedLength(parallel[i].points, parallel[j].points);
+      if (overlap > 0.5) failures.push(`${parallel[i].id} and ${parallel[j].id} share ${overlap.toFixed(1)}px of drawn line`);
+    }
+    return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, parallel: parallel.length, routes: plan.length };
   });
   // With nested layout off the ordinary router still draws a clean self loop.
   const plainRuns = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
@@ -168,7 +190,7 @@ test('nested links spread node and container ports in the live view', { skip, ti
     X.runLayout({ full: true });
   });
   await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, plainRuns, { timeout: 30000 });
-  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 12, null, { timeout: 20000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 14, null, { timeout: 20000 });
   await page.waitForTimeout(2000);
   const plainLoop = await page.evaluate(() => {
     const X = window.__explore;
@@ -196,7 +218,8 @@ test('nested links spread node and container ports in the live view', { skip, ti
   assert.deepEqual(errors, []);
   assert.deepEqual(report.failures, []);
   assert.deepEqual(plainLoop.failures, []);
-  assert.equal(report.routes, 12);
+  assert.equal(report.routes, 14);
+  assert.equal(report.parallel, 3);
   assert.equal(report.a1Edges, 5);
   assert.ok(report.sharedSide >= 3, `a1 links share a side and spread: ${JSON.stringify(report.a1Sides)}`);
 });
