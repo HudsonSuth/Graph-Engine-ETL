@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { buildContainmentForest, containerBoxes } from '../explore/shared/container-nodes.js';
 import { nestedLayout } from '../explore/shared/nested-layout.js';
 import { routeIsOrthogonal, routeEdge } from '../explore/shared/routing.js';
-import { routeNestedEdge } from '../explore/shared/nested-layout.js';
-import { planContainerRoute, routeContainerEdge, segmentCrossesBoxInterior } from '../explore/shared/container-routing.js';
+import { routeNestedEdge, routeNestedEdges } from '../explore/shared/nested-layout.js';
+import { PORT_GAP, assignContainerPorts, planContainerRoute, routeContainerEdge, segmentCrossesBoxInterior } from '../explore/shared/container-routing.js';
 
 const EPS = 1e-4;
 const node = (id, parent) => ({ id, type: 'X', label: id, properties: parent ? { parent } : {} });
@@ -306,6 +306,60 @@ test('non-orthogonal routing choices and missing containers fall back to the ord
   assert.deepEqual(routeContainerEdge(source, target, { ...options, routing: 'auto', layoutKind: 'hierarchy' }).length >= 2, true);
   // The wrong test implementation is ignored through the public router too.
   assert.deepEqual(routeNestedEdge(source, target, { ...options, routing: 'orthogonal', layoutKind: 'hierarchy', wrong: true }), routeEdge(source, target, { ...options, routing: 'orthogonal', layoutKind: 'hierarchy' }));
+  // Batched routing keeps the same fallbacks per edge.
+  const batch = routeNestedEdges([
+    { source, target, options: { ...options, routing: 'straight', layoutKind: 'force' } },
+    { source: center(BLOCKS.a1), target: center(BLOCKS.a3), options: { ...options, sourceId: 'a1', targetId: 'a3', sourceBox: BLOCKS.a1, targetBox: BLOCKS.a3, routing: 'auto', layoutKind: 'hierarchy' } },
+  ], { boxes: BOXES });
+  assert.deepEqual(batch[0], straight);
+  assert.equal(batch[1].length >= 2, true, 'batched clear siblings still route');
+});
+
+test('edges that share a child or target spread onto separate boundary ports in one batch', () => {
+  const request = (sourceId, targetId) => ({
+    source: center(BLOCKS[sourceId]),
+    target: center(BLOCKS[targetId]),
+    options: {
+      forest: FOREST, boxes: BOXES, obstacles: OBSTACLES, sourceId, targetId,
+      sourceBox: BLOCKS[sourceId], targetBox: BLOCKS[targetId], routing: 'auto', layoutKind: 'hierarchy',
+    },
+  });
+  const pairs = [['a1', 'd1'], ['a1', 'e1'], ['a2', 'e1']];
+  const routes = routeNestedEdges(pairs.map(([s, t]) => request(s, t)), { boxes: BOXES });
+  assert.equal(routes.length, 3);
+  routes.forEach((points, i) => assertOrthogonal(points, `${pairs[i][0]}->${pairs[i][1]}`));
+  assertClear(routes[0], [{ id: 'E', ...boxOf('E') }], 'a1->d1', 1);
+  assertClear(routes[1], [{ id: 'D', ...boxOf('D') }], 'a1->e1', 1);
+  assertClear(routes[2], [{ id: 'D', ...boxOf('D') }], 'a2->e1', 1);
+  const portOn = (points, box, side) => {
+    const hits = points.filter(p => onBoundary(p, box) && (side === 'e' ? Math.abs(p.x - (box.x + box.w)) < 1e-4 : Math.abs(p.x - box.x) < 1e-4));
+    assert.equal(hits.length, 1, `one ${side} port on ${box.id}: ${JSON.stringify(points)}`);
+    return hits[0];
+  };
+  // Two edges from a1 leave A through separate ports centred on a1; a2 keeps its own line.
+  const a1Ports = [portOn(routes[0], boxOf('A'), 'e'), portOn(routes[1], boxOf('A'), 'e')];
+  const a1Ys = a1Ports.map(p => p.y).sort((a, b) => a - b);
+  assert.ok(a1Ys[1] - a1Ys[0] >= PORT_GAP - 1e-6, `a1 outgoing edges use distinct A ports: ${JSON.stringify(a1Ys)}`);
+  assert.ok(Math.abs((a1Ys[0] + a1Ys[1]) / 2 - center(BLOCKS.a1).y) < 1e-6, 'a1 ports stay centred on a1');
+  const a2Port = portOn(routes[2], boxOf('A'), 'e');
+  assert.ok(Math.abs(a2Port.y - center(BLOCKS.a2).y) < 1e-6, 'a2 keeps its own port line');
+  // Two edges into e1 enter E through separate ports centred on e1.
+  const ePorts = [portOn(routes[1], boxOf('E'), 'w'), portOn(routes[2], boxOf('E'), 'w')];
+  assert.ok(Math.abs(ePorts[0].y - ePorts[1].y) >= PORT_GAP - 1e-6, `edges into e1 use distinct E ports: ${JSON.stringify(ePorts)}`);
+  assert.ok(Math.abs((ePorts[0].y + ePorts[1].y) / 2 - center(BLOCKS.e1).y) < 1e-6, 'E ports stay centred on e1');
+});
+
+test('crowded sibling ports stay inside the side bounds and clear of the caption strip', () => {
+  const box = boxOf('A');
+  const plans = Array.from({ length: 6 }, () => ({ ports: [{ id: 'A', x: box.x, y: 22, side: 'w' }] }));
+  const overrides = assignContainerPorts(plans, BOXES, PORT_GAP);
+  const ys = overrides.map(map => map.get('A')?.y);
+  assert.equal(ys.every(Number.isFinite), true, `every crowded port moved: ${JSON.stringify(ys)}`);
+  const sorted = [...ys].sort((a, b) => a - b);
+  const inset = Math.min(24, box.h / 4);
+  assert.ok(sorted[0] >= box.y + inset - 1e-6, `first port clears the caption: ${sorted[0]}`);
+  assert.ok(sorted[sorted.length - 1] <= box.y + box.h - inset + 1e-6, 'last port stays above the bottom edge');
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i] - sorted[i - 1] >= PORT_GAP - 1e-6, `ports stay ${PORT_GAP}px apart: ${JSON.stringify(sorted)}`);
 });
 
 test('generated nested layouts route every child-to-child pair orthogonally and clear of other boxes', () => {

@@ -17,6 +17,7 @@ const WRONG = typeof process !== 'undefined' && process.env?.CONTAINER_ROUTING_I
 const EPS = 1e-6;
 const STUB = 9; // length of the straight segment off a block or through a container boundary
 const CLEARANCE = 5; // minimum gap kept from blocks and boxes
+export const PORT_GAP = 10; // minimum gap between boundary ports shared by sibling edges
 const TURN_COST = 28; // extra cost of a bend, so routes prefer fewer corners
 const WINDOW_MARGIN = 72;
 const MAX_SOLIDS = 96;
@@ -83,13 +84,95 @@ function chooseSide(box, toward) {
  * Port on a container side, aligned with the edge that uses it so one child's edge exits
  * where that child sits. Clamped away from the corners so connectors never cut a corner.
  */
-function containerPort(box, side, align) {
+function portInsets(box) {
   // Keep ports clear of the corners and of the caption strip at the top of the box.
+  return { x: Math.min(14, box.w / 4), y: Math.min(24, box.h / 4) };
+}
+
+function containerPort(box, side, align) {
   const insetX = Math.min(14, box.w / 4), insetY = Math.min(24, box.h / 4);
   if (side === 'n' || side === 's') {
     return { x: clamp(align.x, box.x + insetX, boxRight(box) - insetX), y: side === 'n' ? box.y : boxBottom(box), side };
   }
   return { x: side === 'w' ? box.x : boxRight(box), y: clamp(align.y, box.y + insetY, boxBottom(box) - insetY), side };
+}
+
+/**
+ * Place n ports on one side, near the positions each edge asked for, at least `gap` apart
+ * and inside [lo, hi] (corner and caption insets). PAVA on shifted coordinates gives the
+ * closest ordered placement; the whole set then shifts back inside the bounds.
+ */
+function spreadCoordinates(desired, gap, lo, hi) {
+  const n = desired.length;
+  if (!n) return [];
+  if (n === 1) return [clamp(desired[0], lo, hi)];
+  const width = Math.max(0, hi - lo);
+  let step = gap;
+  if ((n - 1) * step > width) step = width / (n - 1);
+  if (!(step > 0)) return desired.map(() => clamp(desired[0], lo, hi));
+  const targets = desired.map((v, i) => v - i * step);
+  const means = [], counts = [];
+  for (let i = 0; i < n; i++) {
+    let sum = targets[i], count = 1;
+    while (means.length && means[means.length - 1] > sum / count) {
+      const prevCount = counts.pop(), prevMean = means.pop();
+      sum += prevMean * prevCount;
+      count += prevCount;
+    }
+    means.push(sum / count);
+    counts.push(count);
+  }
+  const pos = [];
+  for (let b = 0; b < means.length; b++) for (let k = 0; k < counts[b]; k++) pos.push(means[b]);
+  for (let i = 0; i < n; i++) pos[i] += i * step;
+  const low = pos[0], high = pos[n - 1];
+  let shift = 0;
+  if (low < lo) shift = lo - low;
+  else if (high > hi) shift = hi - high;
+  return pos.map(v => clamp(v + shift, lo, hi));
+}
+
+/**
+ * Coordinate boundary ports so sibling edges sharing a container side keep separate
+ * ports. Every plan is planned on its own first; ports that land on the same side are
+ * grouped here, nudged apart around the point each edge wanted, and returned as per-plan
+ * override maps keyed by container id. Plans whose ports did not move get an empty map.
+ */
+export function assignContainerPorts(plans = [], boxes = [], gap = PORT_GAP) {
+  const boxById = new Map((boxes instanceof Map ? [...boxes.values()] : boxes).filter(isBox).map(box => [box.id, box]));
+  const groups = new Map();
+  plans.forEach((plan, pi) => {
+    if (!plan || plan.direct || !Array.isArray(plan.ports)) return;
+    for (const port of plan.ports) {
+      const box = boxById.get(port.id);
+      if (!box || !['n', 's', 'e', 'w'].includes(port.side)) continue;
+      const item = { pi, id: port.id, side: port.side, x: port.x, y: port.y };
+      item.desired = port.side === 'n' || port.side === 's' ? port.x : port.y;
+      if (!Number.isFinite(item.desired)) continue;
+      const key = `${port.id}\u0000${port.side}`;
+      if (!groups.has(key)) groups.set(key, { box, side: port.side, items: [] });
+      groups.get(key).items.push(item);
+    }
+  });
+  const overrides = plans.map(() => new Map());
+  for (const group of groups.values()) {
+    const { box, side, items } = group;
+    if (items.length < 2) continue;
+    const alongX = side === 'n' || side === 's';
+    items.sort((a, b) => a.desired - b.desired || a.pi - b.pi || (alongX ? a.y - b.y : a.x - b.x));
+    const inset = portInsets(box);
+    const lo = alongX ? box.x + inset.x : box.y + inset.y;
+    const hi = alongX ? boxRight(box) - inset.x : boxBottom(box) - inset.y;
+    const positions = spreadCoordinates(items.map(item => item.desired), gap, lo, hi);
+    items.forEach((item, i) => {
+      const next = positions[i];
+      if (Math.abs(next - item.desired) < 0.01) return;
+      const override = overrides[item.pi].get(item.id) || { x: item.x, y: item.y, side };
+      if (alongX) override.x = next; else override.y = next;
+      overrides[item.pi].set(item.id, override);
+    });
+  }
+  return overrides;
 }
 
 function dedupe(points) {
@@ -388,6 +471,12 @@ export function planContainerRoute(source, target, options = {}) {
   const boxes = (options.boxes instanceof Map ? [...options.boxes.values()] : (options.boxes || [])).filter(isBox);
   if (!boxes.length) return null;
   const obstacles = (options.obstacles || []).filter(isBox);
+  const overrideMap = options.portOverrides instanceof Map ? options.portOverrides : null;
+  const overrideFor = id => {
+    const port = overrideMap?.get(id);
+    if (!port || !Number.isFinite(port.x) || !Number.isFinite(port.y) || !['n', 's', 'e', 'w'].includes(port.side)) return null;
+    return port;
+  };
 
   const byId = new Map(boxes.map(box => [box.id, box]));
   const chainFor = id => {
@@ -427,7 +516,8 @@ export function planContainerRoute(source, target, options = {}) {
 
   let align = srcCenter;
   const exitPorts = exits.map(box => {
-    const port = containerPort(box, chooseSide(box, tgtCenter), align);
+    const override = overrideFor(box.id);
+    const port = override ? { x: override.x, y: override.y, side: override.side } : containerPort(box, chooseSide(box, tgtCenter), align);
     align = { x: port.x, y: port.y };
     return { ...port, box };
   });
@@ -435,6 +525,8 @@ export function planContainerRoute(source, target, options = {}) {
   // aligned from the target outward, so the last outside leg and the inside leg line up.
   let back = exitPorts.length ? { x: exitPorts[exitPorts.length - 1].x, y: exitPorts[exitPorts.length - 1].y } : srcCenter;
   const enterSides = enters.map(box => {
+    const override = overrideFor(box.id);
+    if (override) { back = { x: override.x, y: override.y }; return { box, side: override.side }; }
     const port = containerPort(box, chooseSide(box, back), back);
     back = { x: port.x, y: port.y };
     return { box, side: port.side };
@@ -443,7 +535,8 @@ export function planContainerRoute(source, target, options = {}) {
   const enterReversed = [];
   for (let i = enterSides.length - 1; i >= 0; i--) {
     const { box, side } = enterSides[i];
-    const port = containerPort(box, side, alignEnter);
+    const override = overrideFor(box.id);
+    const port = override ? { x: override.x, y: override.y, side } : containerPort(box, side, alignEnter);
     alignEnter = { x: port.x, y: port.y };
     enterReversed.push({ ...port, box });
   }
