@@ -139,7 +139,7 @@ function linkEnds(link) {
  * outside node become one meta-edge. Directed links keep their direction.
  * A wrong build drops the combined count.
  */
-export function buildMetaEdges(links = [], groups = [], { wrong = WRONG } = {}) {
+export function buildMetaEdges(links = [], groups = [], { wrong = WRONG, prefix = META_EDGE_PREFIX } = {}) {
   const membership = membershipMap(groups);
   const hiddenMembers = new Set(membership.keys());
   const buckets = new Map();
@@ -168,7 +168,7 @@ export function buildMetaEdges(links = [], groups = [], { wrong = WRONG } = {}) 
     if (!bucket) {
       const ends = directed ? [mappedS, mappedT] : [mappedS, mappedT].sort();
       bucket = {
-        id: `${META_EDGE_PREFIX}${key}`,
+        id: `${prefix}${key}`,
         source: ends[0],
         target: ends[1],
         directed,
