@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { computeLayout } from '../explore/shared/layouts.js';
 import {
   nestedContainmentReport, nestedLayout, nestedLayoutOptions, routeHitsContainerPort,
-  routeNestedEdge,
+  routeNestedEdge, routingObstacles,
 } from '../explore/shared/nested-layout.js';
 import { buildContainmentForest, crossingLinks } from '../explore/shared/container-nodes.js';
 import { insertCrossingHops, routeIsOrthogonal } from '../explore/shared/routing.js';
@@ -146,4 +146,12 @@ test('computeLayout with nested on uses the nested placement', () => {
   const report = nestedContainmentReport(graph.nodes, graph.links, pos);
   assert.equal(report.outside.length, 0);
   assert.equal(report.siblingOverlaps.length, 0);
+});
+
+test('nested routing keeps block obstacles when generic LOD skips them', () => {
+  const blocks = [{ x: 0, y: 0, w: 20, h: 10 }, { x: 40, y: 0, w: 20, h: 10 }];
+  const routeNodes = blocks.map((block, i) => ({ id: 'n' + i, x: block.x, y: block.y, block }));
+  assert.deepEqual(routingObstacles({ obstacleRouting: true }, false, routeNodes), blocks);
+  assert.deepEqual(routingObstacles({ obstacleRouting: false }, false, routeNodes), []);
+  assert.deepEqual(routingObstacles({ obstacleRouting: false }, true, routeNodes), blocks, 'nested routes keep sibling blocks on large graphs');
 });

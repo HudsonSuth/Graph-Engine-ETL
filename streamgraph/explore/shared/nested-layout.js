@@ -615,17 +615,29 @@ export function routeNestedEdges(requests = [], shared = {}) {
     const current = containerPlans[i] || plan;
     const nodeOverride = nodeOverrides[i];
     if (nodeOverride && (nodeOverride.source || nodeOverride.target)) {
+      const basePorts = current.nodePorts || null;
       const moved = planContainerRoute(source, target, {
         ...options,
         boxes: options.boxes ?? boxes,
         wrong: options.wrong ?? WRONG,
         portOverrides: containerOverrides[i],
-        nodePorts: nodeOverride,
+        nodePorts: {
+          source: nodeOverride.source || basePorts?.source || null,
+          target: nodeOverride.target || basePorts?.target || null,
+        },
       });
       if (moved) return moved.points;
     }
     return current.points;
   });
+}
+
+/**
+ * Block boxes the router must keep clear of. Nested links always need sibling blocks even
+ * on large graphs where generic LOD skips obstacle checks to save work.
+ */
+export function routingObstacles(lod, nested, routeNodes = []) {
+  return lod?.obstacleRouting || nested ? routeNodes.map(node => node.block) : [];
 }
 
 export function routeHitsContainerPort(points, boxes, slack = 2) {

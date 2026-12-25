@@ -1,0 +1,153 @@
+// Live Explore view: batched nested routes keep clean container and node ports, including
+// links that stay inside one container.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../explore/server/app.js';
+import { startCombined } from '../explore/combined.js';
+
+const exe = process.env.CHROME_PATH || ['/usr/local/bin/google-chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:/Program Files/Google/Chrome/Application/chrome.exe', 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
+const skip = exe ? false : 'no Chrome/Chromium found (set CHROME_PATH)';
+
+let app, dir, browser;
+
+before(async () => {
+  if (skip) return;
+  dir = mkdtempSync(join(tmpdir(), 'sg-container-routing-'));
+  app = await startCombined({ port: 0, dataDir: dir, log: null, config: loadConfig(join(dir, 'none.json')) });
+  const producer = app.ex.producer('external');
+  for (const id of ['A', 'B', 'C']) producer.push('node.upsert', { id, type: 'Group', label: `Group ${id}`, properties: {} });
+  for (const g of ['A', 'B', 'C']) for (const n of [1, 2, 3]) {
+    producer.push('node.upsert', { id: `${g.toLowerCase()}${n}`, type: 'Item', label: `${g}${n}`, properties: { parent: g } });
+  }
+  const links = [
+    ['e1', 'a1', 'c1'], ['e2', 'a2', 'c1'], ['e3', 'a3', 'c2'],
+    ['e4', 'b1', 'a1'], ['e5', 'b2', 'a3'], ['e6', 'c2', 'b1'],
+    ['e7', 'a1', 'a2'], ['e8', 'a1', 'a3'],
+    ['e9', 'a1', 'c2'], ['e10', 'a1', 'c3'], ['e11', 'a2', 'c2'],
+  ];
+  for (const [id, fromId, toId] of links) producer.push('link.upsert', { id, type: 'REF', fromId, toId, properties: {} });
+  await producer.flush();
+  const { chromium } = await import('playwright-core');
+  browser = await chromium.launch({ executablePath: exe, args: ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+});
+
+after(async () => {
+  await browser?.close();
+  await app?.close();
+  if (!dir) return;
+  for (let i = 0; i < 8; i++) {
+    try { rmSync(dir, { recursive: true, force: true }); return; }
+    catch { await new Promise(r => setTimeout(r, 250)); }
+  }
+});
+
+test('nested links spread node and container ports in the live view', { skip, timeout: 120000 }, async () => {
+  const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
+  await page.goto(`http://127.0.0.1:${app.port}/explore?nested=1`);
+  await page.waitForSelector('body[data-ready="1"]', { timeout: 60000 });
+  await page.waitForFunction(() => window.__explore?.graph?.order === 12 && window.__explore?.graph?.size === 11, null, { timeout: 30000 });
+  const before = await page.evaluate(() => window.__explore.S.metrics.layoutRuns);
+  await page.evaluate(() => {
+    const X = window.__explore;
+    X.S.layout.nested = true;
+    X.S.layout.nestedChild = 'grid';
+    X.S.layout.nestedContainer = 'grid';
+    X.runLayout({ full: true });
+  });
+  await page.waitForFunction(b => window.__explore.S.metrics.layoutRuns > b, before, { timeout: 30000 });
+  await page.waitForFunction(() => (window.__explore.S.connectorPlan?.length || 0) === 11 && (window.__explore.S.containerBoxes?.length || 0) >= 3, null, { timeout: 20000 });
+  await page.waitForTimeout(3000);
+
+  const report = await page.evaluate(() => {
+    const X = window.__explore;
+    const boxes = X.S.containerBoxes.map(b => ({ id: b.id, x: b.x, y: b.y, w: b.w, h: b.h }));
+    const plan = X.S.connectorPlan;
+    const detail = X.S.labelPlanDetail;
+    const blockOf = id => {
+      const rec = detail?.nodes?.get?.(id);
+      return rec?.block || rec?.box || null;
+    };
+    const groupOf = id => (/^[abc]\d$/.test(id) ? id[0].toUpperCase() : id);
+    const EPS = 0.01;
+    const onBoundary = (p, b, slack = 1.0) => {
+      if (!b) return false;
+      const inX = p.x >= b.x - slack && p.x <= b.x + b.w + slack;
+      const inY = p.y >= b.y - slack && p.y <= b.y + b.h + slack;
+      const d = Math.min(Math.abs(p.x - b.x), Math.abs(p.x - (b.x + b.w)), Math.abs(p.y - b.y), Math.abs(p.y - (b.y + b.h)));
+      return inX && inY && d <= slack;
+    };
+    const sideOf = (p, b, slack = 1.0) => {
+      const sides = [
+        ['n', Math.abs(p.y - b.y)], ['s', Math.abs(p.y - (b.y + b.h))],
+        ['w', Math.abs(p.x - b.x)], ['e', Math.abs(p.x - (b.x + b.w))],
+      ].sort((a, c) => a[1] - c[1]);
+      return sides[0][1] <= slack ? sides[0][0] : null;
+    };
+    const segHits = (p, q, b) => {
+      const left = b.x, right = b.x + b.w, top = b.y, bottom = b.y + b.h;
+      if (Math.abs(p.y - q.y) < 1e-6) {
+        if (!(p.y > top + EPS && p.y < bottom - EPS)) return false;
+        return Math.max(p.x, q.x) > left + EPS && Math.min(p.x, q.x) < right - EPS;
+      }
+      if (!(p.x > left + EPS && p.x < right - EPS)) return false;
+      return Math.max(p.y, q.y) > top + EPS && Math.min(p.y, q.y) < bottom - EPS;
+    };
+    const failures = [];
+    for (const edge of plan) {
+      const pts = edge.points;
+      const srcGroup = groupOf(edge.source), tgtGroup = groupOf(edge.target);
+      const srcBlock = blockOf(edge.source), tgtBlock = blockOf(edge.target);
+      if (!srcBlock || !tgtBlock) { failures.push(`${edge.id} missing node blocks`); continue; }
+      if (!onBoundary(pts[0], srcBlock)) failures.push(`${edge.id} first point not on ${edge.source} block`);
+      if (!onBoundary(pts[pts.length - 1], tgtBlock)) failures.push(`${edge.id} last point not on ${edge.target} block`);
+      for (let i = 1; i < pts.length; i++) {
+        const dx = Math.abs(pts[i].x - pts[i - 1].x), dy = Math.abs(pts[i].y - pts[i - 1].y);
+        if (dx > 0.75 && dy > 0.75) failures.push(`${edge.id} not orthogonal segment ${i}: ${dx.toFixed(2)} x ${dy.toFixed(2)}`);
+      }
+      for (const box of boxes) {
+        if (box.id === srcGroup || box.id === tgtGroup) continue;
+        for (let i = 1; i < pts.length; i++) if (segHits(pts[i - 1], pts[i], box)) failures.push(`${edge.id} crosses unrelated box ${box.id} at segment ${i}`);
+      }
+    }
+    // Every link leaving a1, same-container ones included, starts at its own point on the block.
+    const a1Block = blockOf('a1');
+    const a1Edges = plan.filter(e => e.source === 'a1');
+    const bySide = new Map();
+    for (const edge of a1Edges) {
+      const p = edge.points[0];
+      if (!onBoundary(p, a1Block)) failures.push(`${edge.id} start is off the a1 block`);
+      const side = sideOf(p, a1Block);
+      if (!side) continue;
+      const along = side === 'n' || side === 's' ? p.x : p.y;
+      if (!bySide.has(side)) bySide.set(side, []);
+      bySide.get(side).push({ id: edge.id, along });
+    }
+    let sharedSide = 0;
+    for (const [side, items] of bySide) {
+      if (items.length < 2) continue;
+      sharedSide = Math.max(sharedSide, items.length);
+      const coords = items.map(item => item.along).sort((a, b) => a - b);
+      for (let i = 1; i < coords.length; i++) if (coords[i] - coords[i - 1] < 4.5) failures.push(`a1 ${side} ports too close: ${JSON.stringify(coords)}`);
+    }
+    // Same-container links stay inside their own container box.
+    const boxA = boxes.find(b => b.id === 'A');
+    for (const edge of plan.filter(e => e.id === 'e7' || e.id === 'e8')) {
+      for (const p of edge.points) {
+        if (p.x < boxA.x - 1.5 || p.x > boxA.x + boxA.w + 1.5 || p.y < boxA.y - 1.5 || p.y > boxA.y + boxA.h + 1.5) failures.push(`${edge.id} leaves container A`);
+      }
+    }
+    return { failures, a1Edges: a1Edges.length, a1Sides: [...bySide.entries()].map(([side, items]) => ({ side, count: items.length })), sharedSide, routes: plan.length };
+  });
+  await page.close();
+  assert.deepEqual(errors, []);
+  assert.deepEqual(report.failures, []);
+  assert.equal(report.routes, 11);
+  assert.equal(report.a1Edges, 5);
+  assert.ok(report.sharedSide >= 3, `a1 links share a side and spread: ${JSON.stringify(report.a1Sides)}`);
+});
