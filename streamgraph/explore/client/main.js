@@ -25,7 +25,7 @@ import { listCommunities } from '../shared/supernodes.js';
 import { bindMotifs, findVisibleMotifs, highlightMotifType, renderSelectedMotifs, selectMotif, stepMotif } from './motifs-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
 import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
-import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort, shiftPortAlongSide } from '../shared/routing.js';
+import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort, portLaneSlide } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
 import { initialLayoutPlan } from './load-plan.js';
@@ -1545,18 +1545,14 @@ function blockSide(block, point, slack = 1.5) {
   const [side, gap] = dist.sort((a, b) => a[1] - b[1])[0];
   return gap <= slack ? side : null;
 }
-function projectRoute(points, sourceBlock, targetBlock, scale, keepEnds = false, lane = 0) {
-  const projected = points.map(p => renderer.framedGraphToViewport({ x: p.x / scale.sx, y: p.y / scale.sy }));
+function projectRoute(points, sourceBlock, targetBlock, scale, keepEnds = false, lane = 0, screenSpace = false) {
+  const projected = screenSpace ? points.map(p => ({ ...p })) : points.map(p => renderer.framedGraphToViewport({ x: p.x / scale.sx, y: p.y / scale.sy }));
   if (projected.length < 2) return projected;
   const first = projected[0], last = projected[projected.length - 1];
   // A parallel lane keeps its sideways offset where the connector meets the block: the snap
   // re-derives the facing port, so the lane offset is restored as a slide along that side.
-  const cdx = last.x - first.x, cdy = last.y - first.y, clen = Math.hypot(cdx, cdy) || 1;
-  const laneSlide = (block, port) => {
-    if (!lane) return port;
-    const tangential = port.side === 'n' || port.side === 's' ? -cdy / clen : cdx / clen;
-    return shiftPortAlongSide(block, port, lane * 8 * tangential);
-  };
+  const cdx = last.x - first.x, cdy = last.y - first.y;
+  const laneSlide = (block, port) => portLaneSlide(block, port, cdx, cdy, lane);
   const startSide = keepEnds ? blockSide(sourceBlock, first) : null;
   if (startSide) projected[0] = { ...first, side: startSide };
   else {
@@ -1687,9 +1683,14 @@ function applyLabelPlan() {
     if (!points) {
       const routeOpts = routeOptsFor(a, s, t, RA, RB, e);
       const batchRoute = nestedOn ? nestedRoutes.get(e) : null;
+      // A self-link is a small local shape, so it routes in current screen pixels off the
+      // block as drawn right now: world-space routes shrink with zoom and hide in the label.
+      const selfRoute = s === t && !batchRoute;
+      const from = selfRoute ? A : RA, to = selfRoute ? B : RB;
+      const shapeOpts = selfRoute ? { ...routeOpts, sourceBox: A.block, targetBox: B.block, sourceRadius: Math.max(A.block.w, A.block.h) / 2, targetRadius: Math.max(B.block.w, B.block.h) / 2 } : routeOpts;
       const routed = batchRoute
-        || (nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts));
-      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute || s === t, S.layout.kind === 'circular' ? 0 : (parallelLanes.get(e)?.lane ?? 0));
+        || (nestedOn ? routeNestedEdge({ x: from.x, y: from.y }, { x: to.x, y: to.y }, routeOpts) : routeEdge({ x: from.x, y: from.y }, { x: to.x, y: to.y }, shapeOpts));
+      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute || s === t, S.layout.kind === 'circular' ? 0 : (parallelLanes.get(e)?.lane ?? 0), selfRoute);
     }
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });

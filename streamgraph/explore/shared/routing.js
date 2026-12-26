@@ -154,6 +154,17 @@ export function shiftPortAlongSide(box, port, delta) {
   return { ...port, y: Math.min(box.y + box.h - insetY, Math.max(box.y + insetY, port.y + delta)) };
 }
 
+/** Restore a parallel lane's sideways offset on a snapped port. Re-deriving the facing port
+ * erases the lane offset, so it comes back as a slide along the block side: the tangential
+ * part of the lane shift, measured against the connector chord. Keeps lanes split at every
+ * zoom level while dragging or panning. */
+export function portLaneSlide(block, port, chordDx, chordDy, lane, gap = 8) {
+  if (!lane || !port?.side) return port;
+  const len = Math.hypot(chordDx, chordDy) || 1;
+  const tangential = port.side === 'n' || port.side === 's' ? -chordDy / len : chordDx / len;
+  return shiftPortAlongSide(block, port, lane * gap * tangential);
+}
+
 /** Move a bus channel sideways for a parallel link, keeping it between the two blocks. */
 function nudgeChannel(value, delta, edgeA, edgeB) {
   if (!delta) return value;
