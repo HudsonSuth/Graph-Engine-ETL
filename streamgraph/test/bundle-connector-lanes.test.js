@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bundledViewportPaths } from '../explore/shared/bundling.js';
-import { routeEdge, resolveRouting } from '../explore/shared/routing.js';
+import { routeEdge, resolveRouting, portLaneSlide } from '../explore/shared/routing.js';
 
 const center = box => ({ x: box.x + box.w / 2, y: box.y + box.h / 2 });
 
@@ -106,4 +106,31 @@ test('hyperbolic self-links loop off their block with auto routing', () => {
   }
   const gap = polylineDistance(first, second);
   assert.ok(gap > 1.5, `the two hyperbolic loops are ${gap.toFixed(2)}px apart`);
+});
+
+test('a lane port slides along its block side by the tangential lane offset', () => {
+  const block = { x: 100, y: 100, w: 60, h: 24 };
+  const north = { x: 130, y: 100, side: 'n' };
+  // A vertical chord: the whole lane offset is tangential to the north side.
+  const slid = portLaneSlide(block, north, 0, 40, 0.5);
+  assert.equal(slid.x, north.x - 4, 'lane +0.5 slides the port sideways by 4px');
+  assert.equal(slid.y, north.y, 'the slide stays on the side');
+  const other = portLaneSlide(block, north, 0, 40, -0.5);
+  assert.equal(other.x, north.x + 4, 'the opposite lane slides the other way');
+  // A horizontal chord on a north port: the lane offset is normal to the side, so no slide.
+  assert.deepEqual(portLaneSlide(block, north, 40, 0, 0.5), north, 'no tangential part means no slide');
+  // An east port with a rightward chord slides down (the chord normal points down in screen space).
+  const east = { x: 160, y: 112, side: 'e' };
+  const slidEast = portLaneSlide(block, east, 40, 0, 1);
+  assert.equal(slidEast.y, east.y + 8, 'east ports slide vertically');
+  assert.equal(slidEast.x, east.x, 'east ports keep their x');
+  assert.deepEqual(portLaneSlide(block, north, 0, 40, 0), north, 'lane 0 does not move the port');
+});
+
+test('a lane port never slides off its block side', () => {
+  const block = { x: 100, y: 100, w: 60, h: 24 };
+  const north = { x: 130, y: 100, side: 'n' };
+  const slid = portLaneSlide(block, north, 0, 40, 6);
+  assert.ok(slid.x >= block.x + 6 && slid.x <= block.x + block.w - 6, `the port stays inside the side: ${slid.x}`);
+  assert.notEqual(slid.x, north.x + 48, 'a huge lane is clamped, not pushed past the corner');
 });
