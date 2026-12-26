@@ -25,7 +25,7 @@ import { listCommunities } from '../shared/supernodes.js';
 import { bindMotifs, findVisibleMotifs, highlightMotifType, renderSelectedMotifs, selectMotif, stepMotif } from './motifs-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
 import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
-import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort } from '../shared/routing.js';
+import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort, shiftPortAlongSide } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
 import { bundledViewportPaths } from '../shared/bundling.js';
 import { initialLayoutPlan } from './load-plan.js';
@@ -1545,20 +1545,28 @@ function blockSide(block, point, slack = 1.5) {
   const [side, gap] = dist.sort((a, b) => a[1] - b[1])[0];
   return gap <= slack ? side : null;
 }
-function projectRoute(points, sourceBlock, targetBlock, scale, keepEnds = false) {
+function projectRoute(points, sourceBlock, targetBlock, scale, keepEnds = false, lane = 0) {
   const projected = points.map(p => renderer.framedGraphToViewport({ x: p.x / scale.sx, y: p.y / scale.sy }));
   if (projected.length < 2) return projected;
   const first = projected[0], last = projected[projected.length - 1];
+  // A parallel lane keeps its sideways offset where the connector meets the block: the snap
+  // re-derives the facing port, so the lane offset is restored as a slide along that side.
+  const cdx = last.x - first.x, cdy = last.y - first.y, clen = Math.hypot(cdx, cdy) || 1;
+  const laneSlide = (block, port) => {
+    if (!lane) return port;
+    const tangential = port.side === 'n' || port.side === 's' ? -cdy / clen : cdx / clen;
+    return shiftPortAlongSide(block, port, lane * 8 * tangential);
+  };
   const startSide = keepEnds ? blockSide(sourceBlock, first) : null;
   if (startSide) projected[0] = { ...first, side: startSide };
   else {
-    const start = rectPort(sourceBlock, projected[1] || projected[0]);
+    const start = laneSlide(sourceBlock, rectPort(sourceBlock, projected[1] || projected[0]));
     projected[0] = { ...first, x: start.x, y: start.y, side: start.side };
   }
   const endSide = keepEnds ? blockSide(targetBlock, last) : null;
   if (endSide) projected[projected.length - 1] = { ...last, side: endSide };
   else {
-    const end = rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]);
+    const end = laneSlide(targetBlock, rectPort(targetBlock, projected[projected.length - 2] || projected[projected.length - 1]));
     projected[projected.length - 1] = { ...last, x: end.x, y: end.y, side: end.side };
   }
   if (projected.length > 2 && S.layout.kind !== 'circular') {
@@ -1601,23 +1609,6 @@ function applyLabelPlan() {
   });
   const byId = new Map(nodes.map(n => [n.id, n]));
   const routeById = new Map(routeNodes.map(n => [n.id, n]));
-  const bundleInput = [];
-  if (S.layout.kind === 'bundle') {
-    graph.forEachEdge((e, a, s, t) => {
-      if (renderer.getEdgeState(e).isHidden) return;
-      const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
-      bundleInput.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, group: a.item?.type || a.edgeType || s });
-    });
-  }
-  const bundled = S.layout.kind === 'bundle' ? bundledViewportPaths(bundleInput) : null;
-  const nestedOn = !!S.layout.nested && !!S.containers?.on && !S.nestedWrong;
-  let nestedForest = null, nestedBoxes = [];
-  if (nestedOn) {
-    refreshContainers(containerUiApi());
-    nestedForest = S.containers.forest;
-    nestedBoxes = containerMemberBoxes(containerUiApi(), routeNodes);
-  }
-  const obstacleBoxes = routingObstacles(lod, nestedOn, routeNodes);
   // Links between the same pair of blocks get separate parallel lanes so they do not overlap.
   const parallelLanes = new Map();
   {
@@ -1633,6 +1624,24 @@ function applyLabelPlan() {
       group.forEach((e, i) => parallelLanes.set(e, { lane: i - (group.length - 1) / 2, rank: i }));
     }
   }
+  const bundleInput = [];
+  if (S.layout.kind === 'bundle') {
+    graph.forEachEdge((e, a, s, t) => {
+      if (renderer.getEdgeState(e).isHidden) return;
+      if (s === t) return; // self-links loop off their block through the normal router instead of collapsing into the bundle
+      const A = byId.get(s), B = byId.get(t); if (!A || !B) return;
+      bundleInput.push({ id: e, x1: A.x, y1: A.y, x2: B.x, y2: B.y, group: a.item?.type || a.edgeType || s, lane: parallelLanes.get(e)?.lane ?? 0 });
+    });
+  }
+  const bundled = S.layout.kind === 'bundle' ? bundledViewportPaths(bundleInput) : null;
+  const nestedOn = !!S.layout.nested && !!S.containers?.on && !S.nestedWrong;
+  let nestedForest = null, nestedBoxes = [];
+  if (nestedOn) {
+    refreshContainers(containerUiApi());
+    nestedForest = S.containers.forest;
+    nestedBoxes = containerMemberBoxes(containerUiApi(), routeNodes);
+  }
+  const obstacleBoxes = routingObstacles(lod, nestedOn, routeNodes);
   // Several self-links on one node each get their own loop off the block.
   const selfLoops = new Map();
   {
@@ -1680,7 +1689,7 @@ function applyLabelPlan() {
       const batchRoute = nestedOn ? nestedRoutes.get(e) : null;
       const routed = batchRoute
         || (nestedOn ? routeNestedEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts) : routeEdge({ x: RA.x, y: RA.y }, { x: RB.x, y: RB.y }, routeOpts));
-      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute || s === t);
+      points = projectRoute(routed, A.block, B.block, scale, !!batchRoute || s === t, S.layout.kind === 'circular' ? 0 : (parallelLanes.get(e)?.lane ?? 0));
     }
     const st = renderer.getEdgeState(e);
     connectors.push({ id: e, points, color: a.color, dashed: !!a.dashed, arrow: a.head === 'arrow' || a.head === 'both', width: (a.size || 1) * (st.isHighlighted || st.isPath ? 2 : 1), highlight: !!(st.isHighlighted || st.isPath) });
