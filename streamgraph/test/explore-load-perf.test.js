@@ -142,7 +142,11 @@ test('graph and map explore pages render without console errors', { skip: exe ? 
       return { page, errors, urls };
     };
     const graph = await open('/explore', 'body[data-ready="1"]');
-    assert.equal(await graph.page.locator('#canvas canvas').count(), 1);
+    // WebGL (sigma) uses one canvas. Auto may pick WebGPU, which adds a label overlay canvas.
+    const renderer = await graph.page.evaluate(() => document.body.dataset.renderer);
+    const canvases = await graph.page.locator('#canvas canvas').count();
+    if (renderer === 'webgpu') assert.equal(canvases, 2, 'WebGPU draws a GPU canvas and a label canvas');
+    else assert.equal(canvases, 1, `WebGL canvas count for renderer ${renderer}`);
     assert.equal(await graph.page.locator('#boot-status').isHidden(), true);
     for (const heavy of HEAVY) assert.equal(graph.urls.includes(heavy), false, heavy);
     assert.equal(graph.urls.includes('/explore/layout.worker.js'), false);
