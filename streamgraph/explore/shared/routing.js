@@ -145,7 +145,7 @@ function laneShift(options = {}) {
 }
 
 /** Slide a port along its block side, staying clear of the corners. */
-function shiftPortAlongSide(box, port, delta) {
+export function shiftPortAlongSide(box, port, delta) {
   if (!delta) return port;
   const insetX = Math.min(6, box.w / 4), insetY = Math.min(4, box.h / 4);
   if (port.side === 'n' || port.side === 's') {

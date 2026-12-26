@@ -92,7 +92,12 @@ function smooth(a) { const n = a.length / 2, o = Float64Array.from(a); for (let 
 /** Total drawn length of a set of polylines ("ink"); bundling moves edges together but lengthens each a little. */
 export function polylineLength(a) { let s = 0; for (let i = 1; i < a.length / 2; i++) s += Math.hypot(a[2 * i] - a[2 * i - 2], a[2 * i + 1] - a[2 * i - 1]); return s; }
 
-/** Bundle connectors for the normal drawing. A wrong build leaves every connector straight. */
+/** Sideways distance a parallel link slides off the shared chord (matches the orthogonal lane gap). */
+const LANE_GAP = 8;
+
+/** Bundle connectors for the normal drawing. A wrong build leaves every connector straight.
+ * Links between the same two blocks carry a lane number and slide sideways off the shared
+ * chord so both lines stay visible. */
 export function bundledViewportPaths(edges = []) {
   const wrong = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
   const paths = new Map();
@@ -126,7 +131,22 @@ export function bundledViewportPaths(edges = []) {
       ? { x: start.x + (hub.x - start.x) * 0.72, y: start.y + (hub.y - start.y) * 0.72 }
       : { x: end.x + (hub.x - end.x) * 0.72, y: end.y + (hub.y - end.y) * 0.72 };
     const bend = { x: (start.x + end.x) / 2 + (join.x - (start.x + end.x) / 2) * 0.85, y: (start.y + end.y) / 2 + (join.y - (start.y + end.y) / 2) * 0.85 };
-    paths.set(edge.id, [start, join, bend, end]);
+    const lane = Number.isFinite(edge.lane) ? edge.lane : 0;
+    if (lane) {
+      // Parallel links between the same two blocks fan into simple arcs, each on its own side
+      // of the chord, so the lanes can never braid or cross each other.
+      const dx = end.x - start.x, dy = end.y - start.y, len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len;
+      const off = lane * LANE_GAP;
+      const bow = off * 2.5;
+      paths.set(edge.id, [
+        { x: start.x + nx * off, y: start.y + ny * off },
+        { x: (start.x + end.x) / 2 + nx * (off + bow), y: (start.y + end.y) / 2 + ny * (off + bow) },
+        { x: end.x + nx * off, y: end.y + ny * off },
+      ]);
+    } else {
+      paths.set(edge.id, [start, join, bend, end]);
+    }
   }
   return paths;
 }
