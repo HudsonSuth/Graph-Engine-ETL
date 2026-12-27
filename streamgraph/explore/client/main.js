@@ -16,7 +16,7 @@ import { bindProjectionView, renderProjectionView, setProjectionOpen } from './p
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
 import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSupernodes, expandSupernode, groupSelection, isSupernode, renderCommunityList, supernodeDetails } from './supernodes-ui.js';
 import { bindContainerDetails, bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, isContainerSummary, moveContainerMembers, refreshContainers, syncContainerCollapseDrawing, toggleContainer } from './containers-ui.js';
-import { applySwimLaneLayout, bindSwimLanes, clampDraggedNode, currentLaneBands, drawSwimLanes, expandLane, isLaneSummary, syncSwimLaneControls, syncSwimLaneDrawing, toggleLane } from './swim-lanes-ui.js';
+import { applySwimLaneLayout, bindSwimLanes, clampDraggedNode, currentLaneBands, currentPoolBands, drawSwimLanes, drawSwimPools, expandLane, expandPool, isLaneSummary, isPoolSummary, syncSwimLaneControls, syncSwimLaneDrawing, toggleLane, togglePool } from './swim-lanes-ui.js';
 import { emptySwimLaneState, swimLaneStateFromUrl } from '../shared/swim-lanes.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
@@ -78,7 +78,7 @@ const S = {
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   containers: { on: true, collapsed: new Set(), snapshots: {}, originalLabels: {}, wrong: params.get('containerWrong') === '1', collapseWrong: params.get('containerCollapseWrong') === '1' }, containerHidden: new Set(),
   nestedWrong: params.get('nestedWrong') === '1',
-  swimLanes: { ...emptySwimLaneState(), ...swimLaneStateFromUrl(params), wrong: params.get('swimWrong') === '1' },
+  swimLanes: { ...emptySwimLaneState(), ...swimLaneStateFromUrl(params), wrong: params.get('swimWrong') === '1', poolWrong: params.get('swimPoolWrong') === '1' },
   swimLaneHidden: new Set(),
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
   eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
@@ -420,7 +420,7 @@ function wireRenderer(withSymbols) {
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
-  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isLaneSummary(node)) { if (expandLane(swimLaneApi(), node)) toast('Expanded swim lane'); } else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
+  renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isPoolSummary(node)) { if (expandPool(swimLaneApi(), node)) toast('Expanded pool'); } else if (isLaneSummary(node)) { if (expandLane(swimLaneApi(), node)) toast('Expanded swim lane'); } else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onSwimLaneStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
   const menuAt = ev => { ev?.original?.preventDefault?.(); ev?.preventSigmaDefault?.(); const r = $('main').getBoundingClientRect(); return [ev.original.clientX - r.left, ev.original.clientY - r.top]; };
@@ -486,6 +486,7 @@ function nodeHidden(id) {
   if (isContainerSummary(id) && S.containers?.on === false) return true;
   if (S.swimLaneHidden?.has(id)) return true; // member of a collapsed swim lane
   if (isLaneSummary(id) && !S.swimLanes?.on) return true;
+  if (isPoolSummary(id) && (!S.swimLanes?.on || !S.swimLanes?.poolsOn)) return true;
   if (S.scale?.hidden.has(id)) return true; // inside a collapsed / zoomed-out cluster bubble (SPEC §24.1)
   if (S.hiddenTypes.has(it.type)) return true;
   if (S.manualHidden?.has(id) || (S.core?.isolate && !S.core.isolate.has(id))) return true; // bulk hide / path isolate (SPEC §23)
@@ -973,9 +974,18 @@ function viewportPoint(event) {
   return { x: original.clientX - rect.left, y: original.clientY - rect.top };
 }
 function onSwimLaneStageClick(event) {
-  if (!S.swimLanes?.on || !S.swimLaneBands?.length) return false;
+  if (!S.swimLanes?.on) return false;
   const point = viewportPoint(event);
   if (!point) return false;
+  if (S.swimLanes.poolsOn && S.swimPoolBands?.length) {
+    const pool = S.swimPoolBands.find(item => point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h);
+    if (pool) {
+      const header = S.swimLanes.orientation === 'vertical' ? point.y <= pool.y + 28 : point.x <= pool.x + 36;
+      if (header) togglePool(swimLaneApi(), pool.key);
+      if (header) return true;
+    }
+  }
+  if (!S.swimLaneBands?.length) return false;
   const band = S.swimLaneBands.find(item => point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h);
   if (!band) return false;
   const header = point.y <= band.y + 26;
@@ -1837,14 +1847,29 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   const panel = S.style?.colors?.panel || '#FFFFFF';
   if (S.swimLanes?.on) {
     S.swimLaneBands = currentLaneBands(swimLaneApi());
-    drawSwimLanes(ctx, S.swimLaneBands, {
+    const collapsedPools = new Set(S.swimLanes.poolCollapsed || []);
+    const visibleLanes = S.swimLanes.poolsOn
+      ? S.swimLaneBands.filter(band => !collapsedPools.has(S.swimLanes.lanePool?.[band.key]))
+      : S.swimLaneBands;
+    drawSwimLanes(ctx, visibleLanes, {
       text: fg,
       panel,
       muted: S.style?.colors?.muted || '#5B6475',
       orientation: S.swimLanes.orientation || 'horizontal',
     });
+    if (S.swimLanes.poolsOn) {
+      S.swimPoolBands = currentPoolBands(swimLaneApi());
+      drawSwimPools(ctx, S.swimPoolBands, {
+        text: fg,
+        panel,
+        orientation: S.swimLanes.orientation || 'horizontal',
+      });
+    } else {
+      S.swimPoolBands = [];
+    }
   } else {
     S.swimLaneBands = [];
+    S.swimPoolBands = [];
   }
   if (S.containers?.on) {
     const containerApi = containerUiApi();
@@ -2298,6 +2323,10 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   setSwimLaneGroupBy: groupBy => { S.swimLanes.groupBy = groupBy || 'type'; S.swimLanes.order = []; if ($('#swimlanes-group')) $('#swimlanes-group').value = S.swimLanes.groupBy; if (S.swimLanes.on) applySwimLaneLayout(swimLaneApi(), { fit: true }); applyVisibility(); syncSwimLaneControls(swimLaneApi()); },
   collapseSwimLane: key => toggleLane(swimLaneApi(), key),
   swimLaneBands: () => S.swimLaneBands || [],
+  setSwimPools: on => { S.swimLanes.poolsOn = !!on; S.swimLanes.on = on ? true : S.swimLanes.on; if ($('#swimlanes-on')) $('#swimlanes-on').checked = !!S.swimLanes.on; if ($('#swim-pools-on')) $('#swim-pools-on').checked = !!on; if (S.swimLanes.on) applySwimLaneLayout(swimLaneApi(), { fit: true }); applyVisibility(); syncSwimLaneControls(swimLaneApi()); },
+  setSwimPoolBy: poolBy => { S.swimLanes.poolBy = poolBy || 'auto'; S.swimLanes.lanePool = {}; S.swimLanes.poolOrder = []; if ($('#swim-pool-by')) $('#swim-pool-by').value = S.swimLanes.poolBy; if (S.swimLanes.poolsOn) applySwimLaneLayout(swimLaneApi(), { fit: true }); syncSwimLaneControls(swimLaneApi()); },
+  collapseSwimPool: key => togglePool(swimLaneApi(), key),
+  swimPoolBands: () => S.swimPoolBands || [],
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),
