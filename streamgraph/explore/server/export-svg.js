@@ -52,27 +52,131 @@ function drawRegion(out, box, X, Y, {
   out.push(`<text class="nested-${kind}-label" x="${f(anchor.x)}" y="${f(anchor.y)}" font-size="12" font-weight="bold" fill="${THEMES[theme]?.text || THEMES.light.text}"${rotate}>${esc(caption)}</text>`);
 }
 
+function regionId(item) {
+  return item?.id || item?.key || null;
+}
+
+function collapsedPoolIds(drawing, pools) {
+  const ids = new Set((drawing?.pools?.collapsed || []).map(String));
+  for (const pool of pools) if (pool.collapsed) ids.add(String(regionId(pool)));
+  return ids;
+}
+
+function poolIdForLane(drawing, lane, pools) {
+  const key = regionId(lane);
+  if (key && drawing?.pools?.lanePool?.[key]) return drawing.pools.lanePool[key];
+  for (const pool of pools) {
+    const lanes = pool.laneIds || pool.lanes || [];
+    if (key && lanes.includes(key)) return regionId(pool);
+  }
+  return null;
+}
+
+function laneMembership(drawing) {
+  return drawing?.swimLanes?.membership || {};
+}
+
+function containerMembership(drawing) {
+  return drawing?.containers?.membership || {};
+}
+
+function enclosingLane(container, lanes, drawing) {
+  const membership = laneMembership(drawing);
+  const ids = [container.id, ...(container.memberIds || [])].filter(Boolean);
+  for (const id of ids) {
+    const laneId = membership[id];
+    const lane = lanes.find(entry => regionId(entry) === laneId);
+    if (lane) return lane;
+  }
+  const box = container.box;
+  if (!box) return null;
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  return lanes.find(lane => (
+    cx >= lane.box.x && cx <= lane.box.x + lane.box.w
+    && cy >= lane.box.y && cy <= lane.box.y + lane.box.h
+  )) || null;
+}
+
+function clampBoxInside(box, content, pad = 0) {
+  if (!box || !content) return box;
+  const inset = Math.max(0, pad);
+  const inner = {
+    x: content.x + inset,
+    y: content.y + inset,
+    w: Math.max(8, content.w - inset * 2),
+    h: Math.max(8, content.h - inset * 2),
+  };
+  const w = Math.min(box.w, inner.w);
+  const h = Math.min(box.h, inner.h);
+  const x = Math.min(Math.max(box.x, inner.x), inner.x + inner.w - w);
+  const y = Math.min(Math.max(box.y, inner.y), inner.y + inner.h - h);
+  return { x, y, w, h };
+}
+
+function laneContentRect(lane, orientation) {
+  return regionGeometry({
+    outer: lane.box,
+    orientation: orientation || 'horizontal',
+    collapsed: !!lane.collapsed,
+    kind: 'lane',
+    yUp: true,
+  }).contentRect;
+}
+
 function nestedRegions(drawing) {
-  if (!drawing || isWrongNestedExportImpl()) return { pools: [], lanes: [], containers: [] };
+  if (!drawing || isWrongNestedExportImpl()) return { pools: [], lanes: [], containers: [], hiddenLaneIds: new Set(), hiddenNodeIds: new Set() };
+  const orientation = drawing.swimLanes?.orientation === 'vertical' ? 'vertical' : 'horizontal';
   const pools = drawing.pools?.enabled || drawing.pools?.on
     ? (drawing.poolList || drawing.pools?.pools || []).map(pool => ({ ...pool, box: regionBox(pool) })).filter(pool => pool.box)
     : [];
-  const lanes = drawing.swimLanes?.enabled || drawing.swimLanes?.on
+  const allLanes = drawing.swimLanes?.enabled || drawing.swimLanes?.on
     ? (drawing.laneList || drawing.swimLanes?.lanes || []).map(lane => ({ ...lane, box: regionBox(lane) })).filter(lane => lane.box)
     : [];
-  const containers = drawing.containers?.on === false
+  const closedPools = collapsedPoolIds(drawing, pools);
+  const hiddenLaneIds = new Set();
+  const lanes = allLanes.filter(lane => {
+    const poolId = poolIdForLane(drawing, lane, pools);
+    if (poolId && closedPools.has(String(poolId))) {
+      hiddenLaneIds.add(String(regionId(lane)));
+      return false;
+    }
+    return true;
+  });
+  const collapsedLaneIds = new Set(lanes.filter(lane => lane.collapsed).map(lane => String(regionId(lane))));
+  const rawContainers = drawing.containers?.on === false
     ? []
     : (drawing.containerList || []).map(box => ({ ...box, box: regionBox(box) })).filter(box => box.box);
-  return { pools, lanes, containers };
+  const containers = [];
+  for (const container of rawContainers) {
+    const lane = enclosingLane(container, allLanes, drawing);
+    const laneId = lane ? String(regionId(lane)) : null;
+    if (laneId && (hiddenLaneIds.has(laneId) || collapsedLaneIds.has(laneId))) continue;
+    if (lane && !lane.collapsed) {
+      container.box = clampBoxInside(container.box, laneContentRect(lane, orientation), 4);
+    }
+    containers.push(container);
+  }
+  const hiddenNodeIds = new Set();
+  const membership = laneMembership(drawing);
+  const parents = containerMembership(drawing);
+  const collapsedContainers = new Set((drawing.containers?.collapsed || []).map(String));
+  for (const [id, laneId] of Object.entries(membership)) {
+    if (hiddenLaneIds.has(String(laneId)) || collapsedLaneIds.has(String(laneId))) hiddenNodeIds.add(id);
+  }
+  for (const [id, parent] of Object.entries(parents)) {
+    if (collapsedContainers.has(String(parent))) hiddenNodeIds.add(id);
+  }
+  return { pools, lanes, containers, hiddenLaneIds, hiddenNodeIds };
 }
 
 export function renderSvg(items, { positions = {}, title = '', theme = 'light', width = 1200, height = 800, drawing = null } = {}) {
   const T = THEMES[theme] || THEMES.light, W = Math.min(8000, Math.max(200, Number(width) || 1200)), H = Math.min(8000, Math.max(200, Number(height) || 800));
-  const nodes = items.filter(i => i.kind === 'node').sort((a, b) => a.id.localeCompare(b.id)), links = items.filter(i => i.kind === 'link').sort((a, b) => a.id.localeCompare(b.id));
+  const regions = nestedRegions(drawing);
+  const nodes = items.filter(i => i.kind === 'node' && !regions.hiddenNodeIds?.has(i.id)).sort((a, b) => a.id.localeCompare(b.id)), links = items.filter(i => i.kind === 'link').sort((a, b) => a.id.localeCompare(b.id));
   const types = [...new Set(nodes.map(n => n.type))].sort(), color = t => PAL[types.indexOf(t) % PAL.length];
   let P = new Map(nodes.map(n => [n.id, pointOf(positions[n.id])]).filter(([, p]) => p));
   if (P.size < nodes.length) { const R = 0.4 * Math.min(W, H); nodes.forEach((n, i) => { if (!P.has(n.id)) P.set(n.id, [R * Math.cos((2 * Math.PI * i) / Math.max(1, nodes.length)), R * Math.sin((2 * Math.PI * i) / Math.max(1, nodes.length))]); }); }
-  const regions = nestedRegions(drawing);
   const xs = [...P.values()].map(p => p[0]), ys = [...P.values()].map(p => p[1]);
   for (const group of [regions.pools, regions.lanes, regions.containers]) {
     for (const item of group) {
@@ -112,7 +216,7 @@ export function renderSvg(items, { positions = {}, title = '', theme = 'light', 
     });
   }
   out.push('<g stroke-width="1.5" fill="none">');
-  for (const l of links) { const a = P.get(l.fromId), b = P.get(l.toId); if (a && b) out.push(`<line x1="${f(X(a[0]))}" y1="${f(Y(a[1]))}" x2="${f(X(b[0]))}" y2="${f(Y(b[1]))}" stroke="${T.link}"><title>${esc(l.type)}</title></line>`); }
+  for (const l of links) { if (regions.hiddenNodeIds?.has(l.fromId) || regions.hiddenNodeIds?.has(l.toId)) continue; const a = P.get(l.fromId), b = P.get(l.toId); if (a && b) out.push(`<line x1="${f(X(a[0]))}" y1="${f(Y(a[1]))}" x2="${f(X(b[0]))}" y2="${f(Y(b[1]))}" stroke="${T.link}"><title>${esc(l.type)}</title></line>`); }
   out.push('</g><g font-size="11">');
   for (const n of nodes) { const [x, y] = P.get(n.id); out.push(`<circle cx="${f(X(x))}" cy="${f(Y(y))}" r="7" fill="${color(n.type)}" stroke="${T.bg}" stroke-width="1.5"><title>${esc(n.type)}: ${esc(n.label)}</title></circle><text x="${f(X(x) + 10)}" y="${f(Y(y) + 4)}" fill="${T.text}">${esc(String(n.label).slice(0, 40))}</text>`); }
   out.push('</g>');

@@ -4,11 +4,12 @@
 // without pools. Cross-pool links reuse the supernode meta-edge combiner.
 // Written in this repo. No third-party pool or swim-lane code is copied.
 
+import { buildContainmentForest } from './container-nodes.js';
 import { buildMetaEdges, supernodeCentre } from './supernodes.js';
 import {
   COLLAPSED_BREADTH, LANE_HEADER, LANE_PAD, UNASSIGNED_LANE,
   assignNodesToLanes, emptySwimLaneState, isLaneMetaEdgeId, isLaneSummaryId,
-  layoutSwimLanes, nodeInsideLane, swimLaneView,
+  fitContainersInLaneContent, layoutSwimLanes, nodeInsideLane, swimLaneView,
 } from './swim-lanes.js';
 import {
   attachRegionGeometry, isWrongLayoutLabelsImpl, regionGeometry,
@@ -503,6 +504,18 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
 
   const decoratedPools = poolBands.map(pool => decoratePoolBand(pool, orientation));
   const decoratedLanes = bands.map(band => decorateLaneAfterPool(band, orientation));
+  const forest = options.forest || (options.containersOn ? buildContainmentForest(nodes, links) : null);
+  fitContainersInLaneContent({
+    bands: decoratedLanes.filter(band => !collapsedPools.has(
+      resolved.lanePool?.[band.key] || decoratedPools.find(pool => (pool.lanes || []).includes(band.key))?.id,
+    )),
+    positions,
+    nodes,
+    forest,
+    collapsedContainers: options.collapsedContainers || options.collapsedBoxes || [],
+    orientation,
+    viewScale: options.viewScale,
+  });
 
   return {
     positions,

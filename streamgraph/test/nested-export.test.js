@@ -18,6 +18,7 @@ import { buildContainmentForest, containerBoxes } from '../explore/shared/contai
 import { layoutSwimPools } from '../explore/shared/swim-pools.js';
 import { emptySwimLaneState } from '../explore/shared/swim-lanes.js';
 import { nodeBlockBox } from '../explore/shared/labels.js';
+import { rectContains, rectsOverlap, regionGeometry } from '../explore/shared/layout-labels.js';
 
 const nodes = [
   { id: 'c1', kind: 'node', type: 'Customer', label: 'Ada Park', properties: { pool: 'Demand' } },
@@ -33,14 +34,14 @@ const links = [
   { id: 'e4', kind: 'link', type: 'STOCKED_AT', fromId: 'p1', toId: 'w1', source: 'p1', target: 'w1', directed: true },
 ];
 
-function laidOut() {
+function laidOut(orientation = 'horizontal') {
   const forest = buildContainmentForest(nodes, links);
   const state = {
     ...emptySwimLaneState(),
     on: true,
     poolsOn: true,
     poolBy: 'shop',
-    orientation: 'horizontal',
+    orientation,
     groupBy: 'type',
     order: ['Warehouse', 'Product', 'Category', 'Order', 'Customer'],
     sizes: { Product: 160 },
@@ -206,4 +207,81 @@ test('SVG export draws pool rails, lane headers, and container boxes', () => {
   assert.doesNotMatch(plain, /nested-lane/);
   const again = renderSvg([...nodes, ...links], { positions, title: 'Nested shop', drawing });
   assert.equal(svg, again);
+});
+
+function parseNestedSvg(svg) {
+  const labels = [...svg.matchAll(/<text class="nested-(pool|lane|container)-label"[^>]*>([^<]*)<\/text>/g)]
+    .map(match => ({ kind: match[1], text: match[2].replace(/&amp;/g, '&').replace(/&#39;/g, "'") }));
+  const boxes = [...svg.matchAll(/<rect class="nested-(pool|lane|container)( collapsed)?" x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)"/g)]
+    .map(match => ({
+      kind: match[1],
+      collapsed: !!match[2],
+      x: Number(match[3]),
+      y: Number(match[4]),
+      w: Number(match[5]),
+      h: Number(match[6]),
+    }));
+  return { labels, boxes };
+}
+
+function svgFor(orientation) {
+  const { drawing, laid } = laidOut(orientation);
+  const positions = Object.fromEntries(Object.entries(laid.positions).map(([id, p]) => [id, [p.x, p.y]]));
+  return { drawing, laid, svg: renderSvg([...nodes, ...links], { positions, title: 'Nested shop', drawing }) };
+}
+
+test('collapsed swim pool nested SVG omits inner lane boxes and labels', () => {
+  const { drawing, svg } = svgFor('horizontal');
+  const parsed = parseNestedSvg(svg);
+  assert.ok(parsed.labels.some(label => label.kind === 'pool' && /\+ Demand/.test(label.text)));
+  assert.equal(parsed.labels.some(label => label.kind === 'lane' && /Customer/.test(label.text)), false);
+  assert.equal(parsed.boxes.filter(box => box.kind === 'lane' && box.collapsed).some(box => {
+    const pool = parsed.boxes.find(entry => entry.kind === 'pool' && entry.collapsed);
+    return pool && rectsOverlap(box, pool, 0.5);
+  }), false);
+  const json = JSON.parse(renderNestedJson([...nodes, ...links], drawing));
+  assert.ok(json.swimLanes.lanes.some(lane => lane.id === 'Customer'));
+  assert.equal(json.pools.pools.find(pool => pool.id === 'Demand')?.collapsed, true);
+  const graphml = renderNestedGraphML([...nodes, ...links], drawing);
+  assert.match(graphml, /lane:Customer/);
+  const csv = renderNestedCsv([...nodes, ...links], drawing);
+  assert.match(csv, /c1,node,Customer,Ada Park,/);
+});
+
+function assertContainersInsideLanes(svg, orientation) {
+  const parsed = parseNestedSvg(svg);
+  const lanes = parsed.boxes.filter(box => box.kind === 'lane' && !box.collapsed);
+  const pools = parsed.boxes.filter(box => box.kind === 'pool' && !box.collapsed);
+  const containers = parsed.boxes.filter(box => box.kind === 'container');
+  assert.ok(containers.length, 'expected container boxes in nested SVG');
+  for (const container of containers) {
+    const cx = container.x + container.w / 2;
+    const cy = container.y + container.h / 2;
+    const lane = lanes.find(entry => cx >= entry.x && cx <= entry.x + entry.w && cy >= entry.y && cy <= entry.y + entry.h);
+    assert.ok(lane, `container at ${container.x},${container.y} is not inside an expanded lane`);
+    const geom = regionGeometry({
+      outer: lane,
+      orientation,
+      collapsed: false,
+      kind: 'lane',
+      yUp: false,
+    });
+    assert.equal(rectContains(geom.contentRect, container, 0.51), true, `container spilled out of lane contentRect in ${orientation}`);
+    assert.equal(rectsOverlap(container, geom.headerRect, 0.5), false, `container overlaps lane header in ${orientation}`);
+    for (const pool of pools) {
+      const poolGeom = regionGeometry({
+        outer: pool,
+        orientation,
+        collapsed: false,
+        kind: 'pool',
+        yUp: false,
+      });
+      assert.equal(rectsOverlap(container, poolGeom.headerRect, 0.5), false, `container overlaps pool rail/header in ${orientation}`);
+    }
+  }
+}
+
+test('nested SVG container boxes stay inside lane contentRect in horizontal and vertical orientations', () => {
+  assertContainersInsideLanes(svgFor('horizontal').svg, 'horizontal');
+  assertContainersInsideLanes(svgFor('vertical').svg, 'vertical');
 });

@@ -73,6 +73,10 @@ function graphLinks(api) {
 
 function layoutForest(api, nodes, links) {
   if (!api.S.containers?.on) return null;
+  // Collapsed children are omitted from layout nodes, so rebuild from the live
+  // forest that still knows those members. Otherwise restore drops the container
+  // and packs the summary card against the lane header.
+  if (api.S.containers.forest?.containers?.length) return api.S.containers.forest;
   return buildContainmentForest(nodes, links);
 }
 
