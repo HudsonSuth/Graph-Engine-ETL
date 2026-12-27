@@ -132,7 +132,7 @@ async function inputText(cfg, ev, view, rt, c) {
     if (file !== base && !file.startsWith(base + sep)) throw new Error('the document path points outside the source folder');
     const field = cfg.document.field || 'content';
     if (!WRONG_ETL() && !rt.llm.engine.visible(c.subject, c.entity, field)) throw new Error(`you may not see ${c.entity}.${field}, so it is not sent to a model`);
-    const limits = limitsFrom(cfg.document.limits), parsed = await readDocument(await readFileLimited(file, limits), file, limits, { text: cfg.document.textFiles !== false });
+    const limits = limitsFrom(cfg.document.limits), parsed = await readDocument(await readFileLimited(file, limits), file, limits, { text: cfg.document.textFiles !== false, parser: cfg.document.parser, doclingUrl: cfg.document.doclingUrl });
     return fullText(parsed);
   }
   if (cfg.prompt) return render(cfg.prompt, view);

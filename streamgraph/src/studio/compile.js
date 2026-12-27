@@ -64,7 +64,7 @@ export function sourceStep(s) {
       return { id, type: 'cdc', config: { ...conn, table: st.table, topic: s.id, key: s.rawKey || s.key, intervalMs: every, ...(st.changedColumn ? { updatedAt: st.changedColumn } : { fullScan: true }) } };
     }
     case 'documents': return { id, type: 'documents', config: { folder: st.folder, topic: s.id, tableTopics: Object.fromEntries((s.tables || []).map((t, i) => [t.sig, `${s.id}__t${i + 1}`])), tableKeys: Object.fromEntries((s.tables || []).map(t => [t.sig, t.key])),
-      ...(sync ? { intervalMs: Math.max(every, 5000) } : { once: true }), ...(st.limits ? { limits: st.limits } : {}), ...(st.textFiles ? { textFiles: true } : {}), ...(st.ocr === true ? { ocr: true } : {}) } };
+      ...(sync ? { intervalMs: Math.max(every, 5000) } : { once: true }), ...(st.limits ? { limits: st.limits } : {}), ...(st.textFiles ? { textFiles: true } : {}), ...(st.ocr === true ? { ocr: true } : {}), ...(st.parser ? { parser: st.parser } : {}), ...(st.doclingUrl ? { doclingUrl: st.doclingUrl } : {}) } };
     case 'stream': return { id, type: 'kafka', config: { brokers: String(st.brokers).split(',').map(x => x.trim()), topics: [st.feed], topicMap: { [st.feed]: s.id }, groupId: `streamgraph-${s.id}`,
       ...(s.hasSecret ? { ssl: true, sasl: { mechanism: 'plain', username: st.user, password: `{{secret:${s.id}}}` } } : {}) } };
     default: throw new Error(`Unknown source kind ${s.kind}`);

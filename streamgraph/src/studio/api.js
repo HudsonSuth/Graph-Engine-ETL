@@ -191,10 +191,10 @@ export async function createStudio({ app, dataDir, auth = null }) {
   // Scan a folder of documents for the wizard: what was read, what failed and why, and the tables found.
   async function readDocuments(st, limit = 500) {
     if (!st.folder) throw fail('Choose files to upload, or type the folder that holds your documents.');
-    const limits = limitsFrom(st.limits), { files, skipped } = await listDocuments(resolve(st.folder), limits, { text: !!st.textFiles });
+    const limits = limitsFrom(st.limits), { files, skipped } = await listDocuments(resolve(st.folder), limits, { text: !!st.textFiles, parser: st.parser, doclingUrl: st.doclingUrl });
     if (!files.length) throw fail(`We found no PDF, Word, Excel, CSV or email (.eml) files in "${basename(st.folder)}".`);
     const documents = [], tables = [];
-    const readOpts = { text: !!st.textFiles, ocr: ocrRequested(st.ocr) };
+    const readOpts = { text: !!st.textFiles, ocr: ocrRequested(st.ocr), parser: st.parser, doclingUrl: st.doclingUrl };
     for (const f of files.slice(0, 50)) {
       const r = await readOne(f, limits, readOpts), p = r.parsed;
       documents.push({ file: f.rel, type: DOC_TYPES[f.ext] || f.ext, size: r.fp.size, ok: !r.error, problem: r.error ? friendlyError(r.error) : null, notes: p?.notes || [],
