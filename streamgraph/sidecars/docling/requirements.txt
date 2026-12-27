@@ -1,0 +1,2 @@
+# Optional Docling sidecar. MIT. Not installed by StreamGraph's npm scripts.
+docling>=2.31.0

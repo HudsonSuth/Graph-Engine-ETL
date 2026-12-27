@@ -41,7 +41,7 @@ export function documentRecords({ topic, rel, name, fp, hash, parsed, error, tab
   });
   parsed.tables.forEach((t, i) => {
     const id = `${docId}#t${i + 1}`, cols = columnNames(t.header), sig = tableSignature(cols), mapped = tableTopics[sig];
-    out.push({ topic: `${topic}__table`, id, rank: 2, data: { ...clean({ table_id: id, doc_id: docId, ...prov(t.location), name: t.name, columns: cols.join(', '), row_count: t.rows.length, signature: sig }), ...mark } });
+    out.push({ topic: `${topic}__table`, id, rank: 2, data: { ...clean({ table_id: id, doc_id: docId, ...prov(t.location), name: t.name, columns: cols.join(', '), row_count: t.rows.length, signature: sig, merges: t.merges?.length ? JSON.stringify(t.merges) : undefined }), ...mark } });
     for (const r of t.rows) {
       const rid = `${id}#r${r.row}`, cells = Object.fromEntries(cols.map((c, j) => [c, r.cells[j] ?? '']));
       // Rows turned into things are tracked by their identifying value, so a row whose ID changes removes the old thing.
@@ -94,7 +94,11 @@ function emailRecords({ topic, rel, docId, hash, email, subject, date, mark, dro
 export async function readOne(file, limits, opts = {}) {
   const fp = await fingerprint(file.path);
   let buf, hash, parsed, error;
-  try { buf = await readFileLimited(file.path, limits); hash = sha256(buf); parsed = await readDocument(buf, file.name, limits, opts); }
+  try {
+    buf = await readFileLimited(file.path, limits); hash = sha256(buf);
+    const { doclingOptions, ...rest } = opts || {};
+    parsed = await readDocument(buf, file.name, limits, { ...rest, ...(doclingOptions || {}) });
+  }
   catch (e) { error = e; parsed = undefined; }
   return { fp, hash, parsed, error };
 }
@@ -106,8 +110,9 @@ export class DocumentsSource extends Source {
   get folder() { return resolve(this.ctx.baseDir || '.', this.cfg.folder); }
   async poll(emit) {
     if (this.cfg.once && this.done) return;
-    const limits = limitsFrom(this.cfg.limits), { files } = await listDocuments(this.folder, limits, { text: !!this.cfg.textFiles }), seen = new Set();
-    const readOpts = { text: !!this.cfg.textFiles, ocr: ocrRequested(this.cfg.ocr), ocrOptions: this.cfg.ocrOptions };
+    const limits = limitsFrom(this.cfg.limits), listOpts = { text: !!this.cfg.textFiles, parser: this.cfg.parser, doclingUrl: this.cfg.doclingUrl };
+    const { files } = await listDocuments(this.folder, limits, listOpts), seen = new Set();
+    const readOpts = { text: !!this.cfg.textFiles, ocr: ocrRequested(this.cfg.ocr), ocrOptions: this.cfg.ocrOptions, parser: this.cfg.parser, doclingUrl: this.cfg.doclingUrl, doclingOptions: this.cfg.doclingOptions };
     for (const f of files) {
       seen.add(f.rel);
       const prev = this.files.get(f.rel);
