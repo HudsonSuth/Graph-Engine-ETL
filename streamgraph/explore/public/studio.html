@@ -176,6 +176,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
   </div></details>
   <details class="menu" id="menu-export"><summary title="Pictures and data files of the current view">Export ▾</summary><div class="panel">
     <section><h2>Picture (fixed layout, same file every time)</h2><div class="row"><button id="x-svg">Download SVG</button><button id="x-png">Download PNG</button></div></section>
+    <section><h2>Drawing data</h2><div class="row"><button id="x-json" title="Visible nodes, links, and nested container / lane / pool membership">Download JSON</button><button id="x-graphml">Download GraphML</button><button id="x-csv">Download CSV</button></div></section>
     <section><h2>Linked data (RDF)</h2><div class="row"><button id="x-rdf-ttl" title="Everything you may see, as Turtle">Download Turtle</button><button id="x-rdf-nt">Download N-Triples</button></div>
       <div class="row"><button id="x-rdf-import" title="Add things from a Turtle or N-Triples file (admins)">Import RDF file…</button><input type="file" id="x-rdf-file" accept=".ttl,.nt,text/turtle,application/n-triples" hidden></div><div id="x-rdf-msg" class="muted small"></div></section>
   </div></details>

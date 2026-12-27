@@ -242,16 +242,28 @@ $('#x-remove').onclick = async () => {
 // ---------------------------------------------------------------- export
 const positions = ids => Object.fromEntries(ids.map(id => [id, { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') }]));
 async function svgText() {
+  if (X.downloadViewExport) return (await X.downloadViewExport('svg')).text();
   const ids = visibleNodes(), theme = document.documentElement.classList.contains('hc') ? 'contrast' : S.theme;
-  const r = await fetch('/api/explore/x/export/svg', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids, positions: positions(ids), theme, title: S.currentView?.name || 'StreamGraph view' }) });
+  const r = await fetch('/api/explore/x/export/svg', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids, positions: positions(ids), theme, title: S.currentView?.name || 'StreamGraph view', drawing: X.nestedExportDrawing?.() }) });
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Export failed'); return r.text();
 }
-$('#x-svg').onclick = async () => { try { download('streamgraph-view.svg', new Blob([await svgText()], { type: 'image/svg+xml' })); } catch (e) { X.toast?.(e.message); } };
-$('#x-png').onclick = async () => {
+if (!$('#x-svg')?.dataset.nestedExport) $('#x-svg').onclick = async () => { try { download('streamgraph-view.svg', new Blob([await svgText()], { type: 'image/svg+xml' })); } catch (e) { X.toast?.(e.message); } };
+if (!$('#x-png')?.dataset.nestedExport) $('#x-png').onclick = async () => {
   try { const svg = await svgText(), img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
     const c = document.createElement('canvas'); c.width = img.naturalWidth * 2; c.height = img.naturalHeight * 2; const g = c.getContext('2d'); g.scale(2, 2); g.drawImage(img, 0, 0);
     c.toBlob(b => download('streamgraph-view.png', b), 'image/png'); } catch (e) { X.toast?.(e.message); }
 };
+for (const [btn, kind, name, type] of [['#x-json', 'json', 'streamgraph-view.json', 'application/json'], ['#x-graphml', 'graphml', 'streamgraph-view.graphml', 'application/graphml+xml'], ['#x-csv', 'csv', 'streamgraph-view.csv', 'text/csv']]) {
+  if (!$(btn) || $(btn).dataset.nestedExport) continue;
+  $(btn).onclick = async () => {
+    try {
+      const ids = visibleNodes(), theme = document.documentElement.classList.contains('hc') ? 'contrast' : S.theme;
+      const r = X.downloadViewExport ? await X.downloadViewExport(kind) : await fetch(`/api/explore/x/export/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids, positions: positions(ids), theme, title: S.currentView?.name || 'StreamGraph view', drawing: X.nestedExportDrawing?.() }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Export failed');
+      download(name, new Blob([await r.text()], { type }));
+    } catch (e) { X.toast?.(e.message); }
+  };
+}
 for (const [btn, fmt, ext] of [['#x-rdf-ttl', 'turtle', 'ttl'], ['#x-rdf-nt', 'ntriples', 'nt']]) $(btn).onclick = async () => { try { const r = await fetch(`/api/explore/x/rdf?format=${fmt}`); if (!r.ok) throw new Error((await r.json()).error); download(`streamgraph.${ext}`, await r.blob()); } catch (e) { note('#x-rdf-msg', e.message, true); } };
 $('#x-rdf-import').onclick = () => $('#x-rdf-file').click();
 $('#x-rdf-file').onchange = async e => { const f = e.target.files[0]; if (!f) return; try { const r = await api('/api/explore/x/rdf/import', { text: await f.text(), format: /\.nt$/i.test(f.name) ? 'ntriples' : 'turtle' }); note('#x-rdf-msg', `Imported ${r.nodes} things and ${r.edges} links.`); metaCache = null; } catch (err) { note('#x-rdf-msg', err.message, true); } e.target.value = ''; };

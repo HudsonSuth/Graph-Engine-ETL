@@ -10,6 +10,9 @@ import { runQuery, parseCypher, toCypher, normalize } from './query.js';
 import { rulesProvider, summarize } from './nl/rules.js';
 import { toRdf, fromRdf } from './rdf.js';
 import { renderSvg } from './export-svg.js';
+import { drawingFromExportPayload, renderNestedCsv, renderNestedGraphML, renderNestedJson } from '../shared/nested-export.js';
+import { applyLayoutLabelOverrides } from '../shared/layout-labels.js';
+import { isWrongNestedExportImpl } from '../shared/nested-drawing.js';
 import { wikiApi } from './wiki-api.js';
 import { readNeo4jConfig, TARGET_VERSION } from '../../src/wiki/neo4j-okf.js';
 import jsonld from 'jsonld';
@@ -47,6 +50,36 @@ export function studioRoutes(ex) {
   const audit = (entity, why) => engine?.log({ user: author(), action: 'write', entity, via: 'ui', allow: true, why });
   const live = id => { const it = service.live(id); return it && !it.deleted ? it : null; };
   const visibleItems = async ids => (await ex.guard(ids.map(live).filter(Boolean).map(view).filter(Boolean), subject()?.id)).filter(Boolean);
+  async function collectExport(b = {}) {
+    const c = ex.access.ctx(subject()?.id, 'export'), ids = (Array.isArray(b.ids) ? b.ids : []).slice(0, 20000).map(String);
+    const items = []; for (const id of [...new Set(ids)]) { const it = live(id); const v = it && view(it); const x = v && (await ex.access.viewItem(c, v, 'view')); if (x) items.push(x); }
+    const nodeSet = new Set(ids); for (const l of service.items.values()) if (l.kind === 'link' && !l.deleted && nodeSet.has(l.fromId) && nodeSet.has(l.toId)) { const v = view(l); const x = v && (await ex.access.viewItem(c, v, 'view')); if (x) items.push(x); }
+    const pos = {}; for (const [id, p] of Object.entries(b.positions || {})) { const it = live(id); if (it) { const x = await ex.access.viewItem(c, view(it) || it, 'view'); if (x) pos[x.id] = p; } }
+    const visible = new Set(items.filter(i => i.kind === 'node').map(i => i.id));
+    let drawing = isWrongNestedExportImpl() ? null : drawingFromExportPayload(b);
+    if (drawing) drawing = filterDrawing(drawing, visible);
+    return { items, pos, drawing };
+  }
+  function filterDrawing(drawing, visible) {
+    const keep = id => visible.has(id) || String(id || '').startsWith('cg:');
+    const filterMembers = ids => (ids || []).filter(keep);
+    const containers = drawing.containers ? {
+      ...drawing.containers,
+      collapsed: (drawing.containers.collapsed || []).filter(keep),
+      membership: Object.fromEntries(Object.entries(drawing.containers.membership || {}).filter(([id, parent]) => keep(id) && keep(parent))),
+    } : drawing.containers;
+    const swimLanes = drawing.swimLanes ? {
+      ...drawing.swimLanes,
+      membership: Object.fromEntries(Object.entries(drawing.swimLanes.membership || {}).filter(([id]) => visible.has(id))),
+    } : drawing.swimLanes;
+    return {
+      ...drawing,
+      containers,
+      swimLanes,
+      containerList: (drawing.containerList || []).map(row => ({ ...row, memberIds: filterMembers(row.memberIds) })),
+      laneList: (drawing.laneList || []).map(row => ({ ...row, memberIds: filterMembers(row.memberIds) })),
+    };
+  }
   const meta = () => { const types = new Set(), fields = {}; for (const it of service.items.values()) if (!it.deleted && it.kind === 'node') { types.add(it.type); const f = (fields[it.type] ??= new Set()); for (const k of Object.keys(it.properties || {})) f.add(k); } return { types: [...types].sort(), fields: Object.fromEntries(Object.entries(fields).map(([t, s]) => [t, [...s].filter(f => canSee(t, f)).sort()])) }; };
 
   // reviewer decisions survive restarts and engine switches: replay them into the matching engine once it is up
@@ -148,12 +181,25 @@ export function studioRoutes(ex) {
       db.prepare('INSERT INTO entries VALUES(?,?,?,?,?,?,?)').run(e.id, e.nb, e.kind, e.text, JSON.stringify(e.ids), e.view, e.at); return { entry: e }; },
     'DELETE /api/explore/x/notebook/entry': async (_, q) => { db.prepare('DELETE FROM entries WHERE id=?').run(q.get('id')); return { ok: true }; },
     'POST /api/explore/x/export/svg': async (b, q, res) => {
-      const c = ex.access.ctx(subject()?.id, 'export'), ids = (Array.isArray(b.ids) ? b.ids : []).slice(0, 20000).map(String);
-      const items = []; for (const id of [...new Set(ids)]) { const it = live(id); const v = it && view(it); const x = v && (await ex.access.viewItem(c, v, 'view')); if (x) items.push(x); }
-      const nodeSet = new Set(ids); for (const l of service.items.values()) if (l.kind === 'link' && !l.deleted && nodeSet.has(l.fromId) && nodeSet.has(l.toId)) { const v = view(l); const x = v && (await ex.access.viewItem(c, v, 'view')); if (x) items.push(x); }
-      const pos = {}; for (const [id, p] of Object.entries(b.positions || {})) { const it = live(id); if (it) { const x = await ex.access.viewItem(c, view(it) || it, 'view'); if (x) pos[x.id] = p; } }
-      const svg = renderSvg(items, { positions: pos, title: b.title, theme: b.theme, width: b.width, height: b.height });
+      const { items, pos, drawing } = await collectExport(b);
+      if (drawing?.layoutLabels) applyLayoutLabelOverrides({ layoutLabels: drawing.layoutLabels });
+      const svg = renderSvg(items, { positions: pos, title: b.title, theme: b.theme, width: b.width, height: b.height, drawing });
       res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8', 'content-disposition': 'attachment; filename="streamgraph-view.svg"' }); res.end(svg); return undefined;
+    },
+    'POST /api/explore/x/export/json': async (b, q, res) => {
+      const { items, drawing } = await collectExport(b);
+      const text = renderNestedJson(items, drawing, { title: b.title });
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-disposition': 'attachment; filename="streamgraph-view.json"' }); res.end(text); return undefined;
+    },
+    'POST /api/explore/x/export/graphml': async (b, q, res) => {
+      const { items, drawing } = await collectExport(b);
+      const text = renderNestedGraphML(items, drawing);
+      res.writeHead(200, { 'content-type': 'application/graphml+xml; charset=utf-8', 'content-disposition': 'attachment; filename="streamgraph-view.graphml"' }); res.end(text); return undefined;
+    },
+    'POST /api/explore/x/export/csv': async (b, q, res) => {
+      const { items, drawing } = await collectExport(b);
+      const text = renderNestedCsv(items, drawing);
+      res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="streamgraph-view.csv"' }); res.end(text); return undefined;
     },
     'GET /api/explore/x/meta': async () => meta(),
     'GET /api/explore/x/me': async () => ({ actor: author(), subject: subject()?.id || null, admin: await isAdmin(), previewing: !!(who()?.actor && subject() && who().actor.id !== subject().id), canEdit: (await isAdmin()) || (await Promise.all(meta().types.map(t => decide('write', t)))).some(Boolean) }),

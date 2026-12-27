@@ -33,7 +33,10 @@ function graphNodes(api, viewScale = 1) {
   const scale = Math.max(0.85, Number(viewScale) > 0 ? Number(viewScale) : 1);
   api.graph.forEachNode((id, attr) => {
     const item = attr.item || {};
-    if (item.supernode || item.containerSummary || item.laneSummary || item.poolSummary || isLaneSummaryId(id) || isPoolSummaryId(id)) return;
+    // Collapsed container parents stay in their lane so a saved nested drawing
+    // restores the same membership after reload. Virtual summary ids stay out.
+    const collapsedParent = item.containerSummary && !String(id).startsWith('cs:');
+    if (item.supernode || (item.containerSummary && !collapsedParent) || item.laneSummary || item.poolSummary || isLaneSummaryId(id) || isPoolSummaryId(id)) return;
     if (api.S.supernodeHidden?.has(id) || api.S.containerHidden?.has(id)) return;
     if (api.S.hiddenTypes?.has(item.type || attr.nodeType || attr.type)) return;
     if (api.S.manualHidden?.has(id)) return;
@@ -247,6 +250,7 @@ export function applySwimLaneLayout(api, { fit = false, grown = 0 } = {}) {
   state.poolBands = laid.poolBands || [];
   if (laid.poolOrder) state.poolOrder = laid.poolOrder;
   if (laid.lanePool) state.lanePool = laid.lanePool;
+  if (laid.pools) state.pools = laid.pools.map(pool => ({ id: pool.id || pool.key, label: pool.label || pool.id || pool.key, lanes: [...(pool.lanes || [])] }));
   writePositions(api, laid.positions);
   syncSwimLaneDrawing(api);
   api.scheduleLabelPlan?.();
