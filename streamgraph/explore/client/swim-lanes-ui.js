@@ -1,5 +1,6 @@
 // Draw swim-lane bands on the Explore overlay and keep reorder / resize /
 // collapse in sync with the shared swim-lane layout.
+import { nodeBlockBox } from '../shared/labels.js';
 import {
   categoricalProperties, clampNodePosition, collapseLaneInPlace, emptySwimLaneState,
   expandLaneInPlace, isLaneMetaEdgeId, isLaneSummaryId, laneKeyFromSummary,
@@ -7,26 +8,45 @@ import {
 } from '../shared/swim-lanes.js';
 import { buildContainmentForest } from '../shared/container-nodes.js';
 import {
-  POOL_HEADER, POOL_RAIL, assignLaneToPool, collapsePoolInPlace, createPool,
+  assignLaneToPool, collapsePoolInPlace, createPool,
   expandPoolInPlace, isPoolMetaEdgeId, isPoolSummaryId, layoutSwimPools, movePool,
   poolKeyFromSummary, renamePool, swimPoolView, ungroupPools,
 } from '../shared/swim-pools.js';
+import {
+  formatLayoutLabel, layoutLabelColors, regionGeometry,
+} from '../shared/layout-labels.js';
 
 const $ = s => document.querySelector(s);
 
-function graphNodes(api) {
+function viewScaleOf(api) {
+  const renderer = api.renderer?.();
+  if (!renderer) return 1;
+  const a = renderer.graphToViewport({ x: 0, y: 0 });
+  const b = renderer.graphToViewport({ x: 1, y: 0 });
+  return Math.abs(b.x - a.x) || 1;
+}
+
+function graphNodes(api, viewScale = 1) {
   const rows = [];
+  // Keep card graph sizes close to their pixel boxes. Inflating by 1/scale after
+  // every fit makes the drawing grow faster than the camera can compensate.
+  const scale = Math.max(0.85, Number(viewScale) > 0 ? Number(viewScale) : 1);
   api.graph.forEachNode((id, attr) => {
     const item = attr.item || {};
     if (item.supernode || item.containerSummary || item.laneSummary || item.poolSummary || isLaneSummaryId(id) || isPoolSummaryId(id)) return;
     if (api.S.supernodeHidden?.has(id) || api.S.containerHidden?.has(id)) return;
     if (api.S.hiddenTypes?.has(item.type || attr.nodeType || attr.type)) return;
     if (api.S.manualHidden?.has(id)) return;
+    const label = item.label || attr.label || id;
+    const type = item.type || attr.nodeType || attr.type || '';
+    const pixel = nodeBlockBox({ id, x: 0, y: 0, label, name: label, type, fontSize: 13 });
     rows.push({
       id,
-      type: item.type || attr.nodeType || attr.type || '',
-      label: item.label || attr.label || id,
+      type,
+      label,
       properties: item.properties || {},
+      w: Math.max(34, pixel.w / scale),
+      h: Math.max(24, pixel.h / scale),
     });
   });
   return rows;
@@ -171,12 +191,53 @@ export function refreshSwimLaneChoices(api) {
   list.innerHTML = keys.map(key => `<option value="${key}"></option>`).join('');
 }
 
-export function applySwimLaneLayout(api, { fit = false } = {}) {
+function framedPoint(renderer, point) {
+  const vp = renderer.graphToViewport({ x: point.x, y: point.y });
+  return renderer.viewportToFramedGraph(vp);
+}
+
+function fitGroupedCamera(api) {
+  const renderer = api.renderer?.();
+  if (!renderer) return;
+  api.fitCamera?.(api.graph.filterNodes(id => !renderer.getNodeState(id)?.isHidden), false);
+  renderer.refresh?.();
+  const host = document.querySelector('#canvas');
+  const viewW = host?.clientWidth || 1;
+  const viewH = host?.clientHeight || 1;
+  const state = laneState(api);
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const band of [...(state.poolBands || []), ...(state.bands || [])]) {
+    if (!band || !Number.isFinite(band.x)) continue;
+    for (const corner of [
+      { x: band.x, y: band.y },
+      { x: band.x + band.w, y: band.y },
+      { x: band.x, y: band.y + band.h },
+      { x: band.x + band.w, y: band.y + band.h },
+    ]) {
+      const point = renderer.graphToViewport(corner);
+      minX = Math.min(minX, point.x); maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y); maxY = Math.max(maxY, point.y);
+    }
+  }
+  if (!Number.isFinite(minX)) return;
+  const pad = 18;
+  const overflowX = Math.max(0, pad - minX, maxX - (viewW - pad));
+  const overflowY = Math.max(0, pad - minY, maxY - (viewH - pad));
+  if (overflowX > 0 || overflowY > 0) {
+    const cam = renderer.getCamera().getState();
+    const grow = Math.max((maxX - minX + pad * 2) / viewW, (maxY - minY + pad * 2) / viewH, 1);
+    renderer.getCamera().setState({ ...cam, ratio: Math.min(1.8, cam.ratio * grow) });
+  }
+}
+
+export function applySwimLaneLayout(api, { fit = false, grown = 0 } = {}) {
   const state = laneState(api);
   if (!state.on) return null;
-  const nodes = graphNodes(api);
+  const viewScale = viewScaleOf(api);
+  const nodes = graphNodes(api, viewScale);
   const links = graphLinks(api);
   const options = layoutOptions(api, state, nodes, links);
+  options.viewScale = viewScale;
   const laid = state.poolsOn
     ? layoutSwimPools(nodes, links, { ...options, wrong: !!state.poolWrong })
     : layoutSwimLanes(nodes, links, options);
@@ -190,15 +251,75 @@ export function applySwimLaneLayout(api, { fit = false } = {}) {
   syncSwimLaneDrawing(api);
   api.scheduleLabelPlan?.();
   api.renderer?.()?.refresh?.();
-  if (fit) {
-    api.fitCamera?.(api.graph.filterNodes(id => !api.renderer?.()?.getNodeState(id)?.isHidden), false);
-    const renderer = api.renderer?.();
-    if (renderer && (state.poolBands?.length || state.bands?.length)) {
-      const cam = renderer.getCamera().getState();
-      renderer.getCamera().setState({ ...cam, ratio: Math.min(1.6, cam.ratio * 1.22) });
-    }
+  if (fit && api.renderer?.()) {
+    fitGroupedCamera(api);
+    api.renderer?.()?.refresh?.();
+    if (grown < 1) return applySwimLaneLayout(api, { fit: true, grown: grown + 1 });
   }
   return laid;
+}
+
+function growLanesForViewportCards(api) {
+  if (api._swimLaneGrown === 'final') return false;
+  const renderer = api.renderer?.();
+  if (!renderer) return false;
+  const state = laneState(api);
+  const lanes = currentLaneBands(api);
+  if (!lanes.length) return false;
+  let grew = false;
+  const sizes = { ...(state.sizes || {}) };
+  for (const lane of lanes) {
+    if (lane.collapsed || !lane.contentRect) continue;
+    let maxCardH = 36;
+    let maxCardW = 72;
+    api.graph.forEachNode(id => {
+      if (state.assignment?.[id] !== lane.key) return;
+      if (renderer.getNodeState(id)?.isHidden) return;
+      const rec = api.S.labelPlanDetail?.nodes?.get?.(id);
+      const box = rec?.block;
+      if (box) {
+        maxCardH = Math.max(maxCardH, box.h);
+        maxCardW = Math.max(maxCardW, box.w);
+        return;
+      }
+      const display = renderer.getNodeDisplayData(id);
+      if (!display) return;
+      const p = renderer.framedGraphToViewport({ x: display.x, y: display.y });
+      maxCardH = Math.max(maxCardH, 40);
+      maxCardW = Math.max(maxCardW, 80);
+      void p;
+    });
+    for (const box of api.S.containerBoxes || []) {
+      const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+      if (cx < lane.x || cx > lane.x + lane.w || cy < lane.y || cy > lane.y + lane.h) continue;
+      maxCardH = Math.max(maxCardH, box.h);
+      maxCardW = Math.max(maxCardW, box.w);
+    }
+    const needH = Math.max(lane.headerRect?.h || 28, 28) + maxCardH + 28;
+    const needW = maxCardW + 36;
+    const graphBand = (state.bands || []).find(band => band.key === lane.key);
+    if (!graphBand) continue;
+    if (state.orientation === 'vertical') {
+      if (lane.w + 1 < needW) {
+        const scale = needW / Math.max(1, lane.w);
+        sizes[lane.key] = Math.max(sizes[lane.key] || graphBand.w, graphBand.w * scale);
+        grew = true;
+      }
+    } else if (lane.h + 1 < needH) {
+      const scale = needH / Math.max(1, lane.h);
+      sizes[lane.key] = Math.max(sizes[lane.key] || graphBand.h, graphBand.h * scale);
+      grew = true;
+    }
+  }
+  if (!grew) return false;
+  api._swimLaneGrown = grownFlag(api);
+  state.sizes = sizes;
+  setTimeout(() => { api._swimLaneGrown = false; }, 50);
+  return true;
+}
+
+function grownFlag(api) {
+  return api._swimLaneGrown === true ? 'final' : true;
 }
 
 export function syncSwimLaneDrawing(api) {
@@ -245,10 +366,11 @@ export function syncSwimLaneDrawing(api) {
     }
     api.restyleNode?.(node.id);
     api.graph.mergeNodeAttributes(node.id, {
-      size: 12 + 2.4 * Math.sqrt(group.count || 1),
+      size: 4,
       shape: 'square',
       label: group.label,
       color: api.S.style?.colors?.select || '#2F5F8A',
+      hiddenSummaryCard: true,
     });
   }
   for (const node of view.nodes) {
@@ -263,10 +385,11 @@ export function syncSwimLaneDrawing(api) {
     else api.graph.mergeNodeAttributes(node.id, { item, type: 'SwimPool', x: node.x, y: node.y, placed: true });
     api.restyleNode?.(node.id);
     api.graph.mergeNodeAttributes(node.id, {
-      size: 8,
+      size: 4,
       shape: 'square',
-      label: '',
+      label: group.label,
       color: '#1E406E',
+      hiddenSummaryCard: true,
     });
   }
   for (const edge of view.metaEdges) {
@@ -284,15 +407,45 @@ export function syncSwimLaneDrawing(api) {
   return view;
 }
 
-function viewportBands(api, bands) {
+function projectRect(renderer, rect) {
+  if (!rect) return null;
+  const a = renderer.graphToViewport({ x: rect.x, y: rect.y });
+  const b = renderer.graphToViewport({ x: rect.x + rect.w, y: rect.y + rect.h });
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x),
+    h: Math.abs(b.y - a.y),
+  };
+}
+
+function projectPoint(renderer, point) {
+  if (!point) return null;
+  return renderer.graphToViewport({ x: point.x, y: point.y });
+}
+
+function viewportBands(api, bands, kind = 'lane') {
   const renderer = api.renderer?.();
   if (!renderer) return [];
+  const orientation = api.S?.swimLanes?.orientation || 'horizontal';
   return (bands || []).map(band => {
-    const a = renderer.graphToViewport({ x: band.x, y: band.y });
-    const b = renderer.graphToViewport({ x: band.x + band.w, y: band.y + band.h });
-    const x = Math.min(a.x, b.x);
-    const y = Math.min(a.y, b.y);
-    return { ...band, x, y, w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) };
+    const outer = projectRect(renderer, { x: band.x, y: band.y, w: band.w, h: band.h });
+    const view = { ...band, ...outer };
+    if (band.headerRect && band.contentRect) {
+      const headerRect = projectRect(renderer, band.headerRect);
+      const contentRect = projectRect(renderer, band.contentRect);
+      const labelAnchor = projectPoint(renderer, band.labelAnchor);
+      const summaryAnchor = projectPoint(renderer, band.summaryAnchor);
+      return { ...view, headerRect, contentRect, labelAnchor, summaryAnchor, geometry: { headerRect, contentRect, labelAnchor, summaryAnchor } };
+    }
+    const geom = regionGeometry({
+      outer,
+      orientation,
+      collapsed: !!band.collapsed,
+      kind,
+      yUp: false,
+    });
+    return { ...view, ...geom, geometry: geom };
   });
 }
 
@@ -300,77 +453,81 @@ export function currentLaneBands(api) {
   const state = laneState(api);
   if (!state.on) return [];
   if (!state.bands?.length) {
-    const nodes = graphNodes(api);
+    const viewScale = viewScaleOf(api);
+    const nodes = graphNodes(api, viewScale);
     const links = graphLinks(api);
     const options = layoutOptions(api, state, nodes, links);
+    options.viewScale = viewScale;
     const laid = state.poolsOn ? layoutSwimPools(nodes, links, options) : layoutSwimLanes(nodes, links, options);
     state.bands = laid.bands;
     state.order = laid.order;
     state.assignment = laid.assignment;
     state.poolBands = laid.poolBands || [];
   }
-  return viewportBands(api, state.bands);
+  const collapsedPools = new Set(state.poolCollapsed || []);
+  const bands = state.poolsOn
+    ? (state.bands || []).filter(band => !collapsedPools.has(state.lanePool?.[band.key]))
+    : state.bands;
+  return viewportBands(api, bands, 'lane');
 }
 
 export function currentPoolBands(api) {
   const state = laneState(api);
   if (!state.on || !state.poolsOn) return [];
-  return viewportBands(api, state.poolBands || []);
+  return viewportBands(api, state.poolBands || [], 'pool');
 }
 
 export function drawSwimPools(ctx, pools, {
   text = '#111827',
   panel = '#FFFFFF',
   orientation = 'horizontal',
+  theme = 'light',
 } = {}) {
   for (const pool of pools) {
+    const geom = pool.headerRect ? pool : regionGeometry({
+      outer: { x: pool.x, y: pool.y, w: pool.w, h: pool.h },
+      orientation,
+      collapsed: !!pool.collapsed,
+      kind: 'pool',
+      yUp: false,
+    });
+    const colors = layoutLabelColors(pool.collapsed ? 'collapsedPool' : 'pool', theme);
+    const caption = formatLayoutLabel(pool.collapsed ? 'collapsedPool' : 'pool', {
+      name: pool.label,
+      label: pool.label,
+      count: pool.count || 0,
+      hiddenCount: pool.count || 0,
+      collapsed: !!pool.collapsed,
+    });
     ctx.save();
-    ctx.fillStyle = pool.fill || 'rgba(30,64,110,0.08)';
-    ctx.strokeStyle = pool.stroke || '#1E406E';
+    ctx.fillStyle = pool.fill || colors.fill;
+    ctx.strokeStyle = pool.stroke || colors.stroke;
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.rect(pool.x, pool.y, pool.w, pool.h);
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = panel;
-    const mark = pool.collapsed ? '+' : '−';
-    const caption = `${mark} ${pool.label} · ${pool.count || 0}`;
-    if (pool.collapsed) {
-      ctx.fillRect(pool.x, pool.y, pool.w, pool.h);
-      ctx.fillStyle = pool.stroke || text;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.fillText(caption, pool.x + 8, pool.y + pool.h / 2);
-    } else if (orientation === 'vertical') {
-      const headerH = Math.max(22, Math.min(30, pool.h * 0.1));
-      ctx.fillRect(pool.x, pool.y, pool.w, headerH);
-      ctx.fillStyle = pool.stroke || text;
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(pool.x, pool.y, pool.w, headerH);
-      ctx.clip();
-      ctx.fillText(caption, pool.x + 8, pool.y + headerH / 2);
-      ctx.restore();
-    } else {
-      const railW = Math.max(36, Math.min(54, pool.w * 0.16));
-      ctx.fillRect(pool.x, pool.y, railW, pool.h);
-      ctx.fillStyle = pool.stroke || text;
+    const header = geom.headerRect;
+    ctx.fillStyle = panel || colors.panel;
+    ctx.fillRect(header.x, header.y, header.w, header.h);
+    ctx.fillStyle = pool.stroke || text || colors.text;
+    ctx.font = 'bold 12px system-ui, sans-serif';
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(header.x, header.y, header.w, header.h);
+    ctx.clip();
+    if (!pool.collapsed && orientation !== 'vertical' && geom.headerPlacement === 'left-rail') {
       ctx.textBaseline = 'middle';
       ctx.textAlign = 'center';
-      ctx.font = 'bold 12px system-ui, sans-serif';
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(pool.x, pool.y, railW, pool.h);
-      ctx.clip();
-      ctx.translate(pool.x + railW / 2, pool.y + pool.h / 2);
+      ctx.translate(header.x + header.w / 2, header.y + header.h / 2);
       ctx.rotate(-Math.PI / 2);
       ctx.fillText(caption, 0, 0);
-      ctx.restore();
+    } else {
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      ctx.fillText(caption, header.x + 8, header.y + header.h / 2);
     }
+    ctx.restore();
     ctx.restore();
   }
 }
@@ -380,35 +537,49 @@ export function drawSwimLanes(ctx, bands, {
   panel = '#FFFFFF',
   muted = '#5B6475',
   orientation = 'horizontal',
+  theme = 'light',
 } = {}) {
   for (const band of bands) {
+    const geom = band.headerRect ? band : regionGeometry({
+      outer: { x: band.x, y: band.y, w: band.w, h: band.h },
+      orientation,
+      collapsed: !!band.collapsed,
+      kind: 'lane',
+      yUp: false,
+    });
+    const colors = layoutLabelColors(band.collapsed ? 'collapsedLane' : 'lane', theme);
+    const caption = formatLayoutLabel(band.collapsed ? 'collapsedLane' : 'lane', {
+      name: band.label,
+      label: band.label,
+      count: band.count || 0,
+      hiddenCount: band.count || 0,
+      collapsed: !!band.collapsed,
+    });
     ctx.save();
     ctx.fillStyle = band.fill || 'rgba(47,95,138,0.10)';
-    ctx.strokeStyle = band.stroke || '#2F5F8A';
+    ctx.strokeStyle = band.stroke || colors.stroke;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
     ctx.rect(band.x, band.y, band.w, band.h);
     ctx.fill();
     ctx.stroke();
-    const headerH = Math.min(26, band.h);
-    ctx.fillStyle = panel;
-    ctx.fillRect(band.x, band.y, band.w, headerH);
-    ctx.fillStyle = band.stroke || text;
+    const header = geom.headerRect;
+    ctx.fillStyle = panel || colors.panel;
+    ctx.fillRect(header.x, header.y, header.w, header.h);
+    ctx.fillStyle = band.stroke || text || colors.text;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    const mark = band.collapsed ? '+' : '−';
-    const caption = `${mark} ${band.label} · ${band.count}`;
     let font = 12;
     ctx.font = `bold ${font}px system-ui, sans-serif`;
-    while (font > 9 && ctx.measureText(caption).width > band.w - 14) {
+    while (font > 9 && ctx.measureText(caption).width > header.w - 14) {
       font -= 1;
       ctx.font = `bold ${font}px system-ui, sans-serif`;
     }
     ctx.save();
     ctx.beginPath();
-    ctx.rect(band.x, band.y, band.w, headerH);
+    ctx.rect(header.x, header.y, header.w, header.h);
     ctx.clip();
-    ctx.fillText(caption, band.x + 8, band.y + headerH / 2);
+    ctx.fillText(caption, header.x + 8, header.y + header.h / 2);
     ctx.restore();
     ctx.fillStyle = muted;
     ctx.restore();
@@ -424,7 +595,15 @@ export function hitLane(bands, point, orientation = 'horizontal') {
 
 function headerHit(band, point, orientation) {
   if (!band) return false;
-  return point.y <= band.y + 26;
+  const header = band.headerRect || regionGeometry({
+    outer: { x: band.x, y: band.y, w: band.w, h: band.h },
+    orientation,
+    collapsed: !!band.collapsed,
+    kind: 'lane',
+    yUp: false,
+  }).headerRect;
+  return point.x >= header.x && point.x <= header.x + header.w
+    && point.y >= header.y && point.y <= header.y + header.h;
 }
 
 function dividerHit(band, point, orientation) {
@@ -584,8 +763,15 @@ function bindSwimLanePointer(api) {
     const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     const pools = api.S.swimPoolBands || [];
     const poolHit = pools.find(pool => {
-      if (laneState(api).orientation === 'vertical') return point.y <= pool.y + POOL_HEADER && point.x >= pool.x && point.x <= pool.x + pool.w;
-      return point.x <= pool.x + POOL_RAIL && point.y >= pool.y && point.y <= pool.y + pool.h;
+      const header = pool.headerRect || regionGeometry({
+        outer: { x: pool.x, y: pool.y, w: pool.w, h: pool.h },
+        orientation: laneState(api).orientation,
+        collapsed: !!pool.collapsed,
+        kind: 'pool',
+        yUp: false,
+      }).headerRect;
+      return point.x >= header.x && point.x <= header.x + header.w
+        && point.y >= header.y && point.y <= header.y + header.h;
     });
     if (poolHit) {
       drag = { kind: 'pool', key: poolHit.key, point, moved: false };

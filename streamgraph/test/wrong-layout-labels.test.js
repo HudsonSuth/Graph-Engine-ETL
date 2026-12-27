@@ -40,3 +40,16 @@ test('layout suite fails when labels are unreadable, edges detach, routing is no
   assert.match(out, /✖ [^\n]*row between them/);
   assert.match(out, /✖ [^\n]*zooming a drawing keeps the same crossing count/);
 });
+
+test('grouped layout label suite fails when LAYOUT_LABELS_IMPL=wrong overlaps headers and content', () => {
+  const file = fileURLToPath(new URL('./grouped-layout-labels.test.js', import.meta.url));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'NODE_TEST_CONTEXT'));
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=spec', file], {
+    env: { ...env, LAYOUT_LABELS_IMPL: 'wrong' }, encoding: 'utf8', timeout: 120000,
+  });
+  assert.notEqual(r.status, 0, 'suite must fail with LAYOUT_LABELS_IMPL=wrong');
+  const out = `${r.stdout}\n${r.stderr}`;
+  assert.match(out, /✖ [^\n]*headerRect disjoint from contentRect/);
+  assert.match(out, /✖ [^\n]*horizontal pool rails stay clear/);
+  assert.match(out, /✖ [^\n]*vertical pool headers stay clear/);
+});

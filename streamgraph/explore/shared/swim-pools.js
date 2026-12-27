@@ -10,15 +10,19 @@ import {
   assignNodesToLanes, emptySwimLaneState, isLaneMetaEdgeId, isLaneSummaryId,
   layoutSwimLanes, nodeInsideLane, swimLaneView,
 } from './swim-lanes.js';
+import {
+  attachRegionGeometry, isWrongLayoutLabelsImpl, regionGeometry,
+} from './layout-labels.js';
 
 const WRONG = typeof process !== 'undefined' && process.env?.SWIM_POOLS_IMPL === 'wrong';
 
 export const UNASSIGNED_POOL = 'Unassigned';
 export const POOL_SUMMARY_PREFIX = 'sp:';
 export const POOL_META_PREFIX = 'pm:';
-export const POOL_RAIL = 112;
-export const POOL_HEADER = 56;
-export const POOL_GAP = 20;
+export const POOL_RAIL = 40;
+export const POOL_HEADER = 28;
+export const POOL_GAP = 16;
+export const POOL_PAD = 16;
 
 const SHOP_POOLS = [
   { id: 'Demand', label: 'Demand', lanes: ['Customer', 'Order'] },
@@ -246,6 +250,48 @@ function unionBands(bands) {
   return { x, y, w: right - x, h: top - y };
 }
 
+function poolGeometry(pool, orientation, wrong = false) {
+  return regionGeometry({
+    outer: { x: pool.x, y: pool.y, w: pool.w, h: pool.h },
+    orientation,
+    collapsed: !!pool.collapsed,
+    kind: 'pool',
+    yUp: true,
+    headerSize: pool.collapsed ? COLLAPSED_BREADTH : (orientation === 'vertical' ? POOL_HEADER : POOL_RAIL),
+    pad: POOL_PAD,
+    wrong: wrong || isWrongLayoutLabelsImpl(),
+  });
+}
+
+function decoratePoolBand(pool, orientation) {
+  const geom = poolGeometry(pool, orientation);
+  return attachRegionGeometry({
+    ...pool,
+    ...geom,
+    header: POOL_HEADER,
+    rail: orientation === 'horizontal' ? POOL_RAIL : 0,
+    kind: 'pool',
+    orientation,
+    yUp: true,
+  }, {
+    orientation,
+    kind: 'pool',
+    yUp: true,
+    collapsed: !!pool.collapsed,
+    headerSize: pool.collapsed ? COLLAPSED_BREADTH : (orientation === 'vertical' ? POOL_HEADER : POOL_RAIL),
+    pad: POOL_PAD,
+  });
+}
+
+function decorateLaneAfterPool(band, orientation) {
+  return attachRegionGeometry({ ...band, kind: 'lane', orientation, yUp: true }, {
+    orientation,
+    kind: 'lane',
+    yUp: true,
+    collapsed: !!band.collapsed,
+  });
+}
+
 function shiftBand(band, dx, dy) {
   return { ...band, x: band.x + dx, y: band.y + dy };
 }
@@ -314,17 +360,21 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
   const bands = laid.bands.map(band => ({ ...band }));
   const poolBands = [];
 
+  const labelsWrong = isWrongLayoutLabelsImpl();
+  const railShift = labelsWrong ? 0 : POOL_RAIL + POOL_PAD;
+  const headerShift = labelsWrong ? 0 : POOL_HEADER + POOL_PAD;
+
   if (orientation === 'horizontal') {
     for (const band of bands) {
-      band.x += POOL_RAIL;
-      shiftPositions(positions, laneNodeIds(band), POOL_RAIL, 0);
+      band.x += railShift;
+      shiftPositions(positions, laneNodeIds(band), railShift, 0);
       band.w = Math.max(band.w, ...bands.map(item => item.w));
     }
     let extra = 0;
     for (const [index, pool] of resolved.pools.entries()) {
       const members = bands.filter(band => pool.lanes.includes(band.key));
       if (!members.length) continue;
-      if (index > 0) extra += POOL_GAP;
+      if (index > 0) extra += collapsedPools.size ? Math.max(POOL_GAP, 72) : POOL_GAP;
       if (extra) {
         for (const band of members) {
           band.y -= extra;
@@ -337,10 +387,10 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
         id: pool.id,
         key: pool.id,
         label: pool.label,
-        x: box.x - POOL_RAIL,
-        y: collapsed ? box.y + box.h - COLLAPSED_BREADTH : box.y,
-        w: box.w + POOL_RAIL,
-        h: collapsed ? COLLAPSED_BREADTH : box.h,
+        x: box.x - railShift,
+        y: collapsed ? box.y + box.h - COLLAPSED_BREADTH : box.y - POOL_PAD,
+        w: box.w + railShift + POOL_PAD,
+        h: collapsed ? COLLAPSED_BREADTH : box.h + POOL_PAD * 2,
         collapsed,
         lanes: [...pool.lanes],
         count: members.reduce((sum, band) => sum + (band.count || 0), 0),
@@ -360,22 +410,43 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
             shiftPositions(positions, laneNodeIds(band), 0, dy);
           }
         }
-        positions[poolSummaryId(pool.id)] = {
-          x: poolBand.x + poolBand.w / 2,
-          y: poolBand.y + poolBand.h / 2,
-        };
+        const geom = poolGeometry(poolBand, orientation);
+        positions[poolSummaryId(pool.id)] = { ...geom.summaryAnchor };
         extra += Math.max(0, box.h - COLLAPSED_BREADTH);
       }
       poolBands.push(poolBand);
+    }
+    if (collapsedPools.size && poolBands.length > 1) {
+      const ordered = [...poolBands].sort((a, b) => (b.y + b.h) - (a.y + a.h));
+      for (let i = 1; i < ordered.length; i++) {
+        const above = ordered[i - 1];
+        const below = ordered[i];
+        const gap = above.y - (below.y + below.h);
+        const want = 88;
+        if (gap > want) {
+          const dy = gap - want;
+          below.y += dy;
+          for (const band of bands.filter(item => below.lanes.includes(item.key))) {
+            band.y += dy;
+            shiftPositions(positions, laneNodeIds(band), 0, dy);
+          }
+          if (below.collapsed && positions[poolSummaryId(below.key)]) {
+            positions[poolSummaryId(below.key)] = {
+              x: positions[poolSummaryId(below.key)].x,
+              y: positions[poolSummaryId(below.key)].y + dy,
+            };
+          }
+        }
+      }
     }
     const span = Math.max(...bands.map(band => band.x + band.w), ...poolBands.map(pool => pool.x + pool.w));
     for (const band of bands) band.w = span - band.x;
     for (const pool of poolBands) pool.w = span - pool.x;
   } else {
     for (const band of bands) {
-      band.y -= POOL_HEADER;
+      band.y -= headerShift;
       band.h += 0;
-      shiftPositions(positions, laneNodeIds(band), 0, -POOL_HEADER);
+      shiftPositions(positions, laneNodeIds(band), 0, -headerShift);
     }
     let extra = 0;
     for (const [index, pool] of resolved.pools.entries()) {
@@ -397,7 +468,7 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
         x: box.x,
         y: box.y,
         w: collapsed ? Math.max(148, box.w) : box.w,
-        h: box.h + POOL_HEADER,
+        h: box.h + headerShift,
         collapsed,
         lanes: [...pool.lanes],
         count: members.reduce((sum, band) => sum + (band.count || 0), 0),
@@ -407,32 +478,37 @@ export function layoutSwimPools(nodes = [], links = [], options = {}) {
         ...poolStyle(index),
       };
       poolBand.y = box.y;
-      poolBand.h = box.h + POOL_HEADER;
+      poolBand.h = box.h + headerShift;
       if (collapsed) {
-        positions[poolSummaryId(pool.id)] = {
-          x: poolBand.x + poolBand.w / 2,
-          y: poolBand.y + poolBand.h / 2,
-        };
+        poolBand.h = Math.max(COLLAPSED_BREADTH, 148);
+        const geom = poolGeometry(poolBand, orientation);
+        positions[poolSummaryId(pool.id)] = { ...geom.summaryAnchor };
       }
       poolBands.push(poolBand);
     }
     const spanTop = Math.max(...poolBands.map(pool => pool.y + pool.h), 0);
     const spanBottom = Math.min(...poolBands.map(pool => pool.y), 0);
     for (const pool of poolBands) {
+      if (pool.collapsed) continue;
       pool.y = spanBottom;
       pool.h = spanTop - spanBottom;
     }
     for (const band of bands) {
+      const pool = poolBands.find(entry => entry.lanes.includes(band.key));
+      if (pool?.collapsed) continue;
       band.y = spanBottom;
-      band.h = (spanTop - POOL_HEADER) - spanBottom;
+      band.h = (spanTop - headerShift) - spanBottom;
     }
   }
 
+  const decoratedPools = poolBands.map(pool => decoratePoolBand(pool, orientation));
+  const decoratedLanes = bands.map(band => decorateLaneAfterPool(band, orientation));
+
   return {
     positions,
-    bands,
-    pools: poolBands,
-    poolBands,
+    bands: decoratedLanes,
+    pools: decoratedPools,
+    poolBands: decoratedPools,
     order: laid.order,
     assignment: laid.assignment,
     orientation,
@@ -453,21 +529,17 @@ export function poolContainsLane(pool, lane) {
 
 export function headersOverlap(pool, lane, orientation = 'horizontal') {
   if (!pool || !lane) return false;
-  if (orientation === 'vertical') {
-    const poolHeader = { x: pool.x, y: pool.y + pool.h - POOL_HEADER, w: pool.w, h: POOL_HEADER };
-    const laneHeader = { x: lane.x, y: lane.y + lane.h - 26, w: lane.w, h: 26 };
-    return poolHeader.x < laneHeader.x + laneHeader.w
-      && poolHeader.x + poolHeader.w > laneHeader.x
-      && poolHeader.y < laneHeader.y + laneHeader.h
-      && poolHeader.y + poolHeader.h > laneHeader.y;
-  }
-  const poolRail = { x: pool.x, y: pool.y, w: POOL_RAIL, h: pool.h };
-  const laneHeader = { x: lane.x, y: lane.y + lane.h - 26, w: Math.min(lane.w, 160), h: 26 };
-  return poolRail.x < lane.x + lane.w
-    && poolRail.x + poolRail.w > lane.x
-    && poolRail.y < lane.y + lane.h
-    && poolRail.y + poolRail.h > lane.y
-    && lane.x < pool.x + POOL_RAIL;
+  const poolGeom = pool.headerRect ? pool : poolGeometry(pool, orientation);
+  const laneGeom = lane.headerRect ? lane : regionGeometry({
+    outer: { x: lane.x, y: lane.y, w: lane.w, h: lane.h },
+    orientation,
+    kind: 'lane',
+    collapsed: !!lane.collapsed,
+    yUp: true,
+  });
+  const a = poolGeom.headerRect;
+  const b = laneGeom.headerRect;
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
 }
 
 function originalLinks(links = []) {
