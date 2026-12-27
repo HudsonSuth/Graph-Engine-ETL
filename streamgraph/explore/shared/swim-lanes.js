@@ -7,6 +7,10 @@
 
 import { nodeBlockBox } from './labels.js';
 import { buildMetaEdges, supernodeCentre } from './supernodes.js';
+import {
+  buildContainmentForest, containerBoxes, descendantsOf,
+} from './container-nodes.js';
+import { nestedLayout } from './nested-layout.js';
 
 const WRONG = typeof process !== 'undefined' && process.env?.SWIM_LANES_IMPL === 'wrong';
 
@@ -64,19 +68,31 @@ export function emptySwimLaneState() {
     sizes: {},
     collapsed: [],
     snapshots: {},
+    poolsOn: false,
+    poolBy: 'auto',
+    pools: [],
+    poolOrder: [],
+    poolCollapsed: [],
+    poolSnapshots: {},
+    lanePool: {},
   };
 }
 
 export function swimLaneStateFromUrl(params) {
   const state = emptySwimLaneState();
   const raw = params?.get?.('swimlanes');
-  if (raw == null || raw === '' || raw === '0' || raw === 'false') return state;
+  const poolsRaw = params?.get?.('swimPools');
+  const poolsOn = poolsRaw != null && poolsRaw !== '' && poolsRaw !== '0' && poolsRaw !== 'false';
+  if ((raw == null || raw === '' || raw === '0' || raw === 'false') && !poolsOn) return state;
   state.on = true;
   if (raw === 'vertical' || raw === 'columns') state.orientation = 'vertical';
   const orientation = params.get('swimOrientation');
   if (SWIM_ORIENTATIONS.includes(orientation)) state.orientation = orientation;
   const groupBy = params.get('swimGroupBy');
   if (groupBy) state.groupBy = groupBy;
+  if (poolsOn) state.poolsOn = true;
+  const poolBy = params.get('swimPoolBy');
+  if (poolBy) state.poolBy = poolBy;
   return state;
 }
 
@@ -152,16 +168,39 @@ export function laneKeyFor(node, groupBy = 'type', { wrong = WRONG } = {}) {
   return categoricalValue(raw) || UNASSIGNED_LANE;
 }
 
-export function assignNodesToLanes(nodes = [], groupBy = 'type', { wrong = WRONG } = {}) {
+function addLaneMember(lanes, byNode, id, key) {
+  byNode[id] = key;
+  if (!lanes.has(key)) lanes.set(key, []);
+  lanes.get(key).push(id);
+}
+
+export function assignNodesToLanes(nodes = [], groupBy = 'type', { wrong = WRONG, forest = null } = {}) {
   const lanes = new Map();
   const byNode = {};
-  for (const node of nodes) {
-    const key = laneKeyFor(node, groupBy, { wrong });
-    byNode[node.id] = key;
-    if (!lanes.has(key)) lanes.set(key, []);
-    lanes.get(key).push(node.id);
+  const ids = new Set(nodes.map(node => node.id));
+  const useForest = !wrong && forest?.parentOf && Object.keys(forest.parentOf).length;
+  if (useForest) {
+    const byId = new Map(nodes.map(node => [node.id, node]));
+    for (const node of nodes) {
+      const parent = forest.parentOf[node.id];
+      if (parent && ids.has(parent)) continue;
+      const key = laneKeyFor(node, groupBy, { wrong: false });
+      addLaneMember(lanes, byNode, node.id, key);
+      for (const child of descendantsOf(forest, node.id)) {
+        if (!ids.has(child) || byNode[child]) continue;
+        addLaneMember(lanes, byNode, child, key);
+      }
+    }
+    for (const node of nodes) {
+      if (byNode[node.id]) continue;
+      addLaneMember(lanes, byNode, node.id, laneKeyFor(byId.get(node.id) || node, groupBy, { wrong: false }));
+    }
+  } else {
+    for (const node of nodes) {
+      addLaneMember(lanes, byNode, node.id, laneKeyFor(node, groupBy, { wrong }));
+    }
   }
-  for (const ids of lanes.values()) ids.sort((a, b) => String(a).localeCompare(String(b)));
+  for (const laneIds of lanes.values()) laneIds.sort((a, b) => String(a).localeCompare(String(b)));
   return { byNode, lanes };
 }
 
@@ -340,6 +379,189 @@ function membersOf(nodes, ids) {
   return ids.map(id => byId.get(id)).filter(Boolean);
 }
 
+function linkEnds(link) {
+  return {
+    source: link?.source ?? link?.s ?? link?.fromId,
+    target: link?.target ?? link?.t ?? link?.toId,
+  };
+}
+
+function asPositionMap(laid) {
+  if (laid instanceof Map) return laid;
+  const map = new Map();
+  for (const [id, raw] of Object.entries(laid || {})) {
+    const point = posOf({ [id]: raw }, id);
+    if (point) map.set(id, point);
+  }
+  return map;
+}
+
+function resolveForest(nodes, links, options = {}) {
+  if (options.forest) return options.forest;
+  if (!options.containersOn) return null;
+  return buildContainmentForest(nodes, links || []);
+}
+
+function nestedLaneItems(members, links, forest, collapsed, sizes) {
+  const ids = new Set(members.map(node => node.id));
+  const subLinks = (links || []).filter(link => {
+    const { source, target } = linkEnds(link);
+    return ids.has(source) && ids.has(target);
+  });
+  const subForest = forest && forest.containers?.length
+    ? forest
+    : buildContainmentForest(members, subLinks);
+  const laneHasContainer = (subForest.containers || []).some(container => (
+    ids.has(container.id) || (subForest.childrenOf[container.id] || []).some(child => ids.has(child))
+  ));
+  if (!laneHasContainer) {
+    return {
+      items: members.map(node => ({
+        id: node.id,
+        ...sizes.get(node.id),
+        kind: 'node',
+        nodeIds: [node.id],
+      })),
+      local: Object.fromEntries(members.map(node => [node.id, { x: 0, y: 0 }])),
+    };
+  }
+  const laid = asPositionMap(nestedLayout(members, subLinks, {
+    nested: true,
+    nestedChild: 'grid',
+    nestedContainer: 'grid',
+  }, { forest: subForest, collapsed: collapsed || [] }));
+  const memberBoxes = {};
+  for (const node of members) {
+    const point = laid.get(node.id) || { x: 0, y: 0 };
+    const size = sizes.get(node.id);
+    memberBoxes[node.id] = { x: point.x - size.w / 2, y: point.y - size.h / 2, w: size.w, h: size.h };
+  }
+  const boxes = containerBoxes(subForest, memberBoxes, { collapsed: collapsed || [] });
+  const contained = new Set();
+  for (const box of boxes) {
+    contained.add(box.id);
+    for (const child of descendantsOf(subForest, box.id)) contained.add(child);
+  }
+  const items = [];
+  const local = {};
+  for (const box of boxes.filter(entry => !subForest.parentOf[entry.id])) {
+    const nodeIds = [box.id, ...descendantsOf(subForest, box.id)].filter(id => ids.has(id));
+    const cx = box.x + box.w / 2;
+    const cy = box.y + box.h / 2;
+    items.push({ id: box.id, w: box.w, h: box.h, kind: 'group', nodeIds });
+    for (const id of nodeIds) {
+      const point = laid.get(id);
+      if (!point) continue;
+      local[id] = { x: point.x - cx, y: point.y - cy };
+    }
+  }
+  for (const node of members) {
+    if (contained.has(node.id)) continue;
+    const size = sizes.get(node.id);
+    items.push({ id: node.id, w: size.w, h: size.h, kind: 'node', nodeIds: [node.id] });
+    local[node.id] = { x: 0, y: 0 };
+  }
+  items.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+  return { items, local };
+}
+
+function itemSize(item) {
+  return { w: Math.max(34, item.w), h: Math.max(24, item.h) };
+}
+
+function packHorizontalItems(items, originX, topY, breadth, span) {
+  const positions = {};
+  const innerH = Math.max(24, breadth - HEADER - PAD * 2);
+  const maxRowH = items.reduce((max, item) => Math.max(max, item.h), 24);
+  const rows = Math.max(1, Math.floor((innerH + NODE_GAP_Y) / (maxRowH + NODE_GAP_Y)));
+  const cols = Math.max(1, Math.ceil(items.length / rows));
+  const innerTop = topY - HEADER - PAD;
+  let x = originX + PAD;
+  let row = 0;
+  let col = 0;
+  let rowH = 0;
+  let rowTop = innerTop;
+  let maxRight = originX + PAD;
+  for (const item of items) {
+    const size = itemSize(item);
+    if (col >= cols) {
+      col = 0;
+      row += 1;
+      x = originX + PAD;
+      rowTop -= rowH + NODE_GAP_Y;
+      rowH = 0;
+    }
+    positions[item.id] = { x: x + size.w / 2, y: rowTop - size.h / 2 };
+    x += size.w + NODE_GAP_X;
+    maxRight = Math.max(maxRight, x);
+    rowH = Math.max(rowH, size.h);
+    col += 1;
+  }
+  const usedH = HEADER + PAD * 2 + Math.max(maxRowH, innerTop - (rowTop - rowH));
+  const usedW = Math.max(span, maxRight - originX + PAD);
+  return { positions, usedH: Math.max(MIN_BREADTH, usedH), usedW, rows };
+}
+
+function packVerticalItems(items, leftX, originY, breadth, span) {
+  const positions = {};
+  const innerW = Math.max(34, breadth - PAD * 2);
+  const maxColW = items.reduce((max, item) => Math.max(max, item.w), 34);
+  const cols = Math.max(1, Math.floor((innerW + NODE_GAP_X) / (maxColW + NODE_GAP_X)));
+  const rows = Math.max(1, Math.ceil(items.length / cols));
+  const innerLeft = leftX + PAD;
+  let y = originY - HEADER - PAD;
+  let col = 0;
+  let row = 0;
+  let colW = 0;
+  let colLeft = innerLeft;
+  let minBottom = originY - PAD;
+  for (const item of items) {
+    const size = itemSize(item);
+    if (row >= rows) {
+      row = 0;
+      col += 1;
+      y = originY - HEADER - PAD;
+      colLeft += colW + NODE_GAP_X;
+      colW = 0;
+    }
+    positions[item.id] = { x: colLeft + size.w / 2, y: y - size.h / 2 };
+    y -= size.h + NODE_GAP_Y;
+    minBottom = Math.min(minBottom, y);
+    colW = Math.max(colW, size.w);
+    row += 1;
+  }
+  const usedW = PAD * 2 + Math.max(maxColW, colLeft + colW - leftX);
+  const usedH = Math.max(span, originY - minBottom + PAD);
+  return { positions, usedW: Math.max(MIN_BREADTH, usedW), usedH, cols };
+}
+
+function measureHorizontalItems(items) {
+  if (!items.length) return MIN_BREADTH;
+  const rows = Math.max(1, Math.ceil(items.length / Math.max(1, Math.ceil(Math.sqrt(items.length)))));
+  const h = items.reduce((max, item) => Math.max(max, item.h), 24);
+  return Math.max(MIN_BREADTH, HEADER + PAD * 2 + rows * h + (rows - 1) * NODE_GAP_Y);
+}
+
+function measureVerticalItems(items, label = '') {
+  if (!items.length) return Math.max(MIN_BREADTH, headerWidth(label, 0));
+  const cols = Math.max(1, Math.ceil(items.length / Math.max(1, Math.ceil(Math.sqrt(items.length)))));
+  const w = items.reduce((max, item) => Math.max(max, item.w), 34);
+  return Math.max(headerWidth(label, items.length), PAD * 2 + cols * w + (cols - 1) * NODE_GAP_X);
+}
+
+function emitItemPositions(itemPositions, packed, local) {
+  const positions = {};
+  for (const item of packed.items) {
+    const centre = itemPositions[item.id];
+    if (!centre) continue;
+    for (const id of item.nodeIds) {
+      const offset = local[id] || { x: 0, y: 0 };
+      positions[id] = { x: centre.x + offset.x, y: centre.y + offset.y };
+    }
+  }
+  return positions;
+}
+
 /**
  * Place every visible node in its lane. Horizontal lanes are rows; vertical
  * lanes are columns. Nodes stay inside the lane content area.
@@ -349,12 +571,23 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
   const orientation = options.orientation === 'vertical' ? 'vertical' : 'horizontal';
   const groupBy = options.groupBy || 'type';
   const collapsed = closedSet(options.collapsed);
-  const assigned = assignNodesToLanes(nodes, groupBy, { wrong });
+  const forest = resolveForest(nodes, links, options);
+  const assigned = assignNodesToLanes(nodes, groupBy, { wrong, forest });
   const order = resolveLaneOrder([...assigned.lanes.keys()], options.order);
   const sizes = new Map(nodes.map(node => [node.id, nodeSize(node)]));
+  const collapsedContainers = options.collapsedContainers || options.collapsedBoxes || [];
   const positions = {};
   const bands = [];
   let span = contentSpan(nodes);
+  const lanePack = key => {
+    const ids = assigned.lanes.get(key) || [];
+    const members = membersOf(nodes, ids);
+    if (forest?.containers?.length) return nestedLaneItems(members, links, forest, collapsedContainers, sizes);
+    return {
+      items: members.map(node => ({ id: node.id, ...sizes.get(node.id), kind: 'node', nodeIds: [node.id] })),
+      local: Object.fromEntries(members.map(node => [node.id, { x: 0, y: 0 }])),
+    };
+  };
 
   if (wrong) {
     nodes.forEach((node, i) => {
@@ -386,8 +619,9 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
     for (const [index, key] of order.entries()) {
       const ids = assigned.lanes.get(key) || [];
       const members = membersOf(nodes, ids);
+      const packedLane = lanePack(key);
       const isCollapsed = collapsed.has(key);
-      const measured = isCollapsed ? 148 : measureVertical(members, sizes, key);
+      const measured = isCollapsed ? 148 : measureVerticalItems(packedLane.items, key);
       const breadth = isCollapsed ? Math.max(148, headerWidth(key, ids.length)) : Math.max(headerWidth(key, ids.length), Number(options.sizes?.[key]) || measured);
       const band = {
         id: key,
@@ -406,8 +640,8 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
       if (isCollapsed) {
         positions[laneSummaryId(key)] = { x: cursorX + breadth / 2, y: topY - span / 2 };
       } else {
-        const packed = packVertical(members, sizes, cursorX, topY, breadth, span);
-        Object.assign(positions, packed.positions);
+        const packed = packVerticalItems(packedLane.items, cursorX, topY, breadth, span);
+        Object.assign(positions, emitItemPositions(packed.positions, packedLane, packedLane.local));
         span = Math.max(span, packed.usedH);
         band.h = span;
         band.y = topY - span;
@@ -432,8 +666,9 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
     for (const [index, key] of order.entries()) {
       const ids = assigned.lanes.get(key) || [];
       const members = membersOf(nodes, ids);
+      const packedLane = lanePack(key);
       const isCollapsed = collapsed.has(key);
-      const measured = isCollapsed ? COLLAPSED_BREADTH : measureHorizontal(members, sizes);
+      const measured = isCollapsed ? COLLAPSED_BREADTH : measureHorizontalItems(packedLane.items);
       const breadth = isCollapsed ? COLLAPSED_BREADTH : Math.max(MIN_BREADTH, Number(options.sizes?.[key]) || measured);
       const band = {
         id: key,
@@ -452,8 +687,8 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
       if (isCollapsed) {
         positions[laneSummaryId(key)] = { x: leftX + span / 2, y: cursorY - breadth / 2 };
       } else {
-        const packed = packHorizontal(members, sizes, leftX, cursorY, breadth, span);
-        Object.assign(positions, packed.positions);
+        const packed = packHorizontalItems(packedLane.items, leftX, cursorY, breadth, span);
+        Object.assign(positions, emitItemPositions(packed.positions, packedLane, packedLane.local));
         span = Math.max(span, packed.usedW);
         band.w = span;
         for (const node of members) {
@@ -529,7 +764,7 @@ function originalLinks(links = []) {
 }
 
 export function collapsedLaneGroups(nodes = [], state = {}, { wrong = WRONG } = {}) {
-  const assigned = assignNodesToLanes(nodes, state.groupBy || 'type', { wrong: false });
+  const assigned = assignNodesToLanes(nodes, state.groupBy || 'type', { wrong: false, forest: state.forest || null });
   const collapsed = closedSet(state.collapsed);
   return [...collapsed].sort().map(key => {
     const members = assigned.lanes.get(key) || [];
@@ -612,7 +847,7 @@ export function collapseLaneInPlace(state, key, {
   wrong = WRONG,
 } = {}) {
   const current = { ...emptySwimLaneState(), ...state, sizes: { ...(state?.sizes || {}) }, snapshots: { ...(state?.snapshots || {}) } };
-  const assigned = assignNodesToLanes(nodes, current.groupBy || 'type', { wrong: false });
+  const assigned = assignNodesToLanes(nodes, current.groupBy || 'type', { wrong: false, forest: current.forest || null });
   const members = assigned.lanes.get(key) || [];
   if (!members.length) return { ok: false, reason: 'unknown lane', state: current };
   const summaryId = laneSummaryId(key);
