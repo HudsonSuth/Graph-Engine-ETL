@@ -783,40 +783,115 @@ export function layoutSwimLanes(nodes = [], links = [], options = {}) {
   }
 
   const decorated = bands.map(band => decorateLaneBand(band, orientation));
-  if (forest?.containers?.length) {
-    const members = {};
-    for (const node of nodes) {
-      const point = positions[node.id];
-      const size = sizes.get(node.id);
-      if (!point || !size) continue;
-      members[node.id] = { x: point.x - size.w / 2, y: point.y - size.h / 2, w: size.w, h: size.h };
-    }
-    const boxes = containerBoxes(forest, members, { collapsed: collapsedContainers, yUp: true });
-    for (const band of decorated) {
-      if (band.collapsed || !band.headerRect) continue;
-      for (const box of boxes) {
-        const owned = (band.members || []).includes(box.id)
-          || descendantsOf(forest, box.id).some(id => (band.members || []).includes(id));
-        if (!owned) continue;
-        const overlap = box.y + box.h - band.headerRect.y;
-        if (overlap > -8) {
-          const dy = -(overlap + 12);
-          const ids = [box.id, ...descendantsOf(forest, box.id)];
-          for (const id of ids) {
-            if (positions[id]) positions[id] = { x: positions[id].x, y: positions[id].y + dy };
-          }
-        }
-        if (orientation === 'vertical' && box.x < band.contentRect.x) {
-          const dx = band.contentRect.x - box.x + 8;
-          const ids = [box.id, ...descendantsOf(forest, box.id)];
-          for (const id of ids) {
-            if (positions[id]) positions[id] = { x: positions[id].x + dx, y: positions[id].y };
-          }
-        }
-      }
+  fitContainersInLaneContent({
+    bands: decorated,
+    positions,
+    nodes,
+    forest,
+    collapsedContainers,
+    orientation,
+    viewScale: options.viewScale,
+  });
+  return { positions, bands: decorated, order, assignment: assigned.byNode, orientation, groupBy };
+}
+
+function drawnNodeSize(node) {
+  const box = nodeBlockBox({
+    id: node?.id,
+    x: 0,
+    y: 0,
+    label: node?.label || node?.id || '',
+    name: node?.label || node?.id || '',
+    type: node?.type || '',
+    fontSize: 13,
+  });
+  return { w: Math.max(34, box.w), h: Math.max(24, box.h) };
+}
+
+function containerMemberBoxes(nodes, positions, forest, collapsedContainers) {
+  const members = {};
+  for (const node of nodes) {
+    const point = positions[node.id];
+    const size = drawnNodeSize(node);
+    if (!point || !size) continue;
+    members[node.id] = { x: point.x - size.w / 2, y: point.y - size.h / 2, w: size.w, h: size.h };
+  }
+  return containerBoxes(forest, members, { collapsed: collapsedContainers, yUp: true });
+}
+
+function laneOwnsContainer(band, box, forest) {
+  return (band.members || []).includes(box.id)
+    || descendantsOf(forest, box.id).some(id => (band.members || []).includes(id));
+}
+
+function shiftIds(positions, ids, dx, dy) {
+  if (!dx && !dy) return;
+  for (const id of ids) {
+    if (!positions[id]) continue;
+    positions[id] = { x: positions[id].x + dx, y: positions[id].y + dy };
+  }
+}
+
+/**
+ * Keep nested container boxes inside each expanded lane's contentRect, with
+ * padding off the header, rail, and lane edges. Graph space is y-up.
+ */
+export function fitContainersInLaneContent({
+  bands = [],
+  positions = {},
+  nodes = [],
+  forest = null,
+  collapsedContainers = [],
+  orientation = 'horizontal',
+  viewScale = 1,
+  pad = 8,
+} = {}) {
+  if (!bands.length) return positions;
+  for (const band of bands) {
+    if (band.collapsed) continue;
+    for (const id of band.members || []) {
+      const node = nodes.find(entry => entry.id === id);
+      if (!node || !positions[id]) continue;
+      positions[id] = clampNodeToLane(positions[id], nodeSize(node, viewScale), band, orientation);
     }
   }
-  return { positions, bands: decorated, order, assignment: assigned.byNode, orientation, groupBy };
+  if (!forest?.containers?.length) return positions;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const boxes = containerMemberBoxes(nodes, positions, forest, collapsedContainers);
+    let moved = false;
+    for (const band of bands) {
+      if (band.collapsed) continue;
+      const geom = band.contentRect ? band : laneGeometry(band, orientation);
+      const content = geom.contentRect;
+      if (!content) continue;
+      const minX = content.x + pad;
+      const maxX = content.x + content.w - pad;
+      const minY = content.y + pad;
+      const maxY = content.y + content.h - pad;
+      for (const box of boxes) {
+        if (!laneOwnsContainer(band, box, forest)) continue;
+        let dx = 0;
+        let dy = 0;
+        if (box.w <= Math.max(8, maxX - minX)) {
+          if (box.x < minX) dx = minX - box.x;
+          else if (box.x + box.w > maxX) dx = maxX - (box.x + box.w);
+        } else if (box.x < minX) {
+          dx = minX - box.x;
+        }
+        if (box.h <= Math.max(8, maxY - minY)) {
+          if (box.y + box.h > maxY) dy = maxY - (box.y + box.h);
+          else if (box.y < minY) dy = minY - box.y;
+        } else if (box.y + box.h > maxY) {
+          dy = maxY - (box.y + box.h);
+        }
+        if (!dx && !dy) continue;
+        moved = true;
+        shiftIds(positions, [box.id, ...descendantsOf(forest, box.id)], dx, dy);
+      }
+    }
+    if (!moved) break;
+  }
+  return positions;
 }
 
 /** Move a lane to a new index. The band and its nodes travel together. */

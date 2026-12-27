@@ -2299,6 +2299,9 @@ async function applyViewState(st, { animate = true } = {}) {
   const pos = st.positions && Object.keys(st.positions).length ? st.positions : null;
   if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; S.metrics.layoutDeferred = false; S.metrics.layoutDone = true; }
   else { const w = waitLayout(); runLayout({ full: true }); await w; if (S.layout.animate) await sleep((S.layout.durationMs || 400) + 60); }
+  // Restore the saved camera before swim-lane layout so viewScale matches the
+  // drawing that was saved; otherwise nested containers can sit against headers.
+  if (st.camera && S.swimLanes?.on) renderer.getCamera().setState(st.camera);
   if (S.swimLanes?.on) applySwimLaneLayout(swimLaneApi(), { fit: false });
   else refreshContainers(containerUiApi());
   renderer.refresh();
