@@ -19,6 +19,8 @@ import { bindContainerDetails, bindContainers, collapseContainer, containerDetai
 import { applySwimLaneLayout, bindSwimLanes, clampDraggedNode, currentLaneBands, currentPoolBands, drawSwimLanes, drawSwimPools, expandLane, expandPool, isLaneSummary, isPoolSummary, syncSwimLaneControls, syncSwimLaneDrawing, toggleLane, togglePool } from './swim-lanes-ui.js';
 import { emptySwimLaneState, swimLaneStateFromUrl } from '../shared/swim-lanes.js';
 import { applyLayoutLabelOverrides, deoverlapLayoutLabels } from '../shared/layout-labels.js';
+import { applyNestedDrawing, captureNestedDrawing, exportDrawingPayload } from '../shared/nested-drawing.js';
+import { containerBoxes as graphContainerBoxes } from '../shared/container-nodes.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
 import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
@@ -1456,6 +1458,7 @@ function bind() {
   bindSupernodes(supernodeApi());
   bindContainers(containerUiApi());
   bindSwimLanes(swimLaneApi());
+  bindViewExports();
   bindTemporal(temporalApi());
   bindTemporalMetrics(temporalApi());
   for (const k of ['incremental', 'animate']) { $('#' + k).checked = !!S.layout[k]; $('#' + k).onchange = e => { S.layout[k] = e.target.checked; saveLayout(); }; }
@@ -1520,9 +1523,84 @@ function captureState({ positions = false } = {}) {
     time: { live: S.live, cut: S.live ? null : Number($('#time').value) },
     processor: { size: S.pm.size, alerts: S.pm.alerts },
     map: captureMapBlock(layerSnapshot(), { mode: S.map.mode, camera: S.map.view ? S.map.view.getCamera() : S.map.camera || null }),
+    nestedDrawing: captureNestedDrawing({
+      containers: S.containers,
+      swimLanes: S.swimLanes,
+      forest: S.containers?.forest,
+      laneBands: S.swimLaneBands,
+      layoutLabels: S.styleConfig?.layoutLabels || S.layoutLabels || null,
+    }),
   };
   if (S.currentView?.state?.presenter) st.presenter = S.currentView.state.presenter;
   return st;
+}
+function graphSpaceContainerBoxes() {
+  if (!S.containers?.on || !S.containers.forest) return [];
+  const visible = new Set(visibleExportIds());
+  const members = {};
+  graph.forEachNode((id, attr) => {
+    if (!visible.has(id) || !Number.isFinite(attr.x) || !Number.isFinite(attr.y)) return;
+    const item = attr.item || {};
+    const block = nodeBlockBox({ id, x: attr.x, y: attr.y, label: item.label || attr.label || id, name: item.label || attr.label || id, type: item.type || attr.nodeType || '', fontSize: 13 });
+    members[id] = { x: attr.x - block.w / 2, y: attr.y - block.h / 2, w: block.w, h: block.h };
+  });
+  return graphContainerBoxes(S.containers.forest, members, { collapsed: S.containers.collapsed, yUp: true })
+    .filter(box => visible.has(box.id) || (S.containers.forest.childrenOf?.[box.id] || []).some(id => visible.has(id) || S.containers.collapsed.has(box.id)));
+}
+function nestedExportDrawing() {
+  return exportDrawingPayload({
+    containers: S.containers,
+    swimLanes: S.swimLanes,
+    forest: S.containers?.forest,
+    laneBands: S.swimLanes?.bands || [],
+    poolBands: S.swimLanes?.poolBands || [],
+    containerBoxes: graphSpaceContainerBoxes(),
+    layoutLabels: S.styleConfig?.layoutLabels || S.layoutLabels || null,
+  });
+}
+function visibleExportIds() {
+  return graph.filterNodes(n => {
+    if (S.swimLaneHidden?.has(n) || S.supernodeHidden?.has(n)) return false;
+    if (S.containerHidden?.has(n) && !S.containers?.collapsed?.has(n)) return false;
+    try { return !renderer.getNodeState(n).isHidden; } catch { return true; }
+  });
+}
+function exportPositions(ids) {
+  return Object.fromEntries(ids.map(id => [id, { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') }]));
+}
+async function downloadViewExport(kind) {
+  const ids = visibleExportIds();
+  const theme = document.documentElement.classList.contains('hc') ? 'contrast' : S.theme;
+  const body = { ids, positions: exportPositions(ids), theme, title: S.currentView?.name || 'StreamGraph view', drawing: nestedExportDrawing() };
+  const r = await fetch(`/api/explore/x/export/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Export failed');
+  return r;
+}
+function bindViewExports() {
+  const save = (name, blob) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500); };
+  const svgBtn = $('#x-svg');
+  if (svgBtn && !svgBtn.dataset.nestedExport) {
+    svgBtn.dataset.nestedExport = '1';
+    svgBtn.onclick = async () => { try { save('streamgraph-view.svg', new Blob([await (await downloadViewExport('svg')).text()], { type: 'image/svg+xml' })); } catch (e) { toast(e.message); } };
+  }
+  const pngBtn = $('#x-png');
+  if (pngBtn && !pngBtn.dataset.nestedExport) {
+    pngBtn.dataset.nestedExport = '1';
+    pngBtn.onclick = async () => {
+      try {
+        const svg = await (await downloadViewExport('svg')).text(), img = new Image();
+        img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
+        const c = document.createElement('canvas'); c.width = img.naturalWidth * 2; c.height = img.naturalHeight * 2;
+        const g = c.getContext('2d'); g.scale(2, 2); g.drawImage(img, 0, 0);
+        c.toBlob(b => save('streamgraph-view.png', b), 'image/png');
+      } catch (e) { toast(e.message); }
+    };
+  }
+  for (const [sel, kind, name, type] of [['#x-json', 'json', 'streamgraph-view.json', 'application/json'], ['#x-graphml', 'graphml', 'streamgraph-view.graphml', 'application/graphml+xml'], ['#x-csv', 'csv', 'streamgraph-view.csv', 'text/csv']]) {
+    const btn = $(sel); if (!btn || btn.dataset.nestedExport) continue;
+    btn.dataset.nestedExport = '1';
+    btn.onclick = async () => { try { save(name, new Blob([await (await downloadViewExport(kind)).text()], { type })); } catch (e) { toast(e.message); } };
+  }
 }
 function waitLayout(ms = 15000) { return new Promise(r => { const t = setTimeout(r, ms); layoutWaiters.push(() => { clearTimeout(t); r(); }); }); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -2204,12 +2282,25 @@ async function applyViewState(st, { animate = true } = {}) {
   for (const id of st.pinned || []) if (graph.hasNode(id)) { S.pinned.add(id); restyleNode(id); }
   if (st.time) { $('#time').value = st.time.live !== false || st.time.cut == null ? 1000 : Math.min(999, st.time.cut); onTime(); }
   if (st.layout) { S.layout = { ...DEFAULT_LAYOUT, ...st.layout }; syncLayoutControls(); }
+  const layoutLabels = applyNestedDrawing(S, st.nestedDrawing || null);
+  if (layoutLabels) {
+    S.layoutLabels = layoutLabels;
+    S.styleConfig = { ...(S.styleConfig || {}), layoutLabels };
+    applyLayoutLabelOverrides({ layoutLabels });
+  } else if (!st.nestedDrawing) {
+    S.layoutLabels = null;
+  }
+  if ($('#containers-on')) $('#containers-on').checked = S.containers?.on !== false;
+  refreshContainers(containerUiApi());
+  syncSwimLaneControls(swimLaneApi());
   S.selected = new Set((st.selection || []).filter(id => graph.hasNode(id))); S.selectedLinks.clear();
   applyVisibility(); applyHighlight();
   await applyMapState(st.map, { animate });
   const pos = st.positions && Object.keys(st.positions).length ? st.positions : null;
   if (pos) { for (const [id, p] of Object.entries(pos)) if (graph.hasNode(id)) graph.mergeNodeAttributes(id, { x: p[0], y: p[1], placed: true }); anim = null; S.metrics.layoutDeferred = false; S.metrics.layoutDone = true; }
   else { const w = waitLayout(); runLayout({ full: true }); await w; if (S.layout.animate) await sleep((S.layout.durationMs || 400) + 60); }
+  if (S.swimLanes?.on) applySwimLaneLayout(swimLaneApi(), { fit: false });
+  else refreshContainers(containerUiApi());
   renderer.refresh();
   if (st.camera) { if (animate) await renderer.getCamera().animate(st.camera, { duration: 450 }); else renderer.getCamera().setState(st.camera); }
   else await fitCamera(st.fit === 'selection' && S.selected.size ? [...S.selected] : graph.filterNodes(n => !renderer.getNodeState(n).isHidden), animate);
@@ -2391,7 +2482,7 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   runTemporalCloseness: () => runTemporalCloseness(temporalApi()),
   runEvolvingCommunities: () => runEvolvingCommunities(temporalApi()),
   runBursts: () => runBursts(temporalApi()),
-  captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, get atlas() { return atlas; } };
+  captureState, applyViewState, loadView, saveView, updateView, renameView, deleteView, refreshViews, enterPresenter, exitPresenter, stepSlide, goSlide, viewUrl, views, fitCamera, nestedExportDrawing, downloadViewExport, get atlas() { return atlas; } };
 
 async function pollProcessor() {
   try {

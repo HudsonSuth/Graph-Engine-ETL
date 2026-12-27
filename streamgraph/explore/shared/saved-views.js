@@ -2,10 +2,11 @@
 // A view state is plain JSON. normalizeViewState() keeps known fields, drops junk, and never throws
 // (bad parts become defaults + warnings), so an imported or hand-edited view can always be loaded.
 import { sanitizeSavedLayers } from './layers.js';
+import { nestedDrawingIds, normalizeNestedDrawing, restrictNestedDrawing } from './nested-drawing.js';
 
 export const VIEW_STATE_VERSION = 1;
 export const VIEW_BUNDLE_FORMAT = 'streamgraph-explore-views';
-const LAYOUT_KEYS = ['kind', 'spacing', 'orientation', 'incremental', 'animate', 'roots', 'durationMs', 'levelProperty', 'orderBy', 'pack', 'iterations', 'seed', 'timeProperty', 'groupBy', 'routing'];
+const LAYOUT_KEYS = ['kind', 'spacing', 'orientation', 'incremental', 'animate', 'roots', 'durationMs', 'levelProperty', 'orderBy', 'pack', 'iterations', 'seed', 'timeProperty', 'groupBy', 'routing', 'nested', 'nestedChild', 'nestedContainer'];
 const OPS = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'exists', 'in']);
 const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
 const strs = (v, max = 5000) => (Array.isArray(v) ? [...new Set(v.filter(x => typeof x === 'string' && x.length <= 500))].slice(0, max) : []);
@@ -75,12 +76,23 @@ export function normalizeViewState(input, warnings = []) {
   }
   const pr = isObj(s.presenter) ? s.presenter : {};
   out.presenter = { title: typeof pr.title === 'string' ? pr.title.slice(0, 200) : null, caption: typeof pr.caption === 'string' ? pr.caption.slice(0, 600) : null };
+  // Nested drawings (item 24). Absent on older views: containers stay on, lanes/pools stay off.
+  const nestedSrc = s.nestedDrawing || ((s.containers || s.swimLanes || s.pools || s.layoutLabels) ? s : null);
+  if (nestedSrc) {
+    const nested = normalizeNestedDrawing(nestedSrc, warnings);
+    if (nested) {
+      if (isObj(s.layoutLabels) && !nested.layoutLabels) {
+        nested.layoutLabels = normalizeNestedDrawing({ layoutLabels: s.layoutLabels }, warnings)?.layoutLabels || null;
+      }
+      out.nestedDrawing = nested;
+    }
+  }
   return out;
 }
 
 /** every node id a state refers to (for access filtering) */
 export function referencedIds(state) {
-  const ids = new Set([...(state.selection || []), ...(state.pinned || []), ...(state.layout?.roots || []), ...(state.filters?.neighborhood?.ids || []), ...(state.filters?.hiddenIds || []), ...Object.keys(state.positions || {})]);
+  const ids = new Set([...(state.selection || []), ...(state.pinned || []), ...(state.layout?.roots || []), ...(state.filters?.neighborhood?.ids || []), ...(state.filters?.hiddenIds || []), ...Object.keys(state.positions || {}), ...nestedDrawingIds(state.nestedDrawing)]);
   return [...ids];
 }
 /** copy of state keeping only ids in `visible` (Set). Hidden ids are dropped, never reported. */
@@ -91,5 +103,6 @@ export function restrictState(state, visible) {
   if (state.positions) out.positions = Object.fromEntries(Object.entries(state.positions).filter(([id]) => visible.has(id)));
   if (state.filters?.neighborhood) { const ids = keep(state.filters.neighborhood.ids); out.filters = { ...state.filters, neighborhood: ids.length ? { ...state.filters.neighborhood, ids } : null }; }
   if (state.filters?.hiddenIds?.length) out.filters = { ...(out.filters || state.filters), hiddenIds: keep(state.filters.hiddenIds) };
+  if (state.nestedDrawing) out.nestedDrawing = restrictNestedDrawing(state.nestedDrawing, visible);
   return out;
 }
