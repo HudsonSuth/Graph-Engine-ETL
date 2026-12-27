@@ -18,6 +18,7 @@ import { bindSupernodes, clearSupernodes, collapseCommunity, expandSelectedSuper
 import { bindContainerDetails, bindContainers, collapseContainer, containerDetails, containerMemberBoxes, drawContainerBoxes, expandContainer, hitContainer, isContainerSummary, moveContainerMembers, refreshContainers, syncContainerCollapseDrawing, toggleContainer } from './containers-ui.js';
 import { applySwimLaneLayout, bindSwimLanes, clampDraggedNode, currentLaneBands, currentPoolBands, drawSwimLanes, drawSwimPools, expandLane, expandPool, isLaneSummary, isPoolSummary, syncSwimLaneControls, syncSwimLaneDrawing, toggleLane, togglePool } from './swim-lanes-ui.js';
 import { emptySwimLaneState, swimLaneStateFromUrl } from '../shared/swim-lanes.js';
+import { applyLayoutLabelOverrides, deoverlapLayoutLabels } from '../shared/layout-labels.js';
 import { bindInsights, findInsights, selectInsight } from './insights-ui.js';
 import { bindAsk, runAsk } from './ask-ui.js';
 import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, applyRecommendation } from './layout-recommend-ui.js';
@@ -113,6 +114,7 @@ async function loadStyle() {
   applyStyleConfig(S.styleConfig, false);
 }
 function applyStyleConfig(cfg, persist = true) {
+  applyLayoutLabelOverrides(cfg || {});
   S.style = compileStyle(cfg, { theme: S.theme });
   if (S.style.symbols) atlas.configure({ size: S.style.symbols.size, defaultSet: S.style.symbols.defaultSet });
   // the symbol image layer exists only while the style has a "symbols" block (default renderer is unchanged)
@@ -980,7 +982,8 @@ function onSwimLaneStageClick(event) {
   if (S.swimLanes.poolsOn && S.swimPoolBands?.length) {
     const pool = S.swimPoolBands.find(item => point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h);
     if (pool) {
-      const header = S.swimLanes.orientation === 'vertical' ? point.y <= pool.y + 28 : point.x <= pool.x + 36;
+      const headerBox = pool.headerRect || { x: pool.x, y: pool.y, w: S.swimLanes.orientation === 'vertical' ? pool.w : 36, h: S.swimLanes.orientation === 'vertical' ? 28 : pool.h };
+      const header = point.x >= headerBox.x && point.x <= headerBox.x + headerBox.w && point.y >= headerBox.y && point.y <= headerBox.y + headerBox.h;
       if (header) togglePool(swimLaneApi(), pool.key);
       if (header) return true;
     }
@@ -988,7 +991,8 @@ function onSwimLaneStageClick(event) {
   if (!S.swimLaneBands?.length) return false;
   const band = S.swimLaneBands.find(item => point.x >= item.x && point.x <= item.x + item.w && point.y >= item.y && point.y <= item.y + item.h);
   if (!band) return false;
-  const header = point.y <= band.y + 26;
+  const laneHeader = band.headerRect || { x: band.x, y: band.y, w: band.w, h: 26 };
+  const header = point.x >= laneHeader.x && point.x <= laneHeader.x + laneHeader.w && point.y >= laneHeader.y && point.y <= laneHeader.y + laneHeader.h;
   if (header) toggleLane(swimLaneApi(), band.key);
   return header;
 }
@@ -1601,7 +1605,11 @@ function applyLabelPlan() {
     const d = renderer.getNodeDisplayData(id); if (!d) return;
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
     if (lod.viewportCull && !inViewport(p, viewW, viewH) && !S.selected.has(id) && S.hovered !== id) return;
-    const fontSize = a.labelSize || 13;
+    let fontSize = a.labelSize || 13;
+    if (S.swimLanes?.on) {
+      const viewScale = Math.abs(displayScale().sx) || 1;
+      if (viewScale < 0.98) fontSize = Math.max(8, Math.round(fontSize * Math.max(0.5, Math.min(1, viewScale * 1.6))));
+    }
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) || S.motifIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
     if (S.layout.kind === 'embedding') {
@@ -1716,7 +1724,44 @@ function applyLabelPlan() {
   const routed = connectors.map(edge => ({ ...edge, source: graph.source(edge.id), target: graph.target(edge.id) }));
   // Crossing scans are O(edges^2). On a large graph LOD skips them so the first paint is not blocked.
   const avoid = lod.drawJumps ? crossingAvoidBoxes(routed, 9) : [];
-  const plan = planGraphLabels({ nodes, edges, forceNodes, forceEdges, blocks: true, avoid });
+  if (S.swimLanes?.on) {
+    S.swimLaneBands = currentLaneBands(swimLaneApi());
+    if (S.swimLanes.poolsOn) S.swimPoolBands = currentPoolBands(swimLaneApi());
+    for (const band of [...(S.swimPoolBands || []), ...(S.swimLaneBands || [])]) {
+      if (band?.headerRect) avoid.push(band.headerRect);
+    }
+  }
+  if (S.containers?.on) {
+    const containerApi = containerUiApi();
+    refreshContainers(containerApi);
+    S.containerBoxes = containerMemberBoxes(containerApi, nodes);
+    for (const box of S.containerBoxes) {
+      if (box.headerRect) avoid.push(box.headerRect);
+      else avoid.push({ x: box.x, y: box.y, w: box.w, h: Math.min(18, box.h) });
+    }
+  }
+  const planNodes = nodes.filter(node => {
+    if (!graph.hasNode(node.id)) return true;
+    const item = graph.getNodeAttribute(node.id, 'item') || {};
+    return !(item.laneSummary || item.poolSummary || isLaneSummary(node.id) || isPoolSummary(node.id));
+  });
+  const plan = planGraphLabels({ nodes: planNodes, edges, forceNodes, forceEdges, blocks: true, avoid });
+  if (S.swimLanes?.on) {
+    const shown = [];
+    for (const [id, rec] of plan.edges) {
+      if (rec?.show && rec.box) shown.push({ id, box: rec.box, priority: 1 });
+    }
+    const placed = deoverlapLayoutLabels(shown, avoid, { pad: 4, step: 14, limit: 40 });
+    for (const [id, box] of placed) {
+      const rec = plan.edges.get(id);
+      if (!rec) continue;
+      rec.box = box;
+      const hitsHeader = avoid.some(header => rec.box.x < header.x + header.w && rec.box.x + rec.box.w > header.x && rec.box.y < header.y + header.h && rec.box.y + rec.box.h > header.y);
+      const hitsLabel = [...placed.entries()].some(([otherId, other]) => otherId !== id && rec.box.x < other.x + other.w && rec.box.x + rec.box.w > other.x && rec.box.y < other.y + other.h && rec.box.y + rec.box.h > other.y);
+      const paddedHit = (a, b) => a.x < b.x + b.w + 3 && a.x + a.w > b.x - 3 && a.y < b.y + b.h + 3 && a.y + a.h > b.y - 3;
+      if (hitsHeader || hitsLabel || avoid.some(header => paddedHit(rec.box, header))) rec.show = false;
+    }
+  }
   if (S.layout.kind === 'embedding') {
     const byNode = new Map(nodes.map(n => [n.id, n]));
     for (const [id, rec] of plan.nodes) {
@@ -1846,27 +1891,30 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   const fg = S.style?.colors?.text || '#111827';
   const panel = S.style?.colors?.panel || '#FFFFFF';
   if (S.swimLanes?.on) {
+    const theme = S.style?.theme || S.styleConfig?.theme || 'light';
     S.swimLaneBands = currentLaneBands(swimLaneApi());
     const collapsedPools = new Set(S.swimLanes.poolCollapsed || []);
     const visibleLanes = S.swimLanes.poolsOn
       ? S.swimLaneBands.filter(band => !collapsedPools.has(S.swimLanes.lanePool?.[band.key]))
       : S.swimLaneBands;
-    drawSwimLanes(ctx, visibleLanes, {
-      text: fg,
-      panel,
-      muted: S.style?.colors?.muted || '#5B6475',
-      orientation: S.swimLanes.orientation || 'horizontal',
-    });
     if (S.swimLanes.poolsOn) {
       S.swimPoolBands = currentPoolBands(swimLaneApi());
       drawSwimPools(ctx, S.swimPoolBands, {
         text: fg,
         panel,
         orientation: S.swimLanes.orientation || 'horizontal',
+        theme,
       });
     } else {
       S.swimPoolBands = [];
     }
+    drawSwimLanes(ctx, visibleLanes, {
+      text: fg,
+      panel,
+      muted: S.style?.colors?.muted || '#5B6475',
+      orientation: S.swimLanes.orientation || 'horizontal',
+      theme,
+    });
   } else {
     S.swimLaneBands = [];
     S.swimPoolBands = [];
@@ -1919,6 +1967,8 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   }
   for (const [id, rec] of plan.nodes) {
     const n = nodeById.get(id); if (!n) continue;
+    const item = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'item') || {}) : {};
+    if (item.laneSummary || item.poolSummary || isLaneSummary(id) || isPoolSummary(id)) continue;
     const box = rec.block || rec.box;
     const color = graph.hasNode(id) ? (graph.getNodeAttribute(id, 'color') || '#64748B') : '#64748B';
     const selected = S.selected.has(id);
@@ -2327,6 +2377,8 @@ window.__explore = { graph, store, S, get renderer() { return renderer; }, get r
   setSwimPoolBy: poolBy => { S.swimLanes.poolBy = poolBy || 'auto'; S.swimLanes.lanePool = {}; S.swimLanes.poolOrder = []; if ($('#swim-pool-by')) $('#swim-pool-by').value = S.swimLanes.poolBy; if (S.swimLanes.poolsOn) applySwimLaneLayout(swimLaneApi(), { fit: true }); syncSwimLaneControls(swimLaneApi()); },
   collapseSwimPool: key => togglePool(swimLaneApi(), key),
   swimPoolBands: () => S.swimPoolBands || [],
+  layoutLabelGeometry: () => ({ lanes: S.swimLaneBands || [], pools: S.swimPoolBands || [], containers: S.containerBoxes || [] }),
+  applyLayoutLabelOverrides,
   findInsights: () => findInsights(insightsApi()), selectInsight: key => selectInsight(insightsApi(), key),
   findMotifs: () => findVisibleMotifs(motifsApi()), selectMotif: id => selectMotif(motifsApi(), id),
   ask: question => runAsk(askApi(), question),

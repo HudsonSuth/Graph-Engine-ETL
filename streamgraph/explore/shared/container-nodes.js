@@ -6,6 +6,8 @@
 // drawing and are not replaced here.
 // Written in this repo. No third-party grouping code is copied.
 
+import { inflateContainerBox } from './layout-labels.js';
+
 const WRONG = typeof process !== 'undefined' && process.env?.CONTAINER_NODES_IMPL === 'wrong';
 
 export const PARENT_PROPERTIES = ['parent', 'parentId', 'parent_id', 'groupId', 'group'];
@@ -271,13 +273,8 @@ function unionBox(boxes) {
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
-function inflate(box, pad, header) {
-  return {
-    x: box.x - pad,
-    y: box.y - pad - header,
-    w: box.w + pad * 2,
-    h: box.h + pad * 2 + header,
-  };
+function inflate(box, pad, header, yUp = false) {
+  return inflateContainerBox(box, pad, header, { yUp });
 }
 
 /**
@@ -289,6 +286,7 @@ function inflate(box, pad, header) {
 export function containerBoxes(forest, members = {}, {
   collapsed = new Set(),
   wrong = WRONG,
+  yUp = false,
 } = {}) {
   const closed = collapsed instanceof Set ? collapsed : new Set(collapsed || []);
   const boxes = [];
@@ -338,7 +336,7 @@ export function containerBoxes(forest, members = {}, {
       stack.delete(containerId);
       return null;
     }
-    const box = inflate(united, style.pad, style.header);
+    const box = inflate(united, style.pad, style.header, yUp);
     const drawn = {
       id: containerId,
       label: container.label,

@@ -1,11 +1,11 @@
-License audit 2026-12-05T05:47:27.251Z
-409 npm packages in node_modules (production + dev).
+License audit 2026-12-27T02:28:14.965Z
+429 npm packages in node_modules (production + dev).
 
 By license:
-   284  MIT
+   303  MIT
     57  ISC
     46  Apache-2.0
-    14  BSD-3-Clause
+    15  BSD-3-Clause
      3  BSD-2-Clause
      1  (MIT OR Apache-2.0)
      1  Unlicense

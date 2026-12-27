@@ -40,6 +40,9 @@ export function nestedLayoutOptions(options = {}) {
 }
 
 function nodeSize(node) {
+  if (Number.isFinite(node?.w) && Number.isFinite(node?.h)) {
+    return { w: Math.max(34, node.w), h: Math.max(24, node.h) };
+  }
   const box = nodeBlockBox({
     id: node?.id,
     x: 0,

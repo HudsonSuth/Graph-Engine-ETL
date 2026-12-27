@@ -9,6 +9,7 @@ import {
   isContainerSummaryId, summaryIdFor,
 } from '../shared/container-collapse.js';
 import { isMetaEdgeId, isSupernodeId } from '../shared/supernodes.js';
+import { formatLayoutLabel, regionGeometry } from '../shared/layout-labels.js';
 
 const $ = s => document.querySelector(s);
 
@@ -236,9 +237,49 @@ export function refreshContainers(api) {
   return forest;
 }
 
+function projectRect(renderer, rect) {
+  const a = renderer.graphToViewport({ x: rect.x, y: rect.y });
+  const b = renderer.graphToViewport({ x: rect.x + rect.w, y: rect.y + rect.h });
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x),
+    h: Math.abs(b.y - a.y),
+  };
+}
+
 export function containerMemberBoxes(api, viewportNodes) {
   const forest = api.S.containers?.forest;
   if (!api.S.containers?.on || !forest) return [];
+  const renderer = api.renderer?.();
+  if (api.S.swimLanes?.on && renderer) {
+    const members = {};
+    api.graph.forEachNode((id, attr) => {
+      if (!Number.isFinite(attr.x) || !Number.isFinite(attr.y)) return;
+      if (api.S.swimLaneHidden?.has(id) || api.S.containerHidden?.has(id) || api.S.hiddenTypes?.has(attr.item?.type || attr.type)) return;
+      if (renderer.getNodeState?.(id)?.isHidden) return;
+      const view = viewportNodes.find(node => node.id === id);
+      const block = view?.block;
+      const scaleX = (() => {
+        const a = renderer.graphToViewport({ x: 0, y: 0 });
+        const b = renderer.graphToViewport({ x: 1, y: 0 });
+        return Math.abs(b.x - a.x) || 1;
+      })();
+      const scaleY = (() => {
+        const a = renderer.graphToViewport({ x: 0, y: 0 });
+        const b = renderer.graphToViewport({ x: 0, y: 1 });
+        return Math.abs(b.y - a.y) || 1;
+      })();
+      const w = (block?.w || 72) / scaleX;
+      const h = (block?.h || 36) / scaleY;
+      members[id] = { x: attr.x - w / 2, y: attr.y - h / 2, w, h };
+    });
+    return containerBoxes(forest, members, {
+      collapsed: api.S.containers.collapsed,
+      wrong: !!api.S.containers.wrong,
+      yUp: true,
+    }).map(box => ({ ...box, ...projectRect(renderer, box) }));
+  }
   const members = {};
   for (const node of viewportNodes) members[node.id] = node.block || node;
   for (const box of viewportNodes) {
@@ -265,18 +306,33 @@ export function drawContainerBoxes(ctx, boxes, { text = '#111827', panel = '#FFF
     ctx.fill();
     ctx.stroke();
     ctx.setLineDash([]);
-    const affordance = box.collapsed ? '+' : '−';
-    const caption = box.collapsed
-      ? `${affordance} ${box.label} · ${box.childCount} hidden`
-      : `${affordance} ${box.label} · ${box.childCount}`;
+    const geom = regionGeometry({
+      outer: { x: box.x, y: box.y, w: box.w, h: box.h },
+      collapsed: !!box.collapsed,
+      kind: 'container',
+      headerPlacement: 'top-left-chip',
+      yUp: false,
+    });
+    const caption = formatLayoutLabel(box.collapsed ? 'collapsedContainer' : 'container', {
+      name: box.label,
+      label: box.label,
+      count: box.childCount,
+      hiddenCount: box.childCount,
+      childCount: box.childCount,
+      collapsed: !!box.collapsed,
+    });
     ctx.font = 'bold 12px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     const width = ctx.measureText(caption).width;
+    const chip = geom.headerRect;
     ctx.fillStyle = panel;
-    ctx.fillRect(box.x + 6, box.y + 3, width + 10, 14);
+    ctx.fillRect(chip.x + 6, chip.y + 3, Math.min(chip.w - 12, width + 10), Math.max(14, chip.h - 4));
     ctx.fillStyle = style.stroke || text;
-    ctx.fillText(caption, box.x + 11, box.y + 10);
+    ctx.fillText(caption, chip.x + 11, chip.y + chip.h / 2);
+    box.headerRect = chip;
+    box.contentRect = geom.contentRect;
+    box.labelAnchor = geom.labelAnchor;
     ctx.restore();
   }
 }
