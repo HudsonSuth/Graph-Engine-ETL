@@ -27,7 +27,7 @@ export function planDrawLod({ nodeCount = 0, edgeCount = 0, cameraRatio = 1, mov
   const hideConnectors = !!moving && e > hideEdgesOnMoveAbove;
   // Large graphs skip obstacle checks (each edge would test every node block). Line jumps stay
   // at the fitted camera unless the edge set is huge or the camera is zoomed out / moving.
-  const simplify = large;
+  const simplify = large && settings.layoutKind !== 'hierarchy';
   const skipJumps = hideConnectors || (large && (zoomedOut || e > 2500));
   return {
     large,

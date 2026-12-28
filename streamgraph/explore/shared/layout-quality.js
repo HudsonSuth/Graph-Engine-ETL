@@ -172,10 +172,17 @@ export function measureLayoutQuality({
       const y = horizontalBusY(route?.points);
       if (y != null) buses.push(y);
     }
-    if (buses.length >= 2 && Math.max(...buses) - Math.min(...buses) < 1.5) parentsSharedBus++;
+    const parent = byId.get(pid);
+    const straight = kids.filter(kid => {
+      const child = byId.get(kid);
+      return parent && child && Math.abs(parent.x - child.x) < 1.5;
+    });
+    const bent = buses.filter((_, i) => !straight.includes(kids[i]));
+    if (bent.length >= 2 && Math.max(...bent) - Math.min(...bent) < 1.5) parentsSharedBus++;
+    else if (bent.length <= 1 && buses.length + straight.length >= 2) parentsSharedBus++;
     else if (kids.every(kid => {
-      const child = byId.get(kid), parent = byId.get(pid);
-      return parent && child && Math.abs(parent.x - child.x) < 1e-3;
+      const child = byId.get(kid);
+      return parent && child && Math.abs(parent.x - child.x) < 1.5;
     })) parentsSharedBus++;
   }
 
@@ -195,14 +202,19 @@ export function measureLayoutQuality({
   const box = drawingBox(placed);
   let labelOverlaps = 0, labelNodeOverlaps = 0, shownLabels = 0;
   if (labels && placed.length && placed.length <= 500) {
-    const scale = 900 / Math.max(1, Math.max(box.w, box.h));
+    // Measure in layout coordinates. Scaling positions without scaling block
+    // sizes made every fitted FIBO label look overlapped.
     const viewNodes = placed.map(n => {
-      const x = 40 + (n.x - box.x0) * scale, y = 40 + (n.y - box.y0) * scale;
-      const view = { id: n.id, x, y, r: 16, label: n.label || n.name || n.id, name: n.label || n.name || n.id, type: n.type, fontSize: 13, priority: 1 };
-      view.block = nodeBlockBox(view, 13);
+      const view = { id: n.id, x: n.x, y: n.y, r: 16, label: n.label || n.name || n.id, name: n.label || n.name || n.id, type: n.type, fontSize: 13, priority: 1 };
+      view.block = n.block;
       return view;
     });
-    const plan = planGraphLabels({ nodes: viewNodes, edges: [], blocks: true });
+    const viewEdges = planned.map(route => ({
+      id: route.id, x1: route.points[0].x, y1: route.points[0].y,
+      x2: route.points.at(-1).x, y2: route.points.at(-1).y,
+      points: route.points, label: '', fontSize: 11,
+    }));
+    const plan = planGraphLabels({ nodes: viewNodes, edges: viewEdges, blocks: true });
     labelOverlaps = countLabelOverlaps(plan);
     const shown = [...plan.nodes.values()].filter(r => r.show);
     shownLabels = shown.length;

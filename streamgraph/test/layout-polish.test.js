@@ -61,6 +61,8 @@ test('hierarchy fixture has zero node overlaps and same-layer nodes share y', ()
     assert.ok(Math.max(...ys) - Math.min(...ys) < 1e-6, `level ${lv} y spread ${Math.max(...ys) - Math.min(...ys)}`);
   }
   assert.equal(q.alignedLayers, q.layers, 'every hierarchy layer should share one y');
+  assert.equal(q.rowAlignment, 1);
+  assert.equal(q.nodeOverlaps, 0);
 });
 
 test('each parent with two or more children uses one shared horizontal bus', () => {
@@ -102,6 +104,34 @@ test('fixture crossings stay at or below the polished hierarchy budget', () => {
   assert.ok(q.minSpacing >= 0, 'minimum spacing should be finite');
   assert.ok(q.aspect > 0.3, `aspect ${q.aspect}`);
   assert.equal(q.labelOverlaps, 0, `label overlaps ${q.labelOverlaps}`);
+});
+
+test('FIBO hierarchy keeps every layer on one row and every parent on one bus', async () => {
+  const { buildFiboGraph } = await import('../explore/demos/fibo/graph.js');
+  const built = buildFiboGraph();
+  const nodes = built.nodes.map(n => ({ id: n.id, type: n.label, label: n.props?.name || n.id }));
+  const links = built.links.map(l => ({ source: l.from, target: l.to, type: l.type }));
+  const pos = computeLayout({ nodes, links, options: { kind: 'hierarchy', incremental: false, orientation: 'down' } });
+  const { level } = hierarchyLevels(nodes, links, layoutOptions({ kind: 'hierarchy' }), new Set(), new Map());
+  const q = measureLayoutQuality({ nodes, links, positions: pos, levels: level });
+  assert.equal(q.rowAlignment, 1, `FIBO rowAlignment ${q.rowAlignment}`);
+  assert.equal(q.busShare, 1, `FIBO busShare ${q.busShare}`);
+  assert.equal(q.nodeOverlaps, 0, `FIBO node overlaps ${q.nodeOverlaps}`);
+  assert.equal(q.edgesThroughNodes, 0, `FIBO edges through nodes ${q.edgesThroughNodes}`);
+  assert.ok(q.crossings <= 432, `FIBO crossings ${q.crossings} rose above the pass-1 count`);
+  assert.equal(q.labelOverlaps, 0, `FIBO label overlaps ${q.labelOverlaps}`);
+});
+
+test('shop fixture keeps row alignment, bus sharing, and clear labels', () => {
+  const graph = shopFixture();
+  const { pos, level } = layoutOf(graph);
+  const q = measureLayoutQuality({ nodes: graph.nodes, links: graph.links, positions: pos, levels: level });
+  assert.equal(q.rowAlignment, 1, `shop rowAlignment ${q.rowAlignment}`);
+  assert.equal(q.busShare, 1, `shop busShare ${q.busShare}`);
+  assert.equal(q.nodeOverlaps, 0);
+  assert.equal(q.labelOverlaps, 0, `shop label overlaps ${q.labelOverlaps}`);
+  assert.equal(q.labelNodeOverlaps, 0, `shop label-node overlaps ${q.labelNodeOverlaps}`);
+  assert.ok(q.crossings <= 17, `shop fixture crossings ${q.crossings}`);
 });
 
 test('layout quality reports crossings, overlaps, spacing, buses, and aspect', () => {

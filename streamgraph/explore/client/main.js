@@ -1047,10 +1047,14 @@ async function applyLayoutRecommendation(rec) {
   saveLayout(); syncLayoutControls(); restyleAll();
   await runLayout({ full: true });
   const grouping = rec.grouping?.kind;
-  if (grouping === 'hulls' || grouping === 'supernodes' || rec.layout === 'community') {
+  if (grouping === 'supernodes' || rec.layout === 'community') {
     await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
     S.communityGroups = true;
     const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
+  } else if (rec.layout === 'hierarchy') {
+    // Hierarchy stays a tree. Community hulls remain available from the Groups toggle.
+    S.communityGroups = false;
+    const toggle = $('#algo-groups'); if (toggle) toggle.checked = false;
   }
   if (grouping === 'supernodes' && S.communityResult?.values) {
     const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
@@ -1448,7 +1452,7 @@ function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-child')) $('#nested-child').innerHTML = NESTED_CHILD_LAYOUTS.map(k => `<option ${k === (S.layout.nestedChild || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-container')) $('#nested-container').innerHTML = NESTED_CONTAINER_LAYOUTS.map(k => `<option ${k === (S.layout.nestedContainer || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
-  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
+  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; if (S.layout.kind === 'hierarchy') { S.communityGroups = false; const groups = $('#algo-groups'); if (groups) groups.checked = false; } saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
@@ -1676,7 +1680,7 @@ function applyLabelPlan() {
   const visibleIds = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
   let visibleEdges = 0; graph.forEachEdge((e, _a, s, t) => { if (!renderer.getEdgeState(e).isHidden && !renderer.getNodeState(s).isHidden && !renderer.getNodeState(t).isHidden) visibleEdges++; });
   // LOD follows the loaded graph size so cluster aggregation cannot hide the fact that the graph is large.
-  const lod = planDrawLod({ nodeCount: Math.max(visibleIds.length, graph.order), edgeCount: Math.max(visibleEdges, graph.size), cameraRatio: renderer.getCamera().ratio, moving: !!S.lodMoving, settings: S.style.settings });
+  const lod = planDrawLod({ nodeCount: Math.max(visibleIds.length, graph.order), edgeCount: Math.max(visibleEdges, graph.size), cameraRatio: renderer.getCamera().ratio, moving: !!S.lodMoving, settings: { ...(S.style.settings || {}), layoutKind: S.layout.kind } });
   S.lod = lod;
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
@@ -2005,7 +2009,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   } else {
     S.containerBoxes = [];
   }
-  if (S.communityGroups !== false && S.communityResult?.values) {
+  if (S.communityGroups === true && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;
@@ -2077,7 +2081,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     }
     ctx.restore();
   }
-  if (S.communityGroups !== false && S.communityResult?.values) {
+  if (S.communityGroups === true && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;

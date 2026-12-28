@@ -13,5 +13,6 @@ test('layout polish suite fails when LAYOUT_POLISH_IMPL=wrong disables bus shari
   });
   assert.notEqual(r.status, 0, 'suite must fail with LAYOUT_POLISH_IMPL=wrong');
   const out = `${r.stdout}\n${r.stderr}`;
-  assert.match(out, /✖ [^\n]*same-layer nodes share y|✖ [^\n]*shared horizontal bus|✖ [^\n]*rowAlignment|✖ [^\n]*busShare/);
+  assert.match(out, /✖ [^\n]*same-layer nodes share y|✖ [^\n]*rowAlignment/);
+  assert.match(out, /✖ [^\n]*shared horizontal bus|✖ [^\n]*busShare/);
 });
