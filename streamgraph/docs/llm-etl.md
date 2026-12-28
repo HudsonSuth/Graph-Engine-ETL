@@ -5,7 +5,7 @@ Phase L2 of `PLAN-LANGCHAIN-LANGGRAPH.md` (§7.1, §16 L2) adds six transforms t
 | Step | What it does | Main config |
 |---|---|---|
 | `llm_map` | A prompt template over fields → a new text field | `prompt` ("Greet {{name}}"), `output`, `system?` |
-| `llm_extract` | JSON Schema → structured fields (native, JSON mode, or prompt + Ajv, via the harness) | `schema` (type object), `field`/`fields`/`prompt`/`document`, `instructions?`, `prefix?`, `split?`, `parentKey?` |
+| `llm_extract` | JSON Schema → structured fields (native, JSON mode, or prompt + Ajv, via the harness). Optional `extractor`: `builtin`, `langextract`, or `auto` | `schema` (type object), `field`/`fields`/`prompt`/`document`, `instructions?`, `prefix?`, `split?`, `parentKey?`, `extractor?` |
 | `llm_classify` | One of `labels`, plus a `confidence` from 0 to 1 | `labels`, `output` (default `label`), `confidenceField` (default `confidence`) |
 | `llm_summarize` | Map-reduce summary of long text: split, summarise each part, combine | `field` or `document`, `output` (default `summary`), `maxWords` (150), `chunkChars` (6000), `chunkOverlap` (200), `maxChunks` (24) |
 | `llm_translate` | `fields` → `<field>_<language>`, or `outputs[field]` | `fields`, `to` |
@@ -47,6 +47,8 @@ The graph sink stamps every node it writes from such a record, and every edge of
 Step stats (`GET /api/state` → `steps.<id>.llm`) show per-node `calls`, `inputTokens`, `outputTokens`, `totalTokens`, `estimated`, `costUsd` (null if the price is unknown), `model`, `transport` and `locality`.
 
 `llm_extract` with `split: [{ field, topic }]` fans out one extra record per array item, on `topic`. Each one carries the item's fields, `parent_key` (from `parentKey`), `item_index` and the same `_llm`. Map those topics in the graph sink like any other topic.
+
+Optional LangExtract grounding (`extractor: "langextract"` or `"auto"`, or `STREAMGRAPH_LANGEXTRACT_URL`) adds exact source spans to `_llm` and to the human-review queue. The built-in path is unchanged when LangExtract is not configured. See [langextract.md](langextract.md).
 
 ## Text files for the documents source
 The documents source reads `.txt` and `.md` only when you set `"textFiles": true`, so existing folders of notes stay unchanged until you opt in. `.eml` is always read. Emails turn their headers into metadata (`subject`, `from`, `to`, `cc`, `date`) and, in the graph, into `Email`, `Person` and `Attachment` nodes with `SENT`, `RECEIVED`, `IN_REPLY_TO`, `REFERENCES` and `HAS_ATTACHMENT`. For multipart mail the plain-text part is preferred; HTML is turned into text only when there is no plain part, and attachments are recorded by name and size and not opened. Markdown is split into sections by heading. Files that look binary are refused.

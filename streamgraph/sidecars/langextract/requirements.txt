@@ -1,0 +1,2 @@
+# Optional LangExtract sidecar. Apache-2.0 library. Not installed by StreamGraph's npm scripts.
+langextract>=1.0.0
