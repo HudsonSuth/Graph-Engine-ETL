@@ -5,6 +5,7 @@
 export const ROUTING_KINDS = ['auto', 'slope', 'straight', 'orthogonal', 'rounded'];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
+const POLISH_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_POLISH_IMPL === 'wrong';
 const STUB = 10;
 
 /** auto uses orthogonal routing for tree layouts. Circular auto uses rim-to-rim routes so the circle is not filled with a grid. */
@@ -197,6 +198,8 @@ export function routeHierarchyBus(source, target, options = {}) {
       const edges = aStub.y <= bStub.y ? [aBox.y + aBox.h, bBox.y] : [bBox.y + bBox.h, aBox.y];
       busY = nudgeChannel(busY, lane, edges[0], edges[1]);
     }
+    // Wrong polish build: each child gets its own bus height, so siblings no longer share one channel.
+    if (POLISH_WRONG || options.polishWrong) busY += ((Math.round(bStub.x) % 7) - 3) * 6;
     return simplify([a, aStub, { x: aStub.x, y: busY }, { x: bStub.x, y: busY }, bStub, b]);
   }
   let busX = channelX(aBox, bBox, aStub, bStub);
@@ -285,8 +288,19 @@ export function routeOrthogonal(source, target, options = {}) {
     const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
     const obstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
     if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
-    if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
-    return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
+    if (POLISH_WRONG || options.polishWrong) {
+      if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
+      return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
+    }
+    // Prefer a shifted shared bus; use a gutter route only when the bus still hits a block.
+    // Large obstacle lists stay on the cheaper bus shift so a geo-scale drawing does not
+    // turn every long edge into a crossing gutter.
+    const shifted = shiftBusOffBlocks(plain, aBox, bBox, obstacles);
+    if (shifted && !polylineHitsObstacles(shifted, obstacles)) return shifted;
+    if (obstacles.length > 400) return shifted || plain;
+    const clear = routeClearChannel(source, target, options);
+    if (clear && !polylineHitsObstacles(clear, obstacles)) return clear;
+    return shifted || clear || plain;
   }
   const lane = laneShift(options);
   let a = rectPort(aBox, boxCenter(bBox));
