@@ -3,6 +3,7 @@
 // unverified to human-reviewed. An agent actor is never that human. The tier itself comes from tierOf.
 import { tierOf, DEFAULT_HUMANS } from '../wiki/trust.js';
 import { brokenL45 } from '../llm/l45-wrong.js';
+import { attachSnippets, escapeHtml } from '../llm/langextract.js';
 
 export const HUMAN_SUBJECTS = { owner: 'human:whsutherland' };
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -18,15 +19,44 @@ const waiting = props => props?.trust_tier === 'unverified'
   && typeof props.generated_by === 'string' && props.generated_by.startsWith('grokbot/')
   && props.review_decision !== 'rejected';
 
+function spansOf(props) {
+  const raw = Array.isArray(props?.llm_spans) ? props.llm_spans
+    : Array.isArray(props?._llm?.spans) ? props._llm.spans
+    : [];
+  const source = props?.llm_source || props?._llm?.sourceText || '';
+  return attachSnippets(source, raw).map(span => ({
+    field: span.field || null,
+    class: span.class || null,
+    text: span.text || span.quote || '',
+    quote: span.quote || '',
+    start: span.start ?? null,
+    end: span.end ?? null,
+    alignment: span.alignment || 'unaligned',
+    snippet: span.snippet,
+    highlightHtml: span.highlightHtml || escapeHtml(span.quote || ''),
+  }));
+}
+
 export function pendingReviews(graph) {
-  const nodes = graph.nodes().filter(n => waiting(n.props)).map(n => ({
-    kind: 'node', id: n.id, label: n.label, key: n.key, trust_tier: n.props.trust_tier,
-    generated_by: n.props.generated_by, generated_at: n.props.generated_at || null, llm_model: n.props.llm_model || null,
-  }));
-  const edges = graph.edges().filter(e => waiting(e.props)).map(e => ({
-    kind: 'edge', id: e.id, type: e.type, from: e.from, to: e.to, trust_tier: e.props.trust_tier,
-    generated_by: e.props.generated_by, generated_at: e.props.generated_at || null,
-  }));
+  const nodes = graph.nodes().filter(n => waiting(n.props)).map(n => {
+    const spans = spansOf(n.props);
+    return {
+      kind: 'node', id: n.id, label: n.label, key: n.key, trust_tier: n.props.trust_tier,
+      generated_by: n.props.generated_by, generated_at: n.props.generated_at || null, llm_model: n.props.llm_model || null,
+      llm_extractor: n.props.llm_extractor || n.props._llm?.extractor || null,
+      llm_provider: n.props.llm_provider || n.props._llm?.provider || null,
+      spans,
+    };
+  });
+  const edges = graph.edges().filter(e => waiting(e.props)).map(e => {
+    const spans = spansOf(e.props);
+    return {
+      kind: 'edge', id: e.id, type: e.type, from: e.from, to: e.to, trust_tier: e.props.trust_tier,
+      generated_by: e.props.generated_by, generated_at: e.props.generated_at || null,
+      llm_extractor: e.props.llm_extractor || e.props._llm?.extractor || null,
+      spans,
+    };
+  });
   return [...nodes, ...edges];
 }
 

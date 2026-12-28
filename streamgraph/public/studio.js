@@ -808,7 +808,13 @@ async function agents() {
     try {
       const r = await api('/api/agents/reviews');
       const rows = r.pending || [];
-      $('#reviews').innerHTML = rows.length ? `<table><tr><th></th><th>Item</th><th>By</th><th>Model</th><th></th></tr>${rows.map(row => `<tr><td><span class="fchip off">${esc(row.trust_tier || 'unverified')}</span></td><td><b>${esc(row.label || row.type)}</b> <span class="small muted">${esc(row.kind)} ${esc(row.id)}</span></td><td class="small">${esc(row.generated_by || '')}</td><td class="small">${esc(row.llm_model || '')}</td>
+      const spanHtml = row => (row.spans || []).map(s => {
+        const mark = s.alignment === 'exact' || s.alignment === 'fuzzy'
+          ? `${esc(s.snippet?.before || '')}<mark>${esc(s.snippet?.quote || s.quote || '')}</mark>${esc(s.snippet?.after || '')}`
+          : esc(s.quote || s.text || '');
+        return `<div class="review-span small"><span class="fchip ${s.alignment === 'exact' ? '' : 'off'}">${esc(s.alignment || 'unaligned')}</span> <span class="muted">${esc(s.field || s.class || '')}</span> ${mark}</div>`;
+      }).join('');
+      $('#reviews').innerHTML = rows.length ? `<table><tr><th></th><th>Item</th><th>By</th><th>Model</th><th></th></tr>${rows.map(row => `<tr><td><span class="fchip off">${esc(row.trust_tier || 'unverified')}</span></td><td><b>${esc(row.label || row.type)}</b> <span class="small muted">${esc(row.kind)} ${esc(row.id)}</span>${spanHtml(row)}</td><td class="small">${esc(row.generated_by || '')}</td><td class="small">${esc(row.llm_model || '')}${row.llm_extractor ? ` · ${esc(row.llm_extractor)}` : ''}</td>
         <td><button class="good" data-ok="${esc(row.id)}" data-kind="${esc(row.kind)}">Approve</button> <button data-rej="${esc(row.id)}" data-kind="${esc(row.kind)}">Reject</button></td></tr>`).join('')}</table>` : '<p class="muted">No generated items waiting.</p>';
       document.querySelectorAll('[data-ok],[data-rej]').forEach(b => b.onclick = async () => {
         b.disabled = true;

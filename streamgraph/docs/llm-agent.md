@@ -170,7 +170,7 @@ The guided view has an **Agents** screen (`/#agents`).
 - **Models.** Lists the registry (name, provider, model id, kind, locality, transport). An admin can add a model. The key field accepts only `env:NAME` or `secret:<id>`; a pasted key is refused by the same check as the API. **Test model** runs the existing capability probe.
 - **Agents on/off** writes `agents.enabled`. The screen also saves `agents.tracing.local` and `agents.tracing.langsmith`.
 - **Pending approvals** lists `GET /api/agents/pending` and posts Yes (`decision: "yes"`) or No to resume.
-- **Generated items** lists `GET /api/agents/reviews` and posts approve or reject. The row shows the trust tier, `generated_by` and `llm_model`.
+- **Generated items** lists `GET /api/agents/reviews` and posts approve or reject. The row shows the trust tier, `generated_by` and `llm_model`. When the item carries LangExtract spans, the row also shows an HTML-escaped highlighted source snippet and the alignment (`exact`, `fuzzy`, or `unaligned`).
 - **Threads** lists status and can cancel a running or paused thread.
 - The access-rules builder can grant `agent.run` and `agent.approve`. Those actions were already on the engine. They are not extra columns on the data matrix.
 
