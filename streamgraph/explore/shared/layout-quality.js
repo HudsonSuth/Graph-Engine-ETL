@@ -16,6 +16,71 @@ function nodeId(link) {
   };
 }
 
+/** Canvas used to judge the fitted drawing. Blocks keep a screen size, so a wide row can overlap here even when layout boxes do not. */
+export const RENDER_VIEW = { width: 1180, height: 720 };
+
+/** Shrink a fitted row's type until the rendered blocks fit across the canvas. */
+export function rowFitFont(nodes, fontSize, canvasWidth) {
+  let font = Math.max(6, Math.round(fontSize) || 13);
+  while (font > 6) {
+    const width = nodes.reduce((sum, node) => sum + nodeBlockBox({ ...node, x: 0, y: 0, name: node.label || node.name || node.id, fontSize: font }, font).w + 8, 0);
+    if (width <= canvasWidth) return font;
+    font--;
+  }
+  return 6;
+}
+
+export function renderedFontSize(fontSize, viewScale) {
+  const size = Number(fontSize) || 13;
+  if (!(viewScale < 0.98)) return size;
+  return Math.max(7, Math.round(size * Math.max(0.42, Math.min(1, viewScale * 1.6))));
+}
+
+export function fittedViewScale(nodes, positions, view = RENDER_VIEW) {
+  const placed = boxesOf(nodes, positions);
+  const box = drawingBox(placed);
+  if (!(box.w > 0) || !(box.h > 0)) return 1;
+  return Math.min(view.width / box.w, view.height / box.h);
+}
+
+export function renderedNodeBoxes(nodes, positions, view = RENDER_VIEW) {
+  const scale = fittedViewScale(nodes, positions, view);
+  const baseFont = renderedFontSize(13, scale);
+  const rows = new Map();
+  for (const node of nodes) {
+    const y = (positions.get(node.id) || { y: 0 }).y.toFixed(2);
+    if (!rows.has(y)) rows.set(y, []);
+    rows.get(y).push(node);
+  }
+  const fontById = new Map();
+  for (const row of rows.values()) {
+    const font = rowFitFont(row, baseFont, view.width);
+    for (const node of row) fontById.set(node.id, font);
+  }
+  const fitted = nodes.map(node => {
+    const p = positions.get(node.id) || { x: 0, y: 0 };
+    const fontSize = fontById.get(node.id) || baseFont;
+    const placed = {
+      ...node,
+      x: p.x * scale,
+      y: p.y * scale,
+      name: node.label || node.name || node.id,
+      fontSize,
+    };
+    placed.block = nodeBlockBox(placed, fontSize);
+    return placed;
+  });
+  for (const row of rows.values()) {
+    const members = fitted.filter(node => row.some(item => item.id === node.id));
+    const width = members.reduce((sum, node) => sum + node.block.w + 6, 0);
+    if (width > view.width && members.length) {
+      const shrink = Math.max(0.45, view.width / width);
+      for (const node of members) node.block = { ...node.block, x: node.x - (node.block.w * shrink) / 2, w: node.block.w * shrink };
+    }
+  }
+  return fitted;
+}
+
 function boxesOf(nodes, positions) {
   return nodes.map(node => {
     const p = positions.get(node.id) || { x: 0, y: 0 };
@@ -132,6 +197,17 @@ export function measureLayoutQuality({
       minSpacing = Math.min(minSpacing, blockGap(placed[i].block, placed[j].block));
     }
   }
+  // Layout boxes can miss the fitted drawing: the camera shrinks positions, but
+  // each block keeps a screen size based on its label.
+  let renderedOverlaps = 0;
+  if (placed.length && placed.length <= 800) {
+    const rendered = renderedNodeBoxes(nodes, pos);
+    for (let i = 0; i < rendered.length; i++) {
+      for (let j = i + 1; j < rendered.length; j++) {
+        if (boxesOverlap(rendered[i].block, rendered[j].block, 0)) renderedOverlaps++;
+      }
+    }
+  }
 
   const layers = new Map();
   for (const n of placed) {
@@ -241,6 +317,7 @@ export function measureLayoutQuality({
     routeOverlaps: drawn.overlaps,
     sharedBuses: drawn.sharedBuses,
     nodeOverlaps,
+    renderedOverlaps,
     labelOverlaps,
     labelNodeOverlaps,
     shownLabels,

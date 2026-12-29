@@ -291,7 +291,8 @@ export function routeOrthogonal(source, target, options = {}) {
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
     const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
-    const obstacles = nearbyObstacles(plain, (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox));
+    const allObstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
+    const obstacles = nearbyObstacles(plain, allObstacles);
     if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
     if (POLISH_WRONG || options.polishWrong) {
       if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;

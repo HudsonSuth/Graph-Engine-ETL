@@ -11,6 +11,7 @@ import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { NESTED_CHILD_LAYOUTS, NESTED_CONTAINER_LAYOUTS, routeNestedEdge, routeNestedEdges, routingObstacles } from '../shared/nested-layout.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
+import { rowFitFont } from '../shared/layout-quality.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
@@ -1701,15 +1702,41 @@ function applyLabelPlan() {
     }
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) || S.motifIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
+    nodes.push(node);
+  });
+  if (S.layout.kind === 'hierarchy') {
+    const rows = [];
+    for (const node of [...nodes].sort((a, b) => a.y - b.y)) {
+      const row = rows.find(group => Math.abs(group[0].y - node.y) <= 8);
+      if (row) row.push(node); else rows.push([node]);
+    }
+    for (const row of rows) {
+      const font = rowFitFont(row, row[0]?.fontSize || 13, viewW);
+      let width = 0;
+      for (const node of row) {
+        node.fontSize = font;
+        node.block = nodeBlockBox(node, font);
+        width += node.block.w + 6;
+      }
+      if (width > viewW && row.length) {
+        const scale = Math.max(0.45, viewW / width);
+        for (const node of row) {
+          node.block = { ...node.block, x: node.x - (node.block.w * scale) / 2, w: node.block.w * scale };
+        }
+      }
+    }
+  }
+  for (const node of nodes) {
     if (S.layout.kind === 'embedding') {
-      const metrics = embeddingLabelMetrics(fontSize, node.block, embedScale);
+      const metrics = embeddingLabelMetrics(node.fontSize, node.block, embedScale);
       node.fontSize = metrics.fontSize;
       node.block = { x: node.x - metrics.w / 2, y: node.y - metrics.h / 2, w: metrics.w, h: metrics.h };
     }
-    nodes.push(node);
+    const d = renderer.getNodeDisplayData(node.id);
+    if (!d) continue;
     const rx = d.x * scale.sx, ry = d.y * scale.sy;
-    routeNodes.push({ id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
-  });
+    routeNodes.push({ id: node.id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
+  }
   const byId = new Map(nodes.map(n => [n.id, n]));
   const routeById = new Map(routeNodes.map(n => [n.id, n]));
   // Links between the same pair of blocks get separate parallel lanes so they do not overlap.

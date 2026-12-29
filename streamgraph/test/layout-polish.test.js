@@ -7,6 +7,7 @@ import { computeLayout, hierarchyLevels, layoutOptions } from '../explore/shared
 import { measureLayoutQuality } from '../explore/shared/layout-quality.js';
 import { routeEdge, routeIsOrthogonal } from '../explore/shared/routing.js';
 import { nodeBlockBox } from '../explore/shared/labels.js';
+import { measureLayoutQuality as measureQuality } from '../explore/shared/layout-quality.js';
 
 function treeFixture() {
   const nodes = [
@@ -122,6 +123,30 @@ test('FIBO hierarchy keeps every layer on one row and every parent on one bus', 
   assert.equal(q.labelOverlaps, 0, `FIBO label overlaps ${q.labelOverlaps}`);
 });
 
+test('fitted rows report rendered overlaps that layout-space boxes miss', () => {
+  const nodes = Array.from({ length: 36 }, (_, i) => ({ id: `o${i}`, type: 'Order', label: `O${i + 1}` }));
+  const links = nodes.slice(1).map((n, i) => ({ source: nodes[i].id, target: n.id }));
+  const squeezed = new Map(nodes.map((n, i) => [n.id, { x: i * 70, y: 0 }]));
+  const squeezedQuality = measureQuality({ nodes, links, positions: squeezed, labels: false });
+  assert.equal(squeezedQuality.nodeOverlaps, 0, 'layout-space boxes still clear on the squeezed row');
+  const scale = 1180 / (35 * 70);
+  let unshrunk = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    for (let j = i + 1; j < nodes.length; j++) {
+      const a = nodeBlockBox({ ...nodes[i], x: squeezed.get(nodes[i].id).x * scale, y: 0, name: nodes[i].label, fontSize: 7 }, 7);
+      const b = nodeBlockBox({ ...nodes[j], x: squeezed.get(nodes[j].id).x * scale, y: 0, name: nodes[j].label, fontSize: 7 }, 7);
+      if (a.x < b.x + b.w && a.x + a.w > b.x) unshrunk++;
+    }
+  }
+  assert.ok(unshrunk > 0, 'the old layout-space check misses the fitted squeeze');
+  const graph = shopFixture();
+  const { pos, level } = layoutOf(graph);
+  const q = measureQuality({ nodes: graph.nodes, links: graph.links, positions: pos, levels: level });
+  assert.equal(q.renderedOverlaps, 0, `shop fixture rendered overlaps ${q.renderedOverlaps}`);
+  assert.equal(q.rowAlignment, 1);
+  assert.equal(q.busShare, 1);
+});
+
 test('shop fixture keeps row alignment, bus sharing, and clear labels', () => {
   const graph = shopFixture();
   const { pos, level } = layoutOf(graph);
@@ -129,6 +154,7 @@ test('shop fixture keeps row alignment, bus sharing, and clear labels', () => {
   assert.equal(q.rowAlignment, 1, `shop rowAlignment ${q.rowAlignment}`);
   assert.equal(q.busShare, 1, `shop busShare ${q.busShare}`);
   assert.equal(q.nodeOverlaps, 0);
+  assert.equal(q.renderedOverlaps, 0, `shop rendered overlaps ${q.renderedOverlaps}`);
   assert.equal(q.labelOverlaps, 0, `shop label overlaps ${q.labelOverlaps}`);
   assert.equal(q.labelNodeOverlaps, 0, `shop label-node overlaps ${q.labelNodeOverlaps}`);
   assert.ok(q.crossings <= 17, `shop fixture crossings ${q.crossings}`);
