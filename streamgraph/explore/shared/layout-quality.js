@@ -147,7 +147,15 @@ export function measureLayoutQuality({
     const vals = group.map(n => n[axis]);
     const spread = Math.max(...vals) - Math.min(...vals);
     maxLayerSpread = Math.max(maxLayerSpread, spread);
-    if (spread < 1e-3) alignedLayers++;
+    // A wrapped layer is aligned when every sub-row shares one coordinate.
+    const bands = new Map();
+    for (const n of group) {
+      const key = n[axis].toFixed(3);
+      if (!bands.has(key)) bands.set(key, []);
+      bands.get(key).push(n[axis]);
+    }
+    const subRowsAligned = [...bands.values()].every(band => Math.max(...band) - Math.min(...band) < 1e-3);
+    if (subRowsAligned) alignedLayers++;
   }
 
   const children = new Map();

@@ -37,6 +37,7 @@ import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor,
 import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
 import { MATRIX_ORDERS, buildAdjacencyMatrix, markMatrixSelection, matrixClickTarget, matrixCommunities, matrixIsDirected, matrixShowsAllLabels, orderMatrixNodes } from '../shared/matrix.js';
 import { communityBoxes } from '../shared/encoding.js';
+import { containmentBoxesOn, suggestedGroupingHullsOn } from '../shared/grouping-visibility.js';
 import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
@@ -1051,10 +1052,16 @@ async function applyLayoutRecommendation(rec) {
     await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
     S.communityGroups = true;
     const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
-  } else if (rec.layout === 'hierarchy') {
-    // Hierarchy stays a tree. Community hulls remain available from the Groups toggle.
+  } else if (rec.layout === 'hierarchy' && grouping !== 'hulls') {
+    // Hierarchy stays a tree. Community hulls remain available from the Groups toggle or Apply.
     S.communityGroups = false;
+    S.groupingApplied = false;
     const toggle = $('#algo-groups'); if (toggle) toggle.checked = false;
+  } else if (rec.layout === 'hierarchy' && grouping === 'hulls') {
+    await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
+    S.communityGroups = true;
+    S.groupingApplied = true;
+    const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
   }
   if (grouping === 'supernodes' && S.communityResult?.values) {
     const visible = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
@@ -1452,7 +1459,7 @@ function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-child')) $('#nested-child').innerHTML = NESTED_CHILD_LAYOUTS.map(k => `<option ${k === (S.layout.nestedChild || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-container')) $('#nested-container').innerHTML = NESTED_CONTAINER_LAYOUTS.map(k => `<option ${k === (S.layout.nestedContainer || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
-  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; if (S.layout.kind === 'hierarchy') { S.communityGroups = false; const groups = $('#algo-groups'); if (groups) groups.checked = false; } saveLayout(); restyleAll(); runLayout({ full: true }); };
+  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; if (S.layout.kind === 'hierarchy') { S.communityGroups = false; S.groupingApplied = false; if (S.containers) S.containers.hierarchyOptIn = false; const groups = $('#algo-groups'); if (groups) groups.checked = false; const boxes = $('#containers-on'); if (boxes) boxes.checked = false; } saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
@@ -1688,9 +1695,9 @@ function applyLabelPlan() {
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
     if (lod.viewportCull && !inViewport(p, viewW, viewH) && !S.selected.has(id) && S.hovered !== id) return;
     let fontSize = a.labelSize || 13;
-    if (S.swimLanes?.on) {
+    if (S.swimLanes?.on || S.layout.kind === 'hierarchy') {
       const viewScale = Math.abs(displayScale().sx) || 1;
-      if (viewScale < 0.98) fontSize = Math.max(8, Math.round(fontSize * Math.max(0.5, Math.min(1, viewScale * 1.6))));
+      if (viewScale < 0.98) fontSize = Math.max(7, Math.round(fontSize * Math.max(0.42, Math.min(1, viewScale * 1.6))));
     }
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) || S.motifIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
@@ -1813,7 +1820,7 @@ function applyLabelPlan() {
       if (band?.headerRect) avoid.push(band.headerRect);
     }
   }
-  if (S.containers?.on) {
+  if (containmentBoxesOn({ layoutKind: S.layout.kind, containersOn: S.containers?.on !== false, containersOptIn: S.containers?.hierarchyOptIn === true })) {
     const containerApi = containerUiApi();
     refreshContainers(containerApi);
     S.containerBoxes = containerMemberBoxes(containerApi, nodes);
@@ -2001,7 +2008,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     S.swimLaneBands = [];
     S.swimPoolBands = [];
   }
-  if (S.containers?.on) {
+  if (containmentBoxesOn({ layoutKind: S.layout.kind, containersOn: S.containers?.on !== false, containersOptIn: S.containers?.hierarchyOptIn === true })) {
     const containerApi = containerUiApi();
     refreshContainers(containerApi);
     S.containerBoxes = containerMemberBoxes(containerApi, nodes);
@@ -2009,7 +2016,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   } else {
     S.containerBoxes = [];
   }
-  if (S.communityGroups === true && S.communityResult?.values) {
+  if (suggestedGroupingHullsOn({ layoutKind: S.layout.kind, communityGroups: S.communityGroups === true, groupingApplied: S.groupingApplied === true }) && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;
@@ -2081,7 +2088,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     }
     ctx.restore();
   }
-  if (S.communityGroups === true && S.communityResult?.values) {
+  if (suggestedGroupingHullsOn({ layoutKind: S.layout.kind, communityGroups: S.communityGroups === true, groupingApplied: S.groupingApplied === true }) && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;

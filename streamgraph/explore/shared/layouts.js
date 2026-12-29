@@ -294,11 +294,11 @@ function hierarchy(nodes, links, o, pinned, prev) {
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 80) evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o);
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
   if (!o.wrong && !POLISH_WRONG) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
-  if (!o.wrong && !POLISH_WRONG) recenterHierarchyParents(pos, primary, o, levels);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) recenterHierarchyParents(pos, primary, o, levels);
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) reorderRowsByBarycenter(pos, links, o);
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
-  if (!o.wrong && !POLISH_WRONG) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
-  if (!o.wrong && !POLISH_WRONG) recenterHierarchyParents(pos, primary, o, levels);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) recenterHierarchyParents(pos, primary, o, levels);
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
   if (!o.wrong && !POLISH_WRONG) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
   if (POLISH_WRONG) jitterHierarchyRows(pos, levels, keys, o);
