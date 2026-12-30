@@ -16,8 +16,14 @@ function nodeId(link) {
   };
 }
 
-/** Canvas used to judge the fitted drawing. Blocks keep a screen size, so a wide row can overlap here even when layout boxes do not. */
-export const RENDER_VIEW = { width: 1180, height: 720 };
+/**
+ * Explore canvas at the 1600×960 screenshot viewport.
+ * Sigma stage padding is 30 px, and fit-to-view stops zooming out at camera ratio 1.35.
+ * Blocks keep a screen size, so a row can overlap here even when layout boxes do not.
+ */
+export const RENDER_VIEW = { width: 1094, height: 839, padding: 30, maxRatio: 1.35 };
+/** Adjacent rendered blocks need this much clear space. A smaller gap counts as touching. */
+export const RENDER_GAP_PX = 8;
 
 /** Shrink a fitted row's type until the rendered blocks fit across the canvas. */
 export function rowFitFont(nodes, fontSize, canvasWidth) {
@@ -36,16 +42,42 @@ export function renderedFontSize(fontSize, viewScale) {
   return Math.max(7, Math.round(size * Math.max(0.42, Math.min(1, viewScale * 1.6))));
 }
 
-export function fittedViewScale(nodes, positions, view = RENDER_VIEW) {
-  const placed = boxesOf(nodes, positions);
-  const box = drawingBox(placed);
-  if (!(box.w > 0) || !(box.h > 0)) return 1;
-  return Math.min(view.width / box.w, view.height / box.h);
+function correctionRatio(view, graphW, graphH) {
+  const viewportRatio = view.height / view.width;
+  const graphRatio = graphH / graphW;
+  if ((viewportRatio < 1 && graphRatio > 1) || (viewportRatio > 1 && graphRatio < 1)) return 1;
+  return Math.min(Math.max(graphRatio, 1 / graphRatio), Math.max(1 / viewportRatio, viewportRatio));
 }
 
+/**
+ * Pixels per layout unit after Sigma frames the node centres and Explore fits the camera.
+ * The fit uses framed centre span × 1.4, clamped to the screenshot camera limit.
+ */
+export function fittedViewScale(nodes, positions, view = RENDER_VIEW) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const node of nodes) {
+    const p = positions.get(node.id);
+    if (!p) continue;
+    x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y);
+    x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+  }
+  const graphW = x1 - x0, graphH = y1 - y0;
+  if (!(graphW > 0) && !(graphH > 0)) return 1;
+  const span = Math.max(graphW, graphH, 1);
+  const framedW = (graphW || 0) / span;
+  const framedH = (graphH || 0) / span;
+  const ratio = Math.max(0.08, Math.min(view.maxRatio ?? 1.35, Math.max(framedW, framedH) * 1.4));
+  const padding = view.padding ?? 30;
+  const smallest = Math.min(view.width, view.height) - 2 * padding;
+  const framedPx = smallest * correctionRatio(view, graphW || 1, graphH || 1) / ratio;
+  return framedPx / span;
+}
+
+/** Screen boxes of the fitted drawing, using the same canvas, camera fit, and row font as Explore. */
 export function renderedNodeBoxes(nodes, positions, view = RENDER_VIEW) {
   const scale = fittedViewScale(nodes, positions, view);
-  const baseFont = renderedFontSize(13, scale);
+  // Explore scales hierarchy type from framed pixels per unit. That span stays well above 1,
+  // so the fitted labels stay at the 13 px style size until a crowded row shrinks them.
   const rows = new Map();
   for (const node of nodes) {
     const y = (positions.get(node.id) || { y: 0 }).y.toFixed(2);
@@ -54,12 +86,13 @@ export function renderedNodeBoxes(nodes, positions, view = RENDER_VIEW) {
   }
   const fontById = new Map();
   for (const row of rows.values()) {
+    const baseFont = row[0]?.fontSize || 13;
     const font = rowFitFont(row, baseFont, view.width);
     for (const node of row) fontById.set(node.id, font);
   }
   const fitted = nodes.map(node => {
     const p = positions.get(node.id) || { x: 0, y: 0 };
-    const fontSize = fontById.get(node.id) || baseFont;
+    const fontSize = fontById.get(node.id) || node.fontSize || 13;
     const placed = {
       ...node,
       x: p.x * scale,
@@ -79,6 +112,18 @@ export function renderedNodeBoxes(nodes, positions, view = RENDER_VIEW) {
     }
   }
   return fitted;
+}
+
+/** Clear distance between two boxes. Negative means the boxes overlap. */
+export function renderedBoxGap(a, b) {
+  const dx = Math.max(0, Math.max(a.x - (b.x + b.w), b.x - (a.x + a.w)));
+  const dy = Math.max(0, Math.max(a.y - (b.y + b.h), b.y - (a.y + a.h)));
+  if (dx === 0 && dy === 0) {
+    const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    const oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    return -Math.min(ox, oy);
+  }
+  return Math.hypot(dx, dy);
 }
 
 function boxesOf(nodes, positions) {
@@ -198,13 +243,14 @@ export function measureLayoutQuality({
     }
   }
   // Layout boxes can miss the fitted drawing: the camera shrinks positions, but
-  // each block keeps a screen size based on its label.
+  // each block keeps a screen size based on its label. A gap under 8 px counts,
+  // because touching borders are overlaps in the screenshot.
   let renderedOverlaps = 0;
   if (placed.length && placed.length <= 800) {
     const rendered = renderedNodeBoxes(nodes, pos);
     for (let i = 0; i < rendered.length; i++) {
       for (let j = i + 1; j < rendered.length; j++) {
-        if (boxesOverlap(rendered[i].block, rendered[j].block, 0)) renderedOverlaps++;
+        if (renderedBoxGap(rendered[i].block, rendered[j].block) < RENDER_GAP_PX) renderedOverlaps++;
       }
     }
   }

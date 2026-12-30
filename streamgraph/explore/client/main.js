@@ -2108,7 +2108,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     if (nodeBlockShowsType(n, S.layout.kind === 'embedding' ? 13 : rec.fontSize)) {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2 - 6 * typeScale);
       ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
-      ctx.font = `${S.layout.kind === 'embedding' ? Math.max(1, 11 * typeScale) : Math.max(MIN_LABEL_PX, rec.fontSize - 1)}px system-ui, sans-serif`;
+      ctx.font = `${S.layout.kind === 'embedding' ? Math.max(1, 11 * typeScale) : Math.max(6, rec.fontSize - 1)}px system-ui, sans-serif`;
       ctx.fillText(type, box.x + box.w / 2, box.y + box.h / 2 + 8 * typeScale);
     } else {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);

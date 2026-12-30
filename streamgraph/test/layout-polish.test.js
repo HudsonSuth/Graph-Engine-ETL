@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeLayout, hierarchyLevels, layoutOptions } from '../explore/shared/layouts.js';
-import { measureLayoutQuality } from '../explore/shared/layout-quality.js';
+import { measureLayoutQuality, renderedNodeBoxes, renderedBoxGap } from '../explore/shared/layout-quality.js';
 import { routeEdge, routeIsOrthogonal } from '../explore/shared/routing.js';
-import { nodeBlockBox } from '../explore/shared/labels.js';
+import { nodeBlockBox, boxesOverlap } from '../explore/shared/labels.js';
 import { measureLayoutQuality as measureQuality } from '../explore/shared/layout-quality.js';
 
 function treeFixture() {
@@ -129,7 +129,7 @@ test('fitted rows report rendered overlaps that layout-space boxes miss', () => 
   const squeezed = new Map(nodes.map((n, i) => [n.id, { x: i * 70, y: 0 }]));
   const squeezedQuality = measureQuality({ nodes, links, positions: squeezed, labels: false });
   assert.equal(squeezedQuality.nodeOverlaps, 0, 'layout-space boxes still clear on the squeezed row');
-  const scale = 1180 / (35 * 70);
+  const scale = 1094 / (35 * 70);
   let unshrunk = 0;
   for (let i = 0; i < nodes.length; i++) {
     for (let j = i + 1; j < nodes.length; j++) {
@@ -147,6 +147,67 @@ test('fitted rows report rendered overlaps that layout-space boxes miss', () => 
   assert.equal(q.busShare, 1);
 });
 
+/** Pass-4 overlap check: 1180×720 fit, font-13 boxes, and a zero-pixel touch test. */
+function pass4RenderedOverlaps(nodes, positions) {
+  const placed = nodes.map(node => {
+    const p = positions.get(node.id) || { x: 0, y: 0 };
+    return { ...node, block: nodeBlockBox({ ...node, x: p.x, y: p.y, name: node.label, fontSize: 13 }, 13) };
+  });
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const node of placed) {
+    x0 = Math.min(x0, node.block.x); y0 = Math.min(y0, node.block.y);
+    x1 = Math.max(x1, node.block.x + node.block.w); y1 = Math.max(y1, node.block.y + node.block.h);
+  }
+  const scale = Math.min(1180 / (x1 - x0), 720 / (y1 - y0));
+  const fitted = nodes.map(node => {
+    const p = positions.get(node.id) || { x: 0, y: 0 };
+    const next = { ...node, x: p.x * scale, y: p.y * scale, name: node.label, fontSize: 13 };
+    next.block = nodeBlockBox(next, 13);
+    return next;
+  });
+  let overlaps = 0;
+  for (let i = 0; i < fitted.length; i++) {
+    for (let j = i + 1; j < fitted.length; j++) {
+      if (boxesOverlap(fitted[i].block, fitted[j].block, 0)) overlaps++;
+    }
+  }
+  return overlaps;
+}
+
+test('camera boxes catch Fleece, Trail Shoe, Ada Park, and Eli Novak touches the pass-4 metric missed', () => {
+  const nodes = [
+    { id: 'shoe', type: 'Product', label: 'Trail Shoe' },
+    { id: 'fleece', type: 'Product', label: 'Fleece' },
+    { id: 'ada', type: 'Customer', label: 'Ada Park' },
+    { id: 'eli', type: 'Customer', label: 'Eli Novak' },
+    { id: 'left', type: 'Warehouse', label: 'Austin' },
+    { id: 'right', type: 'Warehouse', label: 'Reno' },
+  ];
+  const links = [
+    { source: 'ada', target: 'shoe' }, { source: 'eli', target: 'fleece' },
+    { source: 'shoe', target: 'left' }, { source: 'fleece', target: 'right' },
+  ];
+  // Centres sit 150 layout units apart. The pass-4 fit treats that as a clear row.
+  // The Explore camera, stage padding, and 8 px gap show the drawn boxes touching.
+  const positions = new Map([
+    ['left', { x: -700, y: -400 }],
+    ['right', { x: 700, y: -400 }],
+    ['shoe', { x: -75, y: 0 }],
+    ['fleece', { x: 75, y: 0 }],
+    ['ada', { x: -75, y: 280 }],
+    ['eli', { x: 75, y: 280 }],
+  ]);
+  assert.equal(pass4RenderedOverlaps(nodes, positions), 0, 'pass-4 metric reports no rendered overlap');
+  const rendered = renderedNodeBoxes(nodes, positions);
+  const byId = new Map(rendered.map(node => [node.id, node]));
+  const shoeGap = renderedBoxGap(byId.get('shoe').block, byId.get('fleece').block);
+  const customerGap = renderedBoxGap(byId.get('ada').block, byId.get('eli').block);
+  assert.ok(shoeGap < 8, `Trail Shoe and Fleece gap ${shoeGap}`);
+  assert.ok(customerGap < 8, `Ada Park and Eli Novak gap ${customerGap}`);
+  const quality = measureQuality({ nodes, links, positions, labels: false });
+  assert.ok(quality.renderedOverlaps >= 2, `rendered overlaps ${quality.renderedOverlaps}`);
+});
+
 test('shop fixture keeps row alignment, bus sharing, and clear labels', () => {
   const graph = shopFixture();
   const { pos, level } = layoutOf(graph);
@@ -155,6 +216,14 @@ test('shop fixture keeps row alignment, bus sharing, and clear labels', () => {
   assert.equal(q.busShare, 1, `shop busShare ${q.busShare}`);
   assert.equal(q.nodeOverlaps, 0);
   assert.equal(q.renderedOverlaps, 0, `shop rendered overlaps ${q.renderedOverlaps}`);
+  const rendered = renderedNodeBoxes(graph.nodes, pos);
+  for (let i = 0; i < rendered.length; i++) {
+    for (let j = i + 1; j < rendered.length; j++) {
+      if (Math.abs(rendered[i].y - rendered[j].y) > 1) continue;
+      const gap = renderedBoxGap(rendered[i].block, rendered[j].block);
+      assert.ok(gap >= 8, `${rendered[i].name} and ${rendered[j].name} gap ${gap}`);
+    }
+  }
   assert.equal(q.labelOverlaps, 0, `shop label overlaps ${q.labelOverlaps}`);
   assert.equal(q.labelNodeOverlaps, 0, `shop label-node overlaps ${q.labelNodeOverlaps}`);
   assert.ok(q.crossings <= 17, `shop fixture crossings ${q.crossings}`);

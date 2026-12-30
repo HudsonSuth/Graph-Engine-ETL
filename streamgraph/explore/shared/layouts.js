@@ -5,6 +5,7 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 import { nodeBlockBox } from './labels.js';
+import { RENDER_GAP_PX, RENDER_VIEW, fittedViewScale, renderedNodeBoxes } from './layout-quality.js';
 import { layoutHyperbolic } from './hyperbolic.js';
 import { embedGraph, scaleEmbedding, separateEmbeddingBoxes } from './embedding.js';
 import { nestedLayoutIfEnabled, nestedLayoutOptions } from './nested-layout.js';
@@ -307,9 +308,15 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // the drawing uses that space, without collapsing the bands or the tidy order.
   if (!o.wrong) spreadHierarchyLevels(pos, nodes, o);
   // Fit-to-screen happens after the level stretch, so rendered spacing has to use that final size.
+  // Small drawings can keep an 8 px screen gap. A FIBO-sized row is already wider
+  // than the canvas, and pushing it farther only shrinks the camera scale.
   if (!o.wrong && !POLISH_WRONG && nodes.length <= 80) {
     separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
     recenterHierarchyParents(pos, primary, o, levels);
+    separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
+    // Wider rows make the drawing flatter. Stretch the level axis again so the
+    // fitted view still uses the canvas instead of a thin band.
+    spreadHierarchyLevels(pos, nodes, o);
     separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
   }
   return { pos, level };
@@ -447,21 +454,26 @@ export function spreadNamedRanks(pos, nodes, o = {}, types = []) {
  * Space a fitted hierarchy row so the rendered blocks, including label width, do not overlap.
  * Layout boxes can clear each other while the fitted camera still draws those boxes on top of each other.
  */
-export function separateRenderedHierarchyRows(pos, levels, keys, o = {}, nodes = [], view = { width: 1180, height: 720 }) {
+export function separateRenderedHierarchyRows(pos, levels, keys, o = {}, nodes = [], view = RENDER_VIEW) {
   const vertical = o.orientation !== 'left' && o.orientation !== 'right';
   const cross = vertical ? 'x' : 'y';
   const axis = vertical ? 'y' : 'x';
-  const byId = new Map((nodes || []).map(n => [n.id, n]));
-  for (let pass = 0; pass < 3; pass++) {
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const n of nodes) {
-      const p = pos.get(n.id); if (!p) continue;
-      const box = nodeBlockBox({ ...n, x: p.x, y: p.y, name: n.label || n.name || n.id, fontSize: 13 }, 13);
-      x0 = Math.min(x0, box.x); y0 = Math.min(y0, box.y); x1 = Math.max(x1, box.x + box.w); y1 = Math.max(y1, box.y + box.h);
-    }
-    const scale = Math.min(view.width / Math.max(1, x1 - x0), view.height / Math.max(1, y1 - y0));
-    const fontSize = scale < 0.98 ? Math.max(7, Math.round(13 * Math.max(0.42, Math.min(1, scale * 1.6)))) : 13;
+  for (let pass = 0; pass < 12; pass++) {
+    const scale = Math.max(fittedViewScale(nodes, pos, view), 0.05);
+    const rendered = new Map(renderedNodeBoxes(nodes, pos, view).map(node => [node.id, node]));
     let moved = false;
+    let tight = false;
+    for (const node of rendered.values()) {
+      for (const other of rendered.values()) {
+        if (node.id >= other.id) continue;
+        if (Math.abs(node.y - other.y) > 1) continue;
+        const gap = (other.x - node.x) >= 0
+          ? other.block.x - (node.block.x + node.block.w)
+          : node.block.x - (other.block.x + other.block.w);
+        if (gap < RENDER_GAP_PX) tight = true;
+      }
+    }
+    if (!tight && pass > 0) break;
     for (const k of keys) {
       const rows = new Map();
       for (const id of levels.get(k) || []) {
@@ -472,18 +484,28 @@ export function separateRenderedHierarchyRows(pos, levels, keys, o = {}, nodes =
       }
       for (const row of rows.values()) {
         row.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+        if (row.length < 2) continue;
+        const before = row.map(id => pos.get(id)[cross]);
+        const mid = (before[0] + before[before.length - 1]) / 2;
         for (let i = 1; i < row.length; i++) {
           const prevId = row[i - 1], curId = row[i];
-          const prevNode = byId.get(prevId) || { id: prevId, label: prevId };
-          const curNode = byId.get(curId) || { id: curId, label: curId };
-          const prevBox = nodeBlockBox({ ...prevNode, x: 0, y: 0, name: prevNode.label || prevNode.name || prevId, fontSize }, fontSize);
-          const curBox = nodeBlockBox({ ...curNode, x: 0, y: 0, name: curNode.label || curNode.name || curId, fontSize }, fontSize);
-          const needPx = ((vertical ? prevBox.w : prevBox.h) + (vertical ? curBox.w : curBox.h)) / 2 + 10;
-          const need = needPx / Math.max(scale, 0.05);
+          const prevBox = rendered.get(prevId)?.block;
+          const curBox = rendered.get(curId)?.block;
+          const prevSpan = prevBox ? (vertical ? prevBox.w : prevBox.h) : 34;
+          const curSpan = curBox ? (vertical ? curBox.w : curBox.h) : 34;
+          const need = (prevSpan + curSpan) / 2 / scale + (RENDER_GAP_PX + 0.5) / scale;
           const prev = pos.get(prevId), cur = pos.get(curId);
           if (cur[cross] < prev[cross] + need) {
             pos.set(curId, { ...cur, [cross]: prev[cross] + need });
             moved = true;
+          }
+        }
+        const after = row.map(id => pos.get(id)[cross]);
+        const shift = mid - (after[0] + after[after.length - 1]) / 2;
+        if (Math.abs(shift) > 1e-6) {
+          for (const id of row) {
+            const p = pos.get(id);
+            pos.set(id, { ...p, [cross]: p[cross] + shift });
           }
         }
       }

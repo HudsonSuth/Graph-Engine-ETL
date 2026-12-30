@@ -188,7 +188,8 @@ function preferredPositions(node) {
 
 function occupyNode(n, blocks) {
   if (blocks) {
-    const box = nodeBlockBox(n, Math.max(MIN_LABEL_PX, Number(n.fontSize) || 13));
+    // Hierarchy rows may already have fitted the block below the normal label floor.
+    const box = n.block || nodeBlockBox(n, Math.max(6, Number(n.fontSize) || 13));
     return { ...box, owner: n.id };
   }
   const r = n.r || 6;
@@ -215,9 +216,12 @@ export function planGraphLabels({ nodes = [], edges = [], minFont = MIN_LABEL_PX
     const fontSize = Math.max(minFont, Number(n.fontSize) || 13);
     const forced = forceN.has(n.id);
     if (blocks) {
-      const box = nodeBlockBox(n, fontSize);
+      // Keep a fitted row block, including a font below MIN_LABEL_PX. Rebuilding it
+      // at 11 px made crowded FIBO rows draw wider than the camera fit.
+      const fitted = Math.max(6, Number(n.fontSize) || 13);
+      const box = n.block || nodeBlockBox(n, fitted);
       const show = !!(n.label || n.name);
-      nodeOut.set(n.id, { show, fontSize, box, position: 'over', block: box });
+      nodeOut.set(n.id, { show, fontSize: fitted, box, position: 'over', block: box });
       continue;
     }
     const blockers = placed.filter(p => p.owner !== n.id);
