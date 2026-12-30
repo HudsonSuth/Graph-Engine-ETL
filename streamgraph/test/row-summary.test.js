@@ -6,7 +6,8 @@ import { computeLayout, hierarchyLevels, layoutOptions } from '../explore/shared
 import { fittedViewScale, renderedNodeBoxes, renderedBoxGap } from '../explore/shared/layout-quality.js';
 import {
   emptyRowSummaryState, expandRowSummary, exportIdsForKind, isRowSummaryId,
-  planRowSummaries, revealHiddenMember, rowSummaryView, settleRowSummaries,
+  edgeEndpointsDrawn, planRowSummaries, realGraphCounts, resetRowSummaryLayoutCalls,
+  revealHiddenMember, rowSummaryLayoutCalls, rowSummaryView, settleRowSummaries,
   summaryForMember, updateRowSummaryLod,
 } from '../explore/shared/row-summary.js';
 
@@ -173,6 +174,90 @@ test('SVG export uses the on-screen drawing while JSON keeps the full graph', ()
   assert.ok(jsonIds.every(id => allIds.includes(id)));
   assert.equal(jsonIds.some(isRowSummaryId), false);
   assert.ok(svgIds.some(isRowSummaryId));
+});
+
+test('overflow keeps the nodes that fit and folds only the remainder', () => {
+  const graph = overflowGraph();
+  const { pos, level, scale } = layoutOf(graph);
+  const groups = planRowSummaries({ nodes: graph.nodes, links: graph.links, positions: pos, levels: level, cameraScale: scale });
+  assert.equal(groups.length, 1, 'one parent group should form one overflow summary');
+  const summary = groups[0];
+  const hidden = new Set(summary.members);
+  const visibleChildren = graph.nodes.filter(node => node.id !== 'root' && !hidden.has(node.id));
+  assert.ok(visibleChildren.length >= 1, 'some real children should stay visible');
+  assert.equal(summary.count, summary.members.length);
+  assert.equal(visibleChildren.length + summary.count, 37);
+  assert.match(summary.label, /^\+\d+ /);
+  const view = rowSummaryView({ groups, collapsed: groups.map(group => group.key), pinnedOpen: [] }, {
+    nodes: graph.nodes, links: graph.links, positions: pos,
+  });
+  assert.ok(view.nodes.some(node => node.id === 'root'), 'parent of visible children stays real');
+  assert.equal(view.nodes.filter(node => !node.rowSummary && node.id !== 'root' && node.id !== 'other').length, visibleChildren.length);
+});
+
+test('zoomed expansion draws member nodes and no orphan edge labels', () => {
+  const graph = overflowGraph();
+  const { pos, level, scale } = layoutOf(graph);
+  const settled = settleRowSummaries({ nodes: graph.nodes, links: graph.links, positions: pos, levels: level });
+  const zoomed = updateRowSummaryLod(settled.state, {
+    nodes: graph.nodes, links: graph.links, positions: pos, levels: level, cameraScale: Math.max(1.5, scale * 40),
+  });
+  const view = rowSummaryView(zoomed, { nodes: graph.nodes, links: graph.links, positions: pos });
+  const drawn = new Set(view.nodes.map(node => node.id));
+  const member = settled.state.groups[0].members[0];
+  if (!drawn.has(member)) {
+    const expanded = expandRowSummary(settled.state, settled.state.groups[0].id, { pin: true });
+    const opened = rowSummaryView(expanded.state, { nodes: graph.nodes, links: graph.links, positions: pos });
+    assert.ok(opened.nodes.some(node => node.id === member), 'expanded member should be drawn');
+    const openedIds = new Set(opened.nodes.map(node => node.id));
+    for (const link of opened.links) {
+      if (link.rowSummaryMeta) continue;
+      assert.equal(edgeEndpointsDrawn(link, openedIds), true, 'edge label endpoints must both be drawn');
+    }
+  } else {
+    assert.ok(view.nodes.some(node => node.id === member));
+  }
+  for (const link of view.links) {
+    if (link.rowSummaryMeta) continue;
+    assert.equal(edgeEndpointsDrawn(link, drawn), true);
+  }
+  assert.equal(edgeEndpointsDrawn({ source: 'root', target: 'missing' }, drawn), false);
+});
+
+test('footer, legend, and analytics counts exclude summaries', async () => {
+  const { buildFiboGraph } = await import('../explore/demos/fibo/graph.js');
+  const built = buildFiboGraph();
+  const nodes = built.nodes.map(n => ({ id: n.id, type: n.label, label: n.props?.name || n.id }));
+  const links = built.links.map((l, i) => ({ id: l.id || `e${i}`, source: l.from, target: l.to, type: l.type }));
+  assert.deepEqual(realGraphCounts(nodes, links), { nodes: 259, links: 360 });
+  const settled = settleRowSummaries({ nodes, links });
+  const pollutedNodes = [...nodes, ...settled.view.nodes.filter(node => node.rowSummary)];
+  const pollutedLinks = [...links, ...settled.view.metaEdges];
+  assert.deepEqual(realGraphCounts(pollutedNodes, pollutedLinks), { nodes: 259, links: 360 });
+  const types = new Set(nodes.map(node => node.type));
+  assert.equal(types.has('all'), false);
+  assert.equal(types.has('Summary'), false);
+  assert.ok(settled.view.nodes.filter(node => !node.rowSummary).length > settled.state.groups.length, 'fit view should keep mostly real nodes');
+});
+
+test('zoom updates stay inside a layout-call and frame-time budget', () => {
+  const graph = overflowGraph();
+  const { pos, level, scale } = layoutOf(graph);
+  resetRowSummaryLayoutCalls();
+  const settled = settleRowSummaries({ nodes: graph.nodes, links: graph.links, positions: pos, levels: level });
+  const afterSettle = rowSummaryLayoutCalls();
+  assert.ok(afterSettle <= 2, `settle layout calls ${afterSettle}`);
+  const t0 = performance.now();
+  let state = settled.state;
+  for (let i = 0; i < 40; i++) {
+    state = updateRowSummaryLod(state, {
+      nodes: graph.nodes, links: graph.links, positions: pos, levels: level,
+      cameraScale: scale * (1 + i * 0.02),
+    });
+  }
+  const elapsed = performance.now() - t0;
+  assert.equal(rowSummaryLayoutCalls(), afterSettle, 'zoom LOD must not re-run layout');
+  assert.ok(elapsed < 80, `40 zoom plans took ${elapsed.toFixed(1)} ms`);
 });
 
 test('FIBO fit-to-screen summaries clear rendered close pairs', async () => {

@@ -3,8 +3,8 @@
 import { fittedViewScale } from '../shared/layout-quality.js';
 import {
   collapseRowSummary, emptyRowSummaryState, expandRowSummary, exportIdsForKind,
-  isRowSummaryId, isRowSummaryMetaEdgeId, revealHiddenMember, rowSummaryView,
-  settleRowSummaries, summaryForMember, updateRowSummaryLod,
+  isRowSummaryId, isRowSummaryMetaEdgeId, layoutRowSummaryView, packAffectedHierarchyRows,
+  revealHiddenMember, rowSummaryView, settleRowSummaries, summaryForMember, updateRowSummaryLod,
 } from '../shared/row-summary.js';
 
 const $ = s => document.querySelector(s);
@@ -87,24 +87,81 @@ function cameraScale(api) {
   return scale > 0 ? scale : 1;
 }
 
+function parkHiddenMembers(api) {
+  for (const group of api.S.rowSummaries?.groups || []) {
+    const host = api.S.rowSummaryLaidPositions?.[group.id];
+    if (!host) continue;
+    for (const id of group.members || []) {
+      if (!api.graph.hasNode(id)) continue;
+      api.graph.mergeNodeAttributes(id, { x: host.x, y: host.y });
+    }
+  }
+}
+
 function fitPackedCamera(api) {
   const renderer = api.renderer?.();
   if (!renderer) return;
+  parkHiddenMembers(api);
   renderer.refresh();
-  const scale = cameraScale(api);
-  if (scale > 0 && scale < 0.98) {
-    api.graph.forEachNode((id, attr) => {
-      if (api.S.rowSummaryHidden?.has(id)) return;
-      if (!Number.isFinite(attr.x) || !Number.isFinite(attr.y)) return;
-      api.graph.mergeNodeAttributes(id, { x: attr.x / scale, y: attr.y / scale });
-    });
-    if (api.S.rowSummaryLaidPositions) {
-      for (const [id, point] of Object.entries(api.S.rowSummaryLaidPositions)) {
-        api.S.rowSummaryLaidPositions[id] = { x: point.x / scale, y: point.y / scale };
-      }
-    }
+  const ids = [];
+  api.graph.forEachNode(id => {
+    if (api.S.rowSummaryHidden?.has(id)) return;
+    ids.push(id);
+  });
+  api.fitCamera?.(ids, false);
+  renderer.refresh();
+}
+
+function levelsOf(api, nodes, links) {
+  if (api.S.rowSummaryLevels) return api.S.rowSummaryLevels;
+  return null;
+}
+
+function packCurrentView(api, view, { affectedIds = null } = {}) {
+  const orientation = api.S.layout?.orientation || 'down';
+  const positions = {};
+  for (const node of view.nodes) {
+    const laid = api.S.rowSummaryLaidPositions?.[node.id];
+    const full = api.S.rowSummaryFullPositions?.[node.id];
+    const point = laid || full || (Number.isFinite(node.x) ? { x: node.x, y: node.y } : null);
+    if (point) positions[node.id] = { x: point.x, y: point.y };
   }
-  renderer.refresh();
+  // Newly revealed members start on their hierarchy bus, using the packed row.
+  const levelOf = id => {
+    const levels = api.S.rowSummaryLevels;
+    if (!levels) return null;
+    return levels instanceof Map ? levels.get(id) : levels[id];
+  };
+  const busY = new Map();
+  for (const node of view.nodes) {
+    const point = api.S.rowSummaryLaidPositions?.[node.id];
+    const level = node.level ?? levelOf(node.id) ?? levelOf(node.members?.[0]);
+    if (point && Number.isFinite(level) && !busY.has(level)) busY.set(level, point.y);
+  }
+  for (const node of view.nodes) {
+    if (api.S.rowSummaryLaidPositions?.[node.id]) continue;
+    const level = node.level ?? levelOf(node.id);
+    const full = api.S.rowSummaryFullPositions?.[node.id];
+    const y = Number.isFinite(level) && busY.has(level) ? busY.get(level) : full?.y;
+    if (Number.isFinite(y)) positions[node.id] = { x: full?.x ?? 0, y };
+  }
+  let laid;
+  if (affectedIds && api.S.rowSummaryLaidPositions) {
+    laid = packAffectedHierarchyRows(view.nodes, positions, affectedIds, orientation);
+  } else {
+    laid = layoutRowSummaryView({ ...view, nodes: view.nodes.map(node => ({ ...node, ...(positions[node.id] || {}) })) }, orientation, {
+      levels: levelsOf(api),
+      fullPositions: api.S.rowSummaryFullPositions || positions,
+    });
+  }
+  const next = {};
+  for (const node of view.nodes) {
+    const point = laid.get(node.id) || positions[node.id];
+    if (point) next[node.id] = { x: point.x, y: point.y };
+  }
+  api.S.rowSummaryLaidPositions = next;
+  api.S.rowSummaryLayoutCalls = (api.S.rowSummaryLayoutCalls || 0) + 1;
+  return { nodes: view.nodes.map(node => ({ id: node.id, ...(next[node.id] || {}) })) };
 }
 
 function applyLaidPositions(api, view) {
@@ -198,59 +255,71 @@ export function syncRowSummaryDrawing(api, { relayout = false } = {}) {
   return view;
 }
 
-export function refreshRowSummaries(api, { fit = false } = {}) {
+export function refreshRowSummaries(api, { fit = false, relayout = false } = {}) {
   const { S } = api;
   if (S.layout?.kind !== 'hierarchy') {
     writeState(api, { ...emptyRowSummaryState(), enabled: stateOf(api).enabled !== false });
+    S.rowSummaryLaidPositions = null;
     return syncRowSummaryDrawing(api);
   }
   const nodes = graphNodes(api);
   const links = graphLinks(api);
   const livePositions = currentPositions(api);
-  if (!S.rowSummaryFullPositions) S.rowSummaryFullPositions = livePositions;
-  else {
-    for (const [id, point] of Object.entries(livePositions)) {
-      if (!S.rowSummaryHidden?.has(id)) S.rowSummaryFullPositions[id] = point;
-    }
-  }
+  if (!S.rowSummaryFullPositions || fit) S.rowSummaryFullPositions = { ...(S.rowSummaryFullPositions || {}), ...livePositions };
   const positions = S.rowSummaryFullPositions;
   const state = stateOf(api);
-  if (!state.enabled) return syncRowSummaryDrawing(api);
+  if (!state.enabled) {
+    S.rowSummaryLaidPositions = null;
+    return syncRowSummaryDrawing(api);
+  }
   if (fit) {
+    if (!S.rowSummaryBasePositions) S.rowSummaryBasePositions = livePositions;
+    S.rowSummaryFullPositions = S.rowSummaryBasePositions;
+    S.rowSummaryCoordScale = 1;
     const settled = settleRowSummaries({
-      nodes, links, positions, allowedIds: allowedIds(api), pinnedOpen: state.pinnedOpen,
+      nodes, links, positions: S.rowSummaryBasePositions, allowedIds: allowedIds(api), pinnedOpen: state.pinnedOpen,
     });
-    writeState(api, { ...settled.state, enabled: true });
+    writeState(api, { ...settled.state, enabled: true, fitScale: settled.cameraScale });
     S.rowSummaryLaidPositions = settled.view.positions;
+    S.rowSummaryLevels = settled.levels;
+    S.rowSummaryLayoutCalls = (S.rowSummaryLayoutCalls || 0) + 1;
     const view = syncRowSummaryDrawing(api);
     applyLaidPositions(api, settled.view);
     fitPackedCamera(api);
+    S.rowSummaryFitCameraScale = cameraScale(api);
+    S.rowSummaryLodScale = S.rowSummaryFitCameraScale;
     return view;
   }
-  if (state.groups?.length && S.rowSummaryLaidPositions) {
+
+  const liveScale = cameraScale(api);
+  const fitCam = S.rowSummaryFitCameraScale || liveScale;
+  const baseScale = fittedViewScale(nodes, new Map(Object.entries(positions || {})));
+  const planScale = fitCam > 0 ? baseScale * (liveScale / fitCam) : liveScale;
+  const previous = state.collapsed?.join('|') || '';
+  const next = updateRowSummaryLod(state, {
+    nodes, links, positions, cameraScale: planScale, allowedIds: allowedIds(api),
+    orientation: S.layout?.orientation || 'down',
+  });
+  const changed = (next.collapsed?.join('|') || '') !== previous;
+  writeState(api, { ...next, enabled: true, fitScale: state.fitScale });
+  if (!changed && !relayout && S.rowSummaryLaidPositions) {
     const view = syncRowSummaryDrawing(api);
     applyLaidPositions(api, { nodes: Object.entries(S.rowSummaryLaidPositions).map(([id, point]) => ({ id, ...point })) });
     return view;
   }
-  const next = updateRowSummaryLod(state, {
-    nodes, links, positions, cameraScale: cameraScale(api), allowedIds: allowedIds(api),
-  });
-  writeState(api, { ...next, enabled: true });
-  if (next.groups.length) {
-    const settled = settleRowSummaries({
-      nodes, links, positions, allowedIds: allowedIds(api), pinnedOpen: next.pinnedOpen,
-    });
-    // Keep the zoom decision, but reuse fitted packing only when the group set is unchanged.
-    if (settled.state.collapsed.join('|') === next.collapsed.join('|')) {
-      S.rowSummaryLaidPositions = settled.view.positions;
-      const view = syncRowSummaryDrawing(api);
-      applyLaidPositions(api, settled.view);
-      return view;
-    }
-  } else {
-    S.rowSummaryLaidPositions = null;
-  }
-  return syncRowSummaryDrawing(api);
+  const view = syncRowSummaryDrawing(api);
+  if (!view) return null;
+  const affected = new Set();
+  const before = new Set((state.groups || []).flatMap(group => group.members));
+  const after = new Set((next.groups || []).flatMap(group => group.members));
+  for (const id of before) if (!after.has(id)) affected.add(id);
+  for (const id of after) if (!before.has(id)) affected.add(id);
+  for (const group of [...(state.groups || []), ...(next.groups || [])]) affected.add(group.id);
+  const packed = packCurrentView(api, view, { affectedIds: changed && S.rowSummaryLaidPositions ? affected : null });
+  applyLaidPositions(api, packed);
+  parkHiddenMembers(api);
+  S.rowSummaryLodScale = liveScale;
+  return view;
 }
 
 export function expandClickedSummary(api, id) {
@@ -258,8 +327,10 @@ export function expandClickedSummary(api, id) {
   const expanded = expandRowSummary(stateOf(api), id, { pin: true });
   if (!expanded.ok) return false;
   writeState(api, expanded.state);
-  refreshRowSummaries(api, { fit: false });
+  refreshRowSummaries(api, { fit: false, relayout: true });
   api.applyVisibility?.();
+  api.renderer?.()?.refresh?.();
+  api.scheduleLabelPlan?.();
   api.toast?.('Expanded row summary');
   return true;
 }
@@ -282,7 +353,9 @@ export function revealSummaryMember(api, id) {
   const revealed = revealHiddenMember(state, id);
   if (!revealed.ok) return false;
   writeState(api, revealed.state);
-  refreshRowSummaries(api, { fit: false });
+  refreshRowSummaries(api, { fit: false, relayout: true });
+  api.renderer?.()?.refresh?.();
+  api.scheduleLabelPlan?.();
   return true;
 }
 
@@ -365,11 +438,20 @@ export function exportIdsForRowSummaries(kind, api) {
 export function scheduleRowSummaryLod(api) {
   const state = stateOf(api);
   if (!state.enabled || api.S.layout?.kind !== 'hierarchy') return;
+  const scale = cameraScale(api);
+  const last = api.S.rowSummaryLodScale || api.S.rowSummaryFitCameraScale || scale;
+  if (last > 0 && Math.abs(scale - last) / last < 0.04) return;
   clearTimeout(api.S.rowSummaryTimer);
   api.S.rowSummaryTimer = setTimeout(() => {
+    const before = (stateOf(api).collapsed || []).join('|');
     refreshRowSummaries(api, { fit: false });
-    api.applyVisibility?.();
-  }, 80);
+    const after = (stateOf(api).collapsed || []).join('|');
+    if (before !== after) {
+      api.applyVisibility?.();
+      api.renderer?.()?.refresh?.();
+      api.scheduleLabelPlan?.();
+    }
+  }, 120);
 }
 
 export { fittedViewScale };

@@ -40,6 +40,7 @@ import { MATRIX_ORDERS, buildAdjacencyMatrix, markMatrixSelection, matrixClickTa
 import { communityBoxes } from '../shared/encoding.js';
 import { containmentBoxesOn, suggestedGroupingHullsOn } from '../shared/grouping-visibility.js';
 import { bindRowSummaries, bindRowSummaryDetails, expandClickedSummary, exportIdsForRowSummaries, isRowSummary, refreshRowSummaries, revealSummaryMember, rowSummaryDetails, scheduleRowSummaryLod, syncRowSummaryDrawing } from './row-summary-ui.js';
+import { isRowSummaryMetaEdgeId } from '../shared/row-summary.js';
 import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
@@ -557,7 +558,7 @@ function updateLegend() {
   legendTimer = requestAnimationFrame(() => {
     legendTimer = null;
     const counts = new Map(), all = new Set();
-    graph.forEachNode((n, a) => { all.add(a.type); if (!renderer?.getNodeState(n).isHidden || S.hiddenTypes.has(a.type)) counts.set(a.type, (counts.get(a.type) || 0) + (renderer?.getNodeState(n).isHidden ? 0 : 1)); });
+    graph.forEachNode((n, a) => { if (isRowSummary(n) || a.item?.rowSummary) return; const type = a.item?.type || a.type; all.add(type); counts.set(type, (counts.get(type) || 0) + 1); });
     for (const t of S.hiddenTypes) if (all.has(t)) counts.set(t, counts.get(t) || 0);
     const entries = S.style.legend(new Map([...counts].map(([t, c]) => [t, S.hiddenTypes.has(t) ? 1 : c])));
     $('#legend-title').textContent = S.styleConfig?.legend?.title || 'Types';
@@ -1362,9 +1363,20 @@ function showDetails() {
 }
 const status = {};
 function setStatus(k, v) { status[k] = v; $('#status').textContent = Object.entries(status).map(([a, b]) => `${a}: ${b}`).join('  ·  '); }
+function dataNodeTotal() {
+  let n = 0;
+  graph.forEachNode(id => { if (!isRowSummary(id)) n++; });
+  return n;
+}
+function dataLinkTotal() {
+  let n = 0;
+  graph.forEachEdge(id => { if (!isRowSummaryMetaEdgeId(id)) n++; });
+  return n;
+}
 function updateCounts() {
-  const vis = graph.filterNodes(n => !renderer.getNodeState(n).isHidden).length;
-  $('#counts').textContent = `${vis.toLocaleString()} / ${graph.order.toLocaleString()} nodes · ${graph.size.toLocaleString()} links`;
+  const vis = graph.filterNodes(n => !renderer.getNodeState(n).isHidden && !isRowSummary(n)).length;
+  const summaries = graph.filterNodes(n => isRowSummary(n) && !renderer.getNodeState(n).isHidden).length;
+  $('#counts').textContent = `${vis.toLocaleString()} / ${dataNodeTotal().toLocaleString()} nodes · ${dataLinkTotal().toLocaleString()} links${summaries ? ` · ${summaries} summaries` : ''}`;
   const over = vis > (S.style?.settings.autoClusterAbove || 15000);
   $('#banner').hidden = !over; if (over) $('#banner').textContent = `${vis.toLocaleString()} visible nodes is over the ${S.style.settings.autoClusterAbove.toLocaleString()} budget: zoom out for the cluster overview (Scale → Clusters) or filter types in the legend to stay interactive.`;
   // NOTE: sigma 4.0.6's hideEdgesOnMove never re-shows edges while our rAF loop runs (verified headless), so it stays off.
@@ -1390,7 +1402,7 @@ function setTheme(t) { if (S.map.view) { S.map.view.colors = MAP_COLORS[t] || MA
 function saveDesigner() { localStorage.setItem('explore.designer', JSON.stringify(S.designer)); }
 function designerTypes() {
   const nodes = new Set(), edges = new Set();
-  graph.forEachNode((id, a) => { if (a.item?.type) nodes.add(a.item.type); });
+  graph.forEachNode((id, a) => { if (isRowSummary(id) || a.item?.rowSummary) return; if (a.item?.type) nodes.add(a.item.type); });
   graph.forEachEdge((e, a) => { if (a.item?.type) edges.add(a.item.type); });
   return { nodes: [...nodes].sort(), edges: [...edges].sort() };
 }
@@ -1837,6 +1849,8 @@ function applyLabelPlan() {
   graph.forEachEdge((e, a, s, t) => {
     if (!lod.drawConnectors) return;
     if (renderer.getEdgeState(e).isHidden) return;
+    if (renderer.getNodeState(s).isHidden || renderer.getNodeState(t).isHidden) return;
+    if (S.rowSummaryHidden?.has(s) || S.rowSummaryHidden?.has(t)) return;
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
     let points = bundled?.get(e);
     if (!points) {
@@ -2475,7 +2489,7 @@ function renderPresenterOverlay() {
   $('#present-legend').innerHTML = presenterLegendHtml();
 }
 function presenterLegendHtml() {
-  const counts = new Map(); graph.forEachNode((n, a) => { if (!renderer.getNodeState(n).isHidden) counts.set(a.type, (counts.get(a.type) || 0) + 1); });
+  const counts = new Map(); graph.forEachNode((n, a) => { if (isRowSummary(n) || a.item?.rowSummary || renderer.getNodeState(n).isHidden) return; counts.set(a.item?.type || a.type, (counts.get(a.item?.type || a.type) || 0) + 1); });
   const nodes = S.style.legend(counts);
   const sym = S.symbols?.legend?.(counts) || null;
   const nodeHtml = (sym?.types || nodes).map(e => `<div class="pl-item">${e.img ? `<img class="pl-sym" src="${e.img}" alt="">` : `<span class="glyph ${e.shape}" style="--c:${e.color}"></span>`}<span>${esc(e.type)}</span><span class="pl-c">${counts.get(e.type) ?? ''}</span></div>`).join('');
