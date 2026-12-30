@@ -11,6 +11,7 @@ import { ViewStore, neighborhood } from '../shared/view-store.js';
 import { LAYOUT_KINDS, DEFAULT_LAYOUT } from '../shared/layouts.js';
 import { NESTED_CHILD_LAYOUTS, NESTED_CONTAINER_LAYOUTS, routeNestedEdge, routeNestedEdges, routingObstacles } from '../shared/nested-layout.js';
 import { planGraphLabels, MIN_LABEL_PX, edgeLabelAngle, sigmaLabelPosition, nodeBlockBox, nodeBlockName, nodeBlockType, nodeBlockShowsType } from '../shared/labels.js';
+import { rowFitFont } from '../shared/layout-quality.js';
 import { embeddingFitScale, embeddingLabelMetrics } from '../shared/embedding-view.js';
 import { bindProjectionView, renderProjectionView, setProjectionOpen } from './projection-ui.js';
 import { bindFlowView, renderFlowView, resetDiffusion, setDiffusionStep, setFlowOpen, startDiffusion } from './flow-ui.js';
@@ -37,6 +38,7 @@ import { DEFAULT_DESIGNER, addTag, chartCounts, designerAllows, edgeTemplateFor,
 import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelection, treePlacement } from '../shared/selection.js';
 import { MATRIX_ORDERS, buildAdjacencyMatrix, markMatrixSelection, matrixClickTarget, matrixCommunities, matrixIsDirected, matrixShowsAllLabels, orderMatrixNodes } from '../shared/matrix.js';
 import { communityBoxes } from '../shared/encoding.js';
+import { containmentBoxesOn, suggestedGroupingHullsOn } from '../shared/grouping-visibility.js';
 import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
@@ -1047,9 +1049,19 @@ async function applyLayoutRecommendation(rec) {
   saveLayout(); syncLayoutControls(); restyleAll();
   await runLayout({ full: true });
   const grouping = rec.grouping?.kind;
-  if (grouping === 'hulls' || grouping === 'supernodes' || rec.layout === 'community') {
+  if (grouping === 'supernodes' || rec.layout === 'community') {
     await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
     S.communityGroups = true;
+    const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
+  } else if (rec.layout === 'hierarchy' && grouping !== 'hulls') {
+    // Hierarchy stays a tree. Community hulls remain available from the Groups toggle or Apply.
+    S.communityGroups = false;
+    S.groupingApplied = false;
+    const toggle = $('#algo-groups'); if (toggle) toggle.checked = false;
+  } else if (rec.layout === 'hierarchy' && grouping === 'hulls') {
+    await CL.runAlgo('leiden', { params: { resolution: 1, seed: 1 }, scopeKind: 'visible', channels: ['color'] });
+    S.communityGroups = true;
+    S.groupingApplied = true;
     const toggle = $('#algo-groups'); if (toggle) toggle.checked = true;
   }
   if (grouping === 'supernodes' && S.communityResult?.values) {
@@ -1448,7 +1460,7 @@ function bind() {
   $('#layout-kind').innerHTML = LAYOUT_KINDS.map(k => `<option ${k === S.layout.kind ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-child')) $('#nested-child').innerHTML = NESTED_CHILD_LAYOUTS.map(k => `<option ${k === (S.layout.nestedChild || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
   if ($('#nested-container')) $('#nested-container').innerHTML = NESTED_CONTAINER_LAYOUTS.map(k => `<option ${k === (S.layout.nestedContainer || 'hierarchy') ? 'selected' : ''}>${k}</option>`).join('');
-  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; saveLayout(); restyleAll(); runLayout({ full: true }); };
+  $('#layout-kind').onchange = e => { S.undo.push({ kind: 'layout', layout: { ...S.layout } }); S.layout.kind = e.target.value; if (S.layout.kind === 'hierarchy') { S.communityGroups = false; S.groupingApplied = false; if (S.containers) S.containers.hierarchyOptIn = false; const groups = $('#algo-groups'); if (groups) groups.checked = false; const boxes = $('#containers-on'); if (boxes) boxes.checked = false; } saveLayout(); restyleAll(); runLayout({ full: true }); };
   $('#relayout').onclick = () => runLayout({ full: true });
   $('#view-tree').onclick = () => { if (S.linkedView === 'tree') renderLinkedView(''); else showDataTree(); };
   $('#view-table').onclick = () => renderLinkedView(S.linkedView === 'table' ? '' : 'table');
@@ -1676,7 +1688,7 @@ function applyLabelPlan() {
   const visibleIds = graph.filterNodes(id => !renderer.getNodeState(id).isHidden);
   let visibleEdges = 0; graph.forEachEdge((e, _a, s, t) => { if (!renderer.getEdgeState(e).isHidden && !renderer.getNodeState(s).isHidden && !renderer.getNodeState(t).isHidden) visibleEdges++; });
   // LOD follows the loaded graph size so cluster aggregation cannot hide the fact that the graph is large.
-  const lod = planDrawLod({ nodeCount: Math.max(visibleIds.length, graph.order), edgeCount: Math.max(visibleEdges, graph.size), cameraRatio: renderer.getCamera().ratio, moving: !!S.lodMoving, settings: S.style.settings });
+  const lod = planDrawLod({ nodeCount: Math.max(visibleIds.length, graph.order), edgeCount: Math.max(visibleEdges, graph.size), cameraRatio: renderer.getCamera().ratio, moving: !!S.lodMoving, settings: { ...(S.style.settings || {}), layoutKind: S.layout.kind } });
   S.lod = lod;
   graph.forEachNode((id, a) => {
     if (renderer.getNodeState(id).isHidden) return;
@@ -1684,21 +1696,47 @@ function applyLabelPlan() {
     const p = renderer.framedGraphToViewport({ x: d.x, y: d.y });
     if (lod.viewportCull && !inViewport(p, viewW, viewH) && !S.selected.has(id) && S.hovered !== id) return;
     let fontSize = a.labelSize || 13;
-    if (S.swimLanes?.on) {
+    if (S.swimLanes?.on || S.layout.kind === 'hierarchy') {
       const viewScale = Math.abs(displayScale().sx) || 1;
-      if (viewScale < 0.98) fontSize = Math.max(8, Math.round(fontSize * Math.max(0.5, Math.min(1, viewScale * 1.6))));
+      if (viewScale < 0.98) fontSize = Math.max(7, Math.round(fontSize * Math.max(0.42, Math.min(1, viewScale * 1.6))));
     }
     const node = { id, x: p.x, y: p.y, r: d.size || a.size || 6, label: a.label, name: a.label, type: a.nodeType || a.item?.type || '', fontSize, priority: (S.selected.has(id) || S.insightIds?.nodeIds?.includes(id) || S.motifIds?.nodeIds?.includes(id) ? 1000 : 0) + (S.hovered === id ? 800 : 0) + (a.size || 6) };
     node.block = nodeBlockBox(node, node.fontSize);
+    nodes.push(node);
+  });
+  if (S.layout.kind === 'hierarchy') {
+    const rows = [];
+    for (const node of [...nodes].sort((a, b) => a.y - b.y)) {
+      const row = rows.find(group => Math.abs(group[0].y - node.y) <= 8);
+      if (row) row.push(node); else rows.push([node]);
+    }
+    for (const row of rows) {
+      const font = rowFitFont(row, row[0]?.fontSize || 13, viewW);
+      let width = 0;
+      for (const node of row) {
+        node.fontSize = font;
+        node.block = nodeBlockBox(node, font);
+        width += node.block.w + 6;
+      }
+      if (width > viewW && row.length) {
+        const scale = Math.max(0.45, viewW / width);
+        for (const node of row) {
+          node.block = { ...node.block, x: node.x - (node.block.w * scale) / 2, w: node.block.w * scale };
+        }
+      }
+    }
+  }
+  for (const node of nodes) {
     if (S.layout.kind === 'embedding') {
-      const metrics = embeddingLabelMetrics(fontSize, node.block, embedScale);
+      const metrics = embeddingLabelMetrics(node.fontSize, node.block, embedScale);
       node.fontSize = metrics.fontSize;
       node.block = { x: node.x - metrics.w / 2, y: node.y - metrics.h / 2, w: metrics.w, h: metrics.h };
     }
-    nodes.push(node);
+    const d = renderer.getNodeDisplayData(node.id);
+    if (!d) continue;
     const rx = d.x * scale.sx, ry = d.y * scale.sy;
-    routeNodes.push({ id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
-  });
+    routeNodes.push({ id: node.id, x: rx, y: ry, block: { x: rx - node.block.w / 2, y: ry - node.block.h / 2, w: node.block.w, h: node.block.h } });
+  }
   const byId = new Map(nodes.map(n => [n.id, n]));
   const routeById = new Map(routeNodes.map(n => [n.id, n]));
   // Links between the same pair of blocks get separate parallel lanes so they do not overlap.
@@ -1809,7 +1847,7 @@ function applyLabelPlan() {
       if (band?.headerRect) avoid.push(band.headerRect);
     }
   }
-  if (S.containers?.on) {
+  if (containmentBoxesOn({ layoutKind: S.layout.kind, containersOn: S.containers?.on !== false, containersOptIn: S.containers?.hierarchyOptIn === true })) {
     const containerApi = containerUiApi();
     refreshContainers(containerApi);
     S.containerBoxes = containerMemberBoxes(containerApi, nodes);
@@ -1997,7 +2035,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     S.swimLaneBands = [];
     S.swimPoolBands = [];
   }
-  if (S.containers?.on) {
+  if (containmentBoxesOn({ layoutKind: S.layout.kind, containersOn: S.containers?.on !== false, containersOptIn: S.containers?.hierarchyOptIn === true })) {
     const containerApi = containerUiApi();
     refreshContainers(containerApi);
     S.containerBoxes = containerMemberBoxes(containerApi, nodes);
@@ -2005,7 +2043,7 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
   } else {
     S.containerBoxes = [];
   }
-  if (S.communityGroups !== false && S.communityResult?.values) {
+  if (suggestedGroupingHullsOn({ layoutKind: S.layout.kind, communityGroups: S.communityGroups === true, groupingApplied: S.groupingApplied === true }) && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;
@@ -2070,14 +2108,14 @@ function drawEdgeLabelOverlay(plan, edges, nodes = [], connectors = []) {
     if (nodeBlockShowsType(n, S.layout.kind === 'embedding' ? 13 : rec.fontSize)) {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2 - 6 * typeScale);
       ctx.fillStyle = S.style?.colors?.muted || '#5B6475';
-      ctx.font = `${S.layout.kind === 'embedding' ? Math.max(1, 11 * typeScale) : Math.max(MIN_LABEL_PX, rec.fontSize - 1)}px system-ui, sans-serif`;
+      ctx.font = `${S.layout.kind === 'embedding' ? Math.max(1, 11 * typeScale) : Math.max(6, rec.fontSize - 1)}px system-ui, sans-serif`;
       ctx.fillText(type, box.x + box.w / 2, box.y + box.h / 2 + 8 * typeScale);
     } else {
       ctx.fillText(name, box.x + box.w / 2, box.y + box.h / 2);
     }
     ctx.restore();
   }
-  if (S.communityGroups !== false && S.communityResult?.values) {
+  if (suggestedGroupingHullsOn({ layoutKind: S.layout.kind, communityGroups: S.communityGroups === true, groupingApplied: S.groupingApplied === true }) && S.communityResult?.values) {
     const members = [];
     for (const [id, rec] of plan.nodes) {
       const box = rec.block || rec.box; if (!box) continue;

@@ -33,7 +33,8 @@ export function installCoreLoop(ctx) {
   S.core = { config: ctx.config || null, scope: 'full', hops: 1, last: null, streaming: 0, tool: null, paths: null, isolate: null, isolateLinks: null, auto: true, sig: {}, timer: null, menu: null, runs: 0, pending: 0 };
   S.manualHidden = S.manualHidden || new Set();
   S.enc = { size: null, color: null, edge: null, opacity: null, border: null };
-  S.communityGroups = S.communityGroups !== false;
+  // Community hulls stay off until the Groups toggle or a community layout asks for them.
+  S.communityGroups = S.communityGroups === true;
   bindPanel(); bindKeys(); bindLasso(); bindMenu();
 }
 
@@ -354,7 +355,7 @@ export function renderEncLegend() {
   if (S.enc.edge) { const e = S.enc.edge; parts.push(`<div class="enc-h">Edge width = ${esc(e.algo)}${e.level === 'node' ? ' (mean of ends)' : ''}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
   if (S.enc.opacity) { const e = S.enc.opacity; parts.push(`<div class="enc-h">Opacity = ${esc(e.algo)}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
   if (S.enc.border) { const e = S.enc.border; parts.push(`<div class="enc-h">Border weight = ${esc(e.algo)}</div><div class="enc-row small"><span>${fmt(e.min)}</span><span>${fmt(e.max)}</span></div>`); }
-  if (S.communityResult && S.communityGroups !== false) parts.push(`<div class="enc-h">Groups = ${esc(S.communityResult.algo)} (${S.communityResult.count})</div>`);
+  if (S.communityResult && S.communityGroups === true) parts.push(`<div class="enc-h">Groups = ${esc(S.communityResult.algo)} (${S.communityResult.count})</div>`);
   el.innerHTML = parts.join(''); el.hidden = !parts.length;
 }
 /** filter-change hook from applyVisibility(): re-run encodings whose scope depends on the filter / visible set */

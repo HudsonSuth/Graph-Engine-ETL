@@ -491,6 +491,7 @@ export function bindContainers(api) {
     toggle.checked = api.S.containers.on !== false;
     toggle.onchange = () => {
       api.S.containers.on = toggle.checked;
+      api.S.containers.hierarchyOptIn = toggle.checked;
       refreshContainers(api);
       api.applyVisibility();
       api.scheduleLabelPlan?.();

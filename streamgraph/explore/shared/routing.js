@@ -5,6 +5,7 @@
 export const ROUTING_KINDS = ['auto', 'slope', 'straight', 'orthogonal', 'rounded'];
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_IMPL === 'wrong';
+const POLISH_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_POLISH_IMPL === 'wrong';
 const STUB = 10;
 
 /** auto uses orthogonal routing for tree layouts. Circular auto uses rim-to-rim routes so the circle is not filled with a grid. */
@@ -193,10 +194,17 @@ export function routeHierarchyBus(source, target, options = {}) {
   const bStub = stubFrom(b);
   if (vertical) {
     let busY = channelY(aBox, bBox, aStub, bStub);
+    // Hierarchy siblings share the channel halfway between the two row centres,
+    // so a taller child block cannot pull its bus off the shared line.
+    if ((options.layoutKind === 'hierarchy' || options.layoutKind === 'force') && Number.isFinite(source.y) && Number.isFinite(target.y)) {
+      busY = (source.y + target.y) / 2;
+    }
     if (lane) {
       const edges = aStub.y <= bStub.y ? [aBox.y + aBox.h, bBox.y] : [bBox.y + bBox.h, aBox.y];
       busY = nudgeChannel(busY, lane, edges[0], edges[1]);
     }
+    // Wrong polish build: each child gets its own bus height, so siblings no longer share one channel.
+    if (POLISH_WRONG || options.polishWrong) busY += ((Math.round(bStub.x) % 7) - 3) * 6;
     return simplify([a, aStub, { x: aStub.x, y: busY }, { x: bStub.x, y: busY }, bStub, b]);
   }
   let busX = channelX(aBox, bBox, aStub, bStub);
@@ -283,10 +291,22 @@ export function routeOrthogonal(source, target, options = {}) {
   if (options.layoutKind === 'hierarchy' || options.layoutKind === 'force') {
     const sameRow = Math.abs((source.y ?? 0) - (target.y ?? 0)) <= Math.abs((source.x ?? 0) - (target.x ?? 0)) * 0.2;
     const plain = routeHierarchyBus(source, target, { ...options, orientation: sameRow ? 'right' : (options.orientation || 'down') });
-    const obstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
+    const allObstacles = (options.obstacles || []).filter(box => box && box !== options.sourceBox && box !== options.targetBox);
+    const obstacles = nearbyObstacles(plain, allObstacles);
     if (!obstacles.length || !polylineHitsObstacles(plain, obstacles)) return plain;
-    if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
-    return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
+    if (POLISH_WRONG || options.polishWrong) {
+      if (Math.abs(boxCenterY(aBox) - boxCenterY(bBox)) <= Math.max(aBox.h, bBox.h) * 0.75) return sameRowDetour(aBox, bBox, obstacles) || plain;
+      return shiftBusOffBlocks(plain, aBox, bBox, obstacles) || plain;
+    }
+    // Prefer a shifted shared bus; use a gutter route only when the bus still hits a block.
+    const shifted = shiftBusOffBlocks(plain, aBox, bBox, obstacles);
+    if (shifted && !polylineHitsObstacles(shifted, obstacles)) return shifted;
+    // Geo-scale drawings keep the cheaper bus shift. A full gutter search on
+    // thousands of blocks adds crossings faster than it clears through-node hits.
+    if (obstacles.length > 800) return shifted || plain;
+    const clear = routeClearChannel(source, target, { ...options, obstacles });
+    if (clear && !polylineHitsObstacles(clear, obstacles)) return clear;
+    return shifted || clear || plain;
   }
   const lane = laneShift(options);
   let a = rectPort(aBox, boxCenter(bBox));
@@ -354,6 +374,14 @@ function polylineHitsObstacles(points, obstacles) {
     for (const box of obstacles) if (segmentHitsBox(points[i - 1], points[i], box)) return true;
   }
   return false;
+}
+
+/** Keep obstacle checks on the rows the route actually crosses. */
+function nearbyObstacles(points, obstacles) {
+  if (!obstacles.length || !points?.length) return obstacles;
+  let y0 = Infinity, y1 = -Infinity, x0 = Infinity, x1 = -Infinity;
+  for (const p of points) { y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); }
+  return obstacles.filter(box => box.y < y1 + 8 && box.y + box.h > y0 - 8 && box.x < x1 + 8 && box.x + box.w > x0 - 8);
 }
 
 function rowBands(boxes, vertical) {

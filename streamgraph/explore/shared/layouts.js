@@ -5,6 +5,7 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import louvain from 'graphology-communities-louvain';
 import { ROUTING_KINDS, routeEdge, countDrawnCrossings } from './routing.js';
 import { nodeBlockBox } from './labels.js';
+import { RENDER_GAP_PX, RENDER_VIEW, fittedViewScale, renderedNodeBoxes } from './layout-quality.js';
 import { layoutHyperbolic } from './hyperbolic.js';
 import { embedGraph, scaleEmbedding, separateEmbeddingBoxes } from './embedding.js';
 import { nestedLayoutIfEnabled, nestedLayoutOptions } from './nested-layout.js';
@@ -16,6 +17,7 @@ export { ROUTING_KINDS };
 export const DEFAULT_LAYOUT = { kind: 'force', spacing: 5, animate: true, durationMs: 400, incremental: true, roots: null, levelProperty: null, orientation: 'down', orderBy: 'type', pack: 'circle', iterations: null, seed: 1234, timeProperty: null, groupBy: null, routing: 'auto', wrong: false, nested: false, nestedChild: 'hierarchy', nestedContainer: 'hierarchy' };
 
 const ENV_WRONG = typeof process !== 'undefined' && process.env?.SCALE_IMPL === 'wrong'; // SPEC §24.7 deliberately wrong build (Node); the browser passes it explicitly
+const POLISH_WRONG = typeof process !== 'undefined' && process.env?.LAYOUT_POLISH_IMPL === 'wrong';
 export function rng(seed = 42) { let a = seed >>> 0; return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const unit = o => 40 * (11 - Math.max(0, Math.min(10, Number.isFinite(+o.spacing) ? +o.spacing : 5))) / 6; // 0..10 tightness, higher = closer
 
@@ -273,7 +275,7 @@ function hierarchy(nodes, links, o, pinned, prev) {
     const seq = pass % 2 ? [...keys].reverse() : keys;
     for (const k of seq) {
       const bc = id => { const nb = [...adj.get(id)].filter(v => level.get(v) !== k); return nb.length ? nb.reduce((s, v) => s + idx.get(v), 0) / nb.length : idx.get(id); };
-      const arr = levels.get(k).map(id => [id, bc(id)]).sort((a, b) => a[1] - b[1]).map(x => x[0]); levels.set(k, arr); arr.forEach((id, i) => idx.set(id, i));
+      const arr = levels.get(k).map(id => [id, bc(id)]).sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).map(x => x[0]); levels.set(k, arr); arr.forEach((id, i) => idx.set(id, i));
     }
   }
   const pos = new Map(), gapL = u * 4.4, gapN = u * 2.6;
@@ -287,22 +289,92 @@ function hierarchy(nodes, links, o, pinned, prev) {
   // horizontal spans after the tidy-tree pass. Median sweeps pull those nodes toward every neighbour
   // while the level bands stay put, so connectors stay short enough to follow.
   if (!o.wrong) refineHierarchy(pos, nodes, links, level, o, gapN);
-  // A crowded rank cannot hold a readable block for every node on one line. Small drawings
-  // wrap onto even rows; large trees keep the original two-band stagger so level bands stay tight.
-  if (!o.wrong) wrapCrowdedHierarchyLevels(pos, levels, keys, o, gapL, nodes.length <= 80 ? 20 : 5, nodes.length <= 80);
-  // Leaf ranks sit under the products. Spread them across the drawing width so the
-  // blocks keep a clear gap after the camera fits the wider order rows.
-  if (!o.wrong && nodes.length <= 80) evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o);
-  if (!o.wrong && nodes.length <= 80) splitMixedLeafRows(pos, nodes, levels, keys, primary, o, gapL);
-  if (!o.wrong && nodes.length <= 80) recenterHierarchyParents(pos, primary, o, levels);
-  if (!o.wrong && nodes.length <= 80) separateHierarchyRanks(pos, levels, keys, o, gapN);
-  if (!o.wrong && nodes.length <= 80) spreadNamedRanks(pos, nodes, o, ['Customer', 'Product']);
-  if (!o.wrong && nodes.length <= 80) reorderRowsByBarycenter(pos, links, o);
+  // Shop and FIBO stay on one row per layer. Very large trees still wrap so a
+  // thousand-node rank does not become a single unreadable line.
+  if (!o.wrong && nodes.length > 800) wrapCrowdedHierarchyLevels(pos, levels, keys, o, gapL, 5, false);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 80) evenSpaceLeafRanks(pos, nodes, levels, keys, primary, o);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
+  if (!o.wrong && !POLISH_WRONG) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) recenterHierarchyParents(pos, primary, o, levels);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) reorderRowsByBarycenter(pos, links, o);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) recenterHierarchyParents(pos, primary, o, levels);
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 800) flattenHierarchyLayers(pos, levels, keys, o);
+  if (!o.wrong && !POLISH_WRONG) separateHierarchyRanks(pos, levels, keys, o, gapN, nodes);
+  if (POLISH_WRONG) jitterHierarchyRows(pos, levels, keys, o);
   // A layered drawing with many nodes on one rank is much wider than it is tall, so the camera
   // zooms out to the width and leaves empty canvas above and below. Stretch the level axis until
   // the drawing uses that space, without collapsing the bands or the tidy order.
   if (!o.wrong) spreadHierarchyLevels(pos, nodes, o);
+  // Fit-to-screen happens after the level stretch, so rendered spacing has to use that final size.
+  // Small drawings can keep an 8 px screen gap. A FIBO-sized row is already wider
+  // than the canvas, and pushing it farther only shrinks the camera scale.
+  if (!o.wrong && !POLISH_WRONG && nodes.length <= 80) {
+    separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
+    recenterHierarchyParents(pos, primary, o, levels);
+    separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
+    // Wider rows make the drawing flatter. Stretch the level axis again so the
+    // fitted view still uses the canvas instead of a thin band.
+    spreadHierarchyLevels(pos, nodes, o);
+    separateRenderedHierarchyRows(pos, levels, keys, o, nodes);
+  }
   return { pos, level };
+}
+
+function blockSlot(nodes) {
+  let w = 72;
+  for (const n of nodes) {
+    const box = nodeBlockBox({ ...n, x: 0, y: 0, name: n.label || n.name || n.id, fontSize: 13 });
+    w = Math.max(w, box.w);
+  }
+  return w + 18;
+}
+
+/** Put every node in a hierarchy layer on one shared coordinate. */
+export function flattenHierarchyLayers(pos, levels, keys, o = {}) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const axis = vertical ? 'y' : 'x';
+  for (const k of keys) {
+    const ids = (levels.get(k) || []).filter(id => pos.get(id));
+    if (!ids.length) continue;
+    const mean = ids.reduce((s, id) => s + pos.get(id)[axis], 0) / ids.length;
+    for (const id of ids) pos.set(id, { ...pos.get(id), [axis]: mean });
+  }
+  return pos;
+}
+
+/** Snap each visual hierarchy row onto one shared coordinate so siblings sit in an even band. */
+export function alignHierarchyRows(pos, levels, keys, o = {}) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const axis = vertical ? 'y' : 'x';
+  for (const k of keys) {
+    const rows = new Map();
+    for (const id of levels.get(k) || []) {
+      const p = pos.get(id); if (!p) continue;
+      const key = p[axis].toFixed(2);
+      if (!rows.has(key)) rows.set(key, []);
+      rows.get(key).push(id);
+    }
+    for (const ids of rows.values()) {
+      const mean = ids.reduce((s, id) => s + pos.get(id)[axis], 0) / ids.length;
+      for (const id of ids) pos.set(id, { ...pos.get(id), [axis]: mean });
+    }
+  }
+  return pos;
+}
+
+/** Wrong polish build: knock nodes off their row so same-layer alignment fails. */
+export function jitterHierarchyRows(pos, levels, keys, o = {}) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const axis = vertical ? 'y' : 'x';
+  for (const k of keys) {
+    (levels.get(k) || []).forEach((id, i) => {
+      const p = pos.get(id); if (!p) return;
+      pos.set(id, { ...p, [axis]: p[axis] + ((i % 5) - 2) * 9 });
+    });
+  }
+  return pos;
 }
 
 /** Spread ranks that have no primary children across the current drawing width. */
@@ -378,11 +450,83 @@ export function spreadNamedRanks(pos, nodes, o = {}, types = []) {
   return pos;
 }
 
-/** Push same-rank blocks apart when recentring leaves them closer than one slot. */
-export function separateHierarchyRanks(pos, levels, keys, o = {}, gapN = 80) {
+/**
+ * Space a fitted hierarchy row so the rendered blocks, including label width, do not overlap.
+ * Layout boxes can clear each other while the fitted camera still draws those boxes on top of each other.
+ */
+export function separateRenderedHierarchyRows(pos, levels, keys, o = {}, nodes = [], view = RENDER_VIEW) {
   const vertical = o.orientation !== 'left' && o.orientation !== 'right';
   const cross = vertical ? 'x' : 'y';
   const axis = vertical ? 'y' : 'x';
+  for (let pass = 0; pass < 12; pass++) {
+    const scale = Math.max(fittedViewScale(nodes, pos, view), 0.05);
+    const rendered = new Map(renderedNodeBoxes(nodes, pos, view).map(node => [node.id, node]));
+    let moved = false;
+    let tight = false;
+    for (const node of rendered.values()) {
+      for (const other of rendered.values()) {
+        if (node.id >= other.id) continue;
+        if (Math.abs(node.y - other.y) > 1) continue;
+        const gap = (other.x - node.x) >= 0
+          ? other.block.x - (node.block.x + node.block.w)
+          : node.block.x - (other.block.x + other.block.w);
+        if (gap < RENDER_GAP_PX) tight = true;
+      }
+    }
+    if (!tight && pass > 0) break;
+    for (const k of keys) {
+      const rows = new Map();
+      for (const id of levels.get(k) || []) {
+        const p = pos.get(id); if (!p) continue;
+        const key = p[axis].toFixed(3);
+        if (!rows.has(key)) rows.set(key, []);
+        rows.get(key).push(id);
+      }
+      for (const row of rows.values()) {
+        row.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
+        if (row.length < 2) continue;
+        const before = row.map(id => pos.get(id)[cross]);
+        const mid = (before[0] + before[before.length - 1]) / 2;
+        for (let i = 1; i < row.length; i++) {
+          const prevId = row[i - 1], curId = row[i];
+          const prevBox = rendered.get(prevId)?.block;
+          const curBox = rendered.get(curId)?.block;
+          const prevSpan = prevBox ? (vertical ? prevBox.w : prevBox.h) : 34;
+          const curSpan = curBox ? (vertical ? curBox.w : curBox.h) : 34;
+          const need = (prevSpan + curSpan) / 2 / scale + (RENDER_GAP_PX + 0.5) / scale;
+          const prev = pos.get(prevId), cur = pos.get(curId);
+          if (cur[cross] < prev[cross] + need) {
+            pos.set(curId, { ...cur, [cross]: prev[cross] + need });
+            moved = true;
+          }
+        }
+        const after = row.map(id => pos.get(id)[cross]);
+        const shift = mid - (after[0] + after[after.length - 1]) / 2;
+        if (Math.abs(shift) > 1e-6) {
+          for (const id of row) {
+            const p = pos.get(id);
+            pos.set(id, { ...p, [cross]: p[cross] + shift });
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return pos;
+}
+
+/** Push same-rank blocks apart when recentring leaves them closer than one slot. */
+export function separateHierarchyRanks(pos, levels, keys, o = {}, gapN = 80, nodes = []) {
+  const vertical = o.orientation !== 'left' && o.orientation !== 'right';
+  const cross = vertical ? 'x' : 'y';
+  const axis = vertical ? 'y' : 'x';
+  const byId = new Map((nodes || []).map(n => [n.id, n]));
+  const half = id => {
+    const n = byId.get(id);
+    if (!n) return gapN / 2;
+    const box = nodeBlockBox({ ...n, x: 0, y: 0, name: n.label || n.name || n.id, fontSize: 13 });
+    return (vertical ? box.w : box.h) / 2;
+  };
   for (const k of keys) {
     const ids = [...(levels.get(k) || [])].filter(id => pos.get(id));
     // A wrapped rank occupies more than one row. Separate blocks on the same row only.
@@ -395,8 +539,11 @@ export function separateHierarchyRanks(pos, levels, keys, o = {}, gapN = 80) {
     for (const row of rows.values()) {
       row.sort((a, b) => pos.get(a)[cross] - pos.get(b)[cross] || (a < b ? -1 : 1));
       for (let i = 1; i < row.length; i++) {
-        const prev = pos.get(row[i - 1]), cur = pos.get(row[i]);
-        if (cur[cross] < prev[cross] + gapN) pos.set(row[i], { ...cur, [cross]: prev[cross] + gapN });
+        const prevId = row[i - 1], curId = row[i];
+        const prev = pos.get(prevId), cur = pos.get(curId);
+        const pad = 16;
+        const need = byId.size ? Math.max(gapN * 0.45, half(prevId) + half(curId) + pad) : gapN;
+        if (cur[cross] < prev[cross] + need) pos.set(curId, { ...cur, [cross]: prev[cross] + need });
       }
     }
   }
@@ -1011,6 +1158,11 @@ function structural(nodes, links, o) {
  * input: { nodes:[{id,type?,properties?}], links:[{source,target}], options, prev?: Map|object id->{x,y}, pinned?: Iterable<id>, newIds?: Iterable<id> }
  * returns Map id -> {x,y}. Pinned nodes always keep their previous coordinates (§9.4).
  */
+export function hierarchyLevels(nodes, links, o, pinned, prev) {
+  ({ nodes, links } = canonicalGraphOrder(nodes, links));
+  return hierarchy(nodes, links, layoutOptions(o), pinned || new Set(), prev || new Map());
+}
+
 export function computeLayout({ nodes, links, options, prev, pinned = [], newIds = [] }) {
   ({ nodes, links } = canonicalGraphOrder(nodes, links));
   const o = layoutOptions(options);
@@ -1051,7 +1203,6 @@ export function computeLayout({ nodes, links, options, prev, pinned = [], newIds
   for (const id of pins) { const p = prevMap.get(id); if (p && pos.has(id)) pos.set(id, { x: p.x, y: p.y }); }
   return pos;
 }
-export { hierarchy as hierarchyLevels };
 
 /** Movement statistic used by the stability acceptance test (§9.7). */
 export function movement(before, after, ids) {
