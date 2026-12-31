@@ -51,7 +51,7 @@ export function scorePair(left, right, cfg = {}) {
         scoreSum += score * weight;
       }
     } else {
-      compared.push(fieldRow(idField, a || null, b || null, false, 0, 0));
+      compared.push(fieldRow(idField, a || null, b || null, null, null, 0));
     }
   }
 

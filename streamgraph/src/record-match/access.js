@@ -120,7 +120,7 @@ export function presentExplanation(explanation, recordsById, policy) {
     ...explanation,
     compared,
     agreed: compared.filter(row => row.agreed),
-    disagreed: compared.filter(row => !row.agreed && (row.left != null || row.right != null)),
+    disagreed: compared.filter(row => row.agreed === false),
     sources: [presentRecord(left, policy), presentRecord(right, policy)],
   };
 }

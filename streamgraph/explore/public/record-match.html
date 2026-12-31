@@ -11,23 +11,24 @@
   header { display: flex; gap: 12px; align-items: center; padding: 14px 20px; background: #1f4e79; color: #fff; }
   header a { color: #fff; }
   header .spacer { flex: 1; }
-  main { display: grid; grid-template-columns: 320px 1fr; min-height: calc(100vh - 54px); }
-  nav { border-right: 1px solid var(--line); background: #efeae1; padding: 12px; overflow: auto; }
-  section { padding: 18px 22px; overflow: auto; }
+  .tabs { display: flex; gap: 8px; padding: 12px 20px 0; }
+  .tabs button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  main { padding: 16px 20px 28px; }
   h1 { font-size: 18px; margin: 0; }
   h2 { font-size: 16px; margin: 0 0 10px; }
   .muted { color: var(--muted); }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 0 0 10px; cursor: pointer; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .card.click { cursor: pointer; }
   .card.on { outline: 2px solid var(--accent); }
-  .pill { display: inline-block; background: #e7eef6; color: var(--accent); border-radius: 999px; padding: 1px 8px; font-size: 12px; margin-right: 4px; }
+  .pill { display: inline-block; background: #e7eef6; color: var(--accent); border-radius: 999px; padding: 1px 8px; font-size: 12px; margin: 2px 4px 0 0; }
   table { width: 100%; border-collapse: collapse; background: #fff; }
   th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 6px 8px; vertical-align: top; }
   .ok { color: var(--ok); } .bad { color: var(--bad); }
   button { font: inherit; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--line); background: #fff; cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
-  #explain { white-space: pre-wrap; }
-  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -35,30 +36,34 @@
   <a href="/explore">StreamGraph Explore</a>
   <h1>Cross-source record matching</h1>
   <span class="spacer"></span>
-  <span id="metrics" class="muted"></span>
+  <span id="metrics"></span>
 </header>
+<div class="tabs">
+  <button type="button" data-tab="clusters" class="on">Clusters</button>
+  <button type="button" data-tab="golden">Golden record</button>
+  <button type="button" data-tab="review">Review queue</button>
+</div>
 <main>
-  <nav>
-    <h2>Clusters</h2>
+  <section id="view-clusters">
+    <h2>Cross-source clusters</h2>
     <p class="muted">Same real-world entity across sources. Counts include only records you can see.</p>
-    <div id="clusters"></div>
-  </nav>
-  <section>
+    <div id="clusters" class="grid"></div>
+  </section>
+  <section id="view-golden" hidden>
     <div id="golden">
       <h2>Golden record</h2>
       <p class="muted">Pick a cluster to see the merged master and its linked source records.</p>
     </div>
-    <div id="review">
-      <h2>Review queue</h2>
-      <p class="muted">Each pending match shows which fields agreed, the per-field score, the total score, and the sources.</p>
-      <div id="queue"></div>
-    </div>
-    <div id="explain" hidden></div>
+  </section>
+  <section id="view-review" hidden>
+    <h2>Review queue</h2>
+    <p class="muted">Each pending match shows which fields agreed, the per-field score, the total score, and the sources.</p>
+    <div id="queue"></div>
   </section>
 </main>
 <script>
 const $ = s => document.querySelector(s);
-const state = { clusters: [], selected: null, queue: [] };
+const state = { clusters: [], selected: null, queue: [], tab: 'clusters' };
 async function api(path, body) {
   const res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
   const data = await res.json();
@@ -66,31 +71,40 @@ async function api(path, body) {
   return data;
 }
 function esc(v) { return String(v ?? '').replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c])); }
+function showTab(tab) {
+  state.tab = tab;
+  for (const btn of document.querySelectorAll('.tabs button')) btn.classList.toggle('on', btn.dataset.tab === tab);
+  $('#view-clusters').hidden = tab !== 'clusters';
+  $('#view-golden').hidden = tab !== 'golden';
+  $('#view-review').hidden = tab !== 'review';
+}
+for (const btn of document.querySelectorAll('.tabs button')) btn.onclick = () => showTab(btn.dataset.tab);
 function renderClusters() {
   $('#clusters').innerHTML = state.clusters.map(c => `
-    <article class="card ${state.selected === c.id ? 'on' : ''}" data-id="${esc(c.id)}">
+    <article class="card click ${state.selected === c.id ? 'on' : ''}" data-id="${esc(c.id)}">
       <strong>${esc(c.label)}</strong>
       <div class="muted">${esc(c.entityType)} · ${c.memberCount} visible source record${c.memberCount === 1 ? '' : 's'}</div>
       <div>${(c.sources || []).map(s => `<span class="pill">${esc(s)}</span>`).join('')}</div>
+      <div class="muted">${(c.members || []).map(m => esc(m.id)).join(', ')}</div>
     </article>`).join('') || '<p class="muted">No clusters.</p>';
-  for (const el of document.querySelectorAll('#clusters .card')) el.onclick = () => select(el.dataset.id);
+  for (const el of document.querySelectorAll('#clusters .card')) el.onclick = () => select(el.dataset.id, true);
 }
 function fieldTable(golden) {
   const rows = Object.entries(golden.fields || {}).map(([name, picked]) =>
-    `<tr><td>${esc(name)}</td><td>${esc(picked.value)}</td><td>${esc(picked.source)}</td><td>${esc(picked.recordId)}</td><td>${esc(picked.strategy)}</td></tr>`).join('');
-  return `<table><thead><tr><th>Field</th><th>Value</th><th>Winning source</th><th>Record</th><th>Rule</th></tr></thead><tbody>${rows}</tbody></table>`;
+    `<tr><td>${esc(name)}</td><td>${esc(picked.value)}</td><td>${esc(picked.source)}</td><td>${esc(picked.recordId)}</td><td>${esc(picked.runId)}</td><td>${esc(picked.strategy)}</td></tr>`).join('');
+  return `<table><thead><tr><th>Field</th><th>Value</th><th>Winning source</th><th>Record</th><th>Run</th><th>Rule</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 function sourceTable(golden) {
   const rows = (golden.sources || []).map(s =>
     `<tr><td>${esc(s.id)}</td><td>${esc(s.source)}</td><td>${esc(s.runId)}</td><td>${esc(s.timestamp)}</td><td>${esc(s.label)}</td></tr>`).join('');
   return `<table><thead><tr><th>Source record</th><th>Source</th><th>Run</th><th>Timestamp</th><th>Label</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
-async function select(id) {
+async function select(id, openGolden = false) {
   state.selected = id;
   renderClusters();
   const cluster = state.clusters.find(c => c.id === id);
   if (!cluster) return;
-  const golden = cluster.golden || await api('/api/record-match/golden?id=' + encodeURIComponent(cluster.golden?.id || id));
+  const golden = cluster.golden;
   const firstPair = cluster.members.length > 1 ? [cluster.members[0].id, cluster.members[1].id] : null;
   $('#golden').innerHTML = `
     <h2>Golden record · ${esc(golden.label)}</h2>
@@ -110,12 +124,13 @@ async function select(id) {
       await load();
     };
   }
+  if (openGolden) showTab('golden');
 }
 async function openExplain(a, b) {
   const ex = await api('/api/record-match/explain?a=' + encodeURIComponent(a) + '&b=' + encodeURIComponent(b));
   const rows = (ex.compared || []).map(f => `<tr>
     <td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td>
-    <td class="${f.agreed ? 'ok' : 'bad'}">${f.agreed ? 'agreed' : 'disagreed'}</td>
+    <td class="${f.agreed === true ? 'ok' : f.agreed === false ? 'bad' : 'muted'}">${f.agreed === true ? 'agreed' : f.agreed === false ? 'disagreed' : 'missing'}</td>
     <td>${esc(f.score)}</td><td>${esc(f.weight)}</td></tr>`).join('');
   $('#explain-box').innerHTML = `<h2>Match explanation</h2>
     <p>Total score <strong>${esc(ex.score)}</strong> · ${esc(ex.leftSource)} ↔ ${esc(ex.rightSource)}</p>
@@ -125,7 +140,7 @@ function renderQueue() {
   $('#queue').innerHTML = state.queue.map(row => {
     const ex = row.explanation || {};
     const fields = (ex.compared || row.compared || []).map(f =>
-      `<tr><td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td><td class="${f.agreed ? 'ok' : 'bad'}">${f.agreed ? 'agreed' : 'disagreed'}</td><td>${esc(f.score ?? f.weight)}</td></tr>`).join('');
+      `<tr><td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td><td class="${f.agreed === true ? 'ok' : f.agreed === false ? 'bad' : 'muted'}">${f.agreed === true ? 'agreed' : f.agreed === false ? 'disagreed' : 'missing'}</td><td>${esc(f.score ?? f.weight)}</td></tr>`).join('');
     return `<article class="card" data-proposal="${esc(row.id)}">
       <strong>${esc(row.leftId)} ↔ ${esc(row.rightId)}</strong>
       <div class="muted">Total score ${esc(row.score ?? row.probability)} · ${(ex.sources || []).map(s => s.source).join(' + ')}</div>
@@ -142,7 +157,7 @@ function renderQueue() {
       const proposalId = card.dataset.proposal;
       const act = btn.dataset.act;
       const row = state.queue.find(r => r.id === proposalId);
-      if (act === 'split') await api('/api/record-match/split', { proposalId, recordId: row.rightId, clusterId: null, actor: 'owner' });
+      if (act === 'split') await api('/api/record-match/split', { proposalId, recordId: row.rightId, actor: 'owner' });
       else await api('/api/record-match/' + act, { proposalId, actor: 'owner' });
       await load();
     };
@@ -158,8 +173,10 @@ async function load() {
   $('#metrics').textContent = `${state.clusters.length} clusters · P ${m.precision != null ? m.precision.toFixed(3) : '—'} · R ${m.recall != null ? m.recall.toFixed(3) : '—'}`;
   renderClusters();
   renderQueue();
-  const prefer = state.clusters.find(c => /citibank/i.test(c.label)) || state.clusters[0];
-  if (prefer) await select(prefer.id);
+  const prefer = state.clusters.find(c => /citibank, national/i.test(c.label) || /citibank/i.test(c.label) && c.entityType === 'organization') || state.clusters[0];
+  if (prefer) await select(prefer.id, false);
+  const hash = (location.hash || '#clusters').slice(1);
+  if (['clusters', 'golden', 'review'].includes(hash)) showTab(hash);
   document.body.dataset.ready = '1';
 }
 load().catch(err => { document.body.dataset.ready = '0'; $('#golden').innerHTML = '<p>' + esc(err.message) + '</p>'; });
