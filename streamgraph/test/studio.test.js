@@ -139,7 +139,8 @@ test('wizard API: secrets are tested and stored server-side only', async () => {
   assert.ok(!pub.includes(TOKEN) && !flow.includes(TOKEN), 'secret never leaves the server');
   assert.ok(pub.includes('••••'));
   assert.ok(!readFileSync(join(dir, 'data', 'workspace.json'), 'utf8').includes(TOKEN));
-  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'data', 'secrets.json')).mode & 0o777, 0o600); // POSIX only: Windows has no chmod
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'data', 'secrets.enc')).mode & 0o777, 0o600); // POSIX only: Windows has no chmod
+  assert.equal(readFileSync(join(dir, 'data', 'secrets.enc')).includes(TOKEN), false);
   assert.equal(s.workspace.sources.length, 2);
   await new Promise(r => setTimeout(r, 400));
   const h = await (await fetch(`${base}/api/studio/home`)).json();

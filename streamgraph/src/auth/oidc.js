@@ -4,6 +4,7 @@
 import { createHash, createHmac, createPublicKey, randomBytes, timingSafeEqual, verify as cryptoVerify } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { mapDatasetRolesFromClaims } from './dataset-roles.js';
 
 const SESSION = 'sg_session';
 const TX = 'sg_oidc_tx';
@@ -95,7 +96,7 @@ export function mapClaims(claims, config) {
   const id = safeId(sub);
   if (wrong()) {
     // DELIBERATELY WRONG: every identity is an admin at clearance 3, whatever the token says.
-    return { id, name: String(claims?.preferred_username || claims?.name || 'Admin'), email: '', role: 'admin', roles: ['admin'], clearance: 3, tags: [], compartments: [], sub: sub || id };
+    return { id, name: String(claims?.preferred_username || claims?.name || 'Admin'), email: '', role: 'admin', roles: ['admin'], clearance: 3, tags: [], compartments: [], datasetRoles: {}, sub: sub || id };
   }
   const roles = [];
   const push = value => { for (const r of asList(value)) if (!roles.includes(r)) roles.push(r); };
@@ -115,6 +116,7 @@ export function mapClaims(claims, config) {
     clearance: clearanceOf(claims, config.clearanceClaim),
     tags: asList(pathGet(claims, config.tagsClaim)),
     compartments: asList(pathGet(claims, config.compartmentsClaim)),
+    datasetRoles: mapDatasetRolesFromClaims(claims),
   };
 }
 
@@ -253,6 +255,7 @@ function publicUser(user) {
     clearance: user.clearance,
     tags: user.tags || [],
     compartments: user.compartments || [],
+    datasetRoles: user.datasetRoles && typeof user.datasetRoles === 'object' ? user.datasetRoles : {},
   };
 }
 
@@ -298,9 +301,11 @@ function redirect(res, location, cookies) {
   res.end();
 }
 
-export async function createAuth({ dataDir, env = process.env, fetchImpl = globalThis.fetch } = {}) {
+export async function createAuth({ dataDir, env = process.env, fetchImpl = globalThis.fetch, authMode = null } = {}) {
   let secretPromise = null;
   let localUser = () => ({ id: 'owner', name: 'Owner (you)', role: 'admin', roles: ['admin'], clearance: 3, tags: [], compartments: [] });
+  const localOwnerOn = () => authMode ? !!authMode.localOwner : false;
+  const oidcOn = () => authMode ? !!authMode.oidc : oidcEnabled(env);
 
   async function secret() {
     if (env.OIDC_SESSION_SECRET) return env.OIDC_SESSION_SECRET;
@@ -319,7 +324,7 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
   }
 
   async function sessionUser(req) {
-    if (!oidcEnabled(env)) return null;
+    if (!oidcOn()) return null;
     const payload = readBlob(readCookies(req)[SESSION], await secret());
     if (!payload || payload.v !== 1 || typeof payload.exp !== 'number' || payload.exp * 1000 <= Date.now()) return null;
     if (typeof payload.id !== 'string' || !payload.id) return null;
@@ -328,6 +333,7 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
       id: payload.id, name: payload.name || payload.id, email: typeof payload.email === 'string' ? payload.email : '',
       role: typeof payload.role === 'string' ? payload.role : '', roles: Array.isArray(payload.roles) ? payload.roles : [],
       clearance: payload.clearance, tags: Array.isArray(payload.tags) ? payload.tags : [], compartments: Array.isArray(payload.compartments) ? payload.compartments : [],
+      datasetRoles: payload.datasetRoles && typeof payload.datasetRoles === 'object' ? payload.datasetRoles : {},
     };
   }
 
@@ -338,6 +344,7 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
       const value = signBlob({
         v: 1, exp, id: user.id, name: user.name, email: user.email || '', role: user.role, roles: user.roles,
         clearance: user.clearance, tags: user.tags, compartments: user.compartments,
+        datasetRoles: user.datasetRoles || {},
       }, key);
       redirect(res, returnTo || '/', [
         cookieHeader(SESSION, value, { maxAge: cfg.sessionTtl, secure }),
@@ -347,7 +354,7 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
   }
 
   async function login(req, res, url) {
-    if (!oidcEnabled(env)) return send(res, 404, { error: 'OIDC is not configured.' });
+    if (!oidcOn()) return send(res, 404, { error: 'OIDC is not configured.' });
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Use GET for this.' });
     const cfg = claimsConfig(env);
     if (!cfg.clientId) return send(res, 500, { error: 'OIDC_CLIENT_ID is not set.' });
@@ -378,7 +385,7 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
   }
 
   async function callback(req, res, url) {
-    if (!oidcEnabled(env)) return send(res, 404, { error: 'OIDC is not configured.' });
+    if (!oidcOn()) return send(res, 404, { error: 'OIDC is not configured.' });
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, { error: 'Use GET for this.' });
     if (url.searchParams.get('error')) return send(res, 401, 'Sign-in was cancelled.');
     const cfg = claimsConfig(env);
@@ -420,16 +427,20 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
   }
 
   async function me(req, res) {
-    if (!oidcEnabled(env)) {
+    if (localOwnerOn()) {
       const user = localUser() || { id: 'owner', name: 'Owner (you)', role: 'admin', clearance: 3 };
       return send(res, 200, { oidc: false, mode: 'localhost-owner', user: publicUser({ ...user, roles: user.roles || (user.role ? [user.role] : []) }) });
+    }
+    if (!oidcOn()) {
+      return send(res, 200, { oidc: true, mode: 'oidc-required', user: null });
     }
     const user = await sessionUser(req);
     return send(res, 200, { oidc: true, mode: 'oidc', user: publicUser(user) });
   }
 
   return {
-    enabled: () => oidcEnabled(env),
+    enabled: () => oidcOn(),
+    localOwner: () => localOwnerOn(),
     sessionUser,
     bindLocalUser(fn) { localUser = fn; },
     async guard(req, res, url) {
@@ -441,8 +452,8 @@ export async function createAuth({ dataDir, env = process.env, fetchImpl = globa
         if (path === '/auth/callback') { await callback(req, res, url); return true; }
         if (path === '/auth/logout') { await logout(req, res); return true; }
         if (path.startsWith('/auth/')) { send(res, 404, { error: 'not found' }); return true; }
-        if (!oidcEnabled(env)) return false;
-        if (await sessionUser(req)) return false;
+        if (localOwnerOn()) return false;
+        if (oidcOn() && await sessionUser(req)) return false;
         if (path.startsWith('/api/')) { send(res, 401, { error: 'Sign in required.' }); return true; }
         redirect(res, `/auth/login?return=${encodeURIComponent(safeReturn(path))}`);
         return true;

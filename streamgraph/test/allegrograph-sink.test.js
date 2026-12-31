@@ -149,8 +149,8 @@ test('sync-out can target AllegroGraph, and the studio API does not store its pa
     let r = await api('POST', '/api/studio/sinks', { name: 'AG', kind: 'allegrograph', settings: { url: again.url }, secret: 'super-secret-value' });
     assert.equal(r.status, 400);
     assert.doesNotMatch(JSON.stringify(r.body), /super-secret-value/);
-    const secretFile = join(dir, 'secrets.json');
-    if (existsSync(secretFile)) assert.equal(JSON.parse(await readFile(secretFile, 'utf8')) && JSON.stringify(JSON.parse(await readFile(secretFile, 'utf8'))).includes('super-secret-value'), false);
+    const secretFile = join(dir, 'secrets.enc');
+    if (existsSync(secretFile)) assert.equal((await readFile(secretFile)).includes('super-secret-value'), false);
     r = await api('POST', '/api/studio/sinks', { name: 'AG', kind: 'allegrograph', settings: { url: 'http://example.com/repositories/x' } });
     assert.equal(r.status, 400);
     assert.match(r.body.error, /127\.0\.0\.1 or localhost/);
