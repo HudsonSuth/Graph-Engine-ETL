@@ -57,7 +57,7 @@
   </section>
   <section id="view-review" hidden>
     <h2>Review queue</h2>
-    <p class="muted">Each pending match shows which fields agreed, the per-field score, the total score, and the sources.</p>
+    <p class="muted">Each pending match shows field weights, the total weight, the match probability, the threshold band, and the sources. Missing fields are neutral.</p>
     <div id="queue"></div>
   </section>
 </main>
@@ -131,20 +131,25 @@ async function openExplain(a, b) {
   const rows = (ex.compared || []).map(f => `<tr>
     <td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td>
     <td class="${f.agreed === true ? 'ok' : f.agreed === false ? 'bad' : 'muted'}">${f.agreed === true ? 'agreed' : f.agreed === false ? 'disagreed' : 'missing'}</td>
-    <td>${esc(f.score)}</td><td>${esc(f.weight)}</td></tr>`).join('');
+    <td>${esc(weightText(f.weight))}</td></tr>`).join('');
   $('#explain-box').innerHTML = `<h2>Match explanation</h2>
-    <p>Total score <strong>${esc(ex.score)}</strong> · ${esc(ex.leftSource)} ↔ ${esc(ex.rightSource)}</p>
-    <table><thead><tr><th>Field</th><th>Left</th><th>Right</th><th></th><th>Score</th><th>Weight</th></tr></thead><tbody>${rows}</tbody></table>`;
+    <p>Total weight <strong>${esc(weightText(ex.weight))}</strong> · probability <strong>${esc(ex.probability ?? ex.score)}</strong> · band <strong>${esc(ex.band)}</strong> · ${esc(ex.leftSource)} ↔ ${esc(ex.rightSource)}</p>
+    <table><thead><tr><th>Field</th><th>Left</th><th>Right</th><th></th><th>Weight</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+function weightText(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '0';
+  return `${n > 0 ? '+' : ''}${n.toFixed(2)}`;
 }
 function renderQueue() {
   $('#queue').innerHTML = state.queue.map(row => {
     const ex = row.explanation || {};
     const fields = (ex.compared || row.compared || []).map(f =>
-      `<tr><td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td><td class="${f.agreed === true ? 'ok' : f.agreed === false ? 'bad' : 'muted'}">${f.agreed === true ? 'agreed' : f.agreed === false ? 'disagreed' : 'missing'}</td><td>${esc(f.score ?? f.weight)}</td></tr>`).join('');
+      `<tr><td>${esc(f.property)}</td><td>${esc(f.left)}</td><td>${esc(f.right)}</td><td class="${f.agreed === true ? 'ok' : f.agreed === false ? 'bad' : 'muted'}">${f.agreed === true ? 'agreed' : f.agreed === false ? 'disagreed' : 'missing'}</td><td>${esc(weightText(f.weight))}</td></tr>`).join('');
     return `<article class="card" data-proposal="${esc(row.id)}">
       <strong>${esc(row.leftId)} ↔ ${esc(row.rightId)}</strong>
-      <div class="muted">Total score ${esc(row.score ?? row.probability)} · ${(ex.sources || []).map(s => s.source).join(' + ')}</div>
-      <table><thead><tr><th>Field</th><th>Left</th><th>Right</th><th></th><th>Score</th></tr></thead><tbody>${fields}</tbody></table>
+      <div class="muted">Total weight ${esc(weightText(ex.weight ?? row.weight))} · probability ${esc(ex.probability ?? row.probability ?? row.score)} · band ${esc(ex.band ?? row.band)} · ${(ex.sources || []).map(s => s.source).join(' + ')}</div>
+      <table><thead><tr><th>Field</th><th>Left</th><th>Right</th><th></th><th>Weight</th></tr></thead><tbody>${fields}</tbody></table>
       <div class="row">
         <button class="primary" data-act="accept">Accept</button>
         <button data-act="reject">Reject</button>
@@ -170,7 +175,8 @@ async function load() {
   state.clusters = (view.clusters || []).filter(c => c.memberCount > 1);
   state.queue = queue.proposals || [];
   const m = status.metrics || {};
-  $('#metrics').textContent = `${state.clusters.length} clusters · P ${m.precision != null ? m.precision.toFixed(3) : '—'} · R ${m.recall != null ? m.recall.toFixed(3) : '—'}`;
+  const hold = m.holdout || {};
+  $('#metrics').textContent = `${state.clusters.length} clusters · P ${m.precision != null ? m.precision.toFixed(3) : '—'} · R ${m.recall != null ? m.recall.toFixed(3) : '—'} · holdout F1 ${hold.f1 != null ? hold.f1.toFixed(3) : '—'}`;
   renderClusters();
   renderQueue();
   const prefer = state.clusters.find(c => /citibank, national/i.test(c.label) || /citibank/i.test(c.label) && c.entityType === 'organization') || state.clusters[0];

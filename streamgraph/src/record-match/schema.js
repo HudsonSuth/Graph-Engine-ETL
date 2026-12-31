@@ -76,6 +76,7 @@ export function mapRecord(raw, cfg = {}) {
       : normalizeOrgName(fields.name);
   const keys = {
     nameKey: nameNorm,
+    namePrefix: nameNorm.slice(0, 4),
     family: entityType === 'person' ? familyName(fields.name) : '',
     addressKey: normalizeAddress(fields.address),
     geoCell: geoCell(fields.lat, fields.lon),

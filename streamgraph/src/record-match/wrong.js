@@ -1,4 +1,6 @@
-// RECORD_MATCH_IMPL=wrong is the deliberately wrong matcher used by
-// test/wrong-record-match.test.js. Exact identifier matches are ignored, and
-// survivorship keeps the lowest-priority source instead of the configured winner.
+// RECORD_MATCH_IMPL=wrong ignores exact identifier matches and makes
+// survivorship keep the lowest-priority source.
+// RECORD_MATCH_SCORE_IMPL=wrong builds the total from agreeing fields only,
+// so missing and disagreeing fields do not change the score.
 export const RECORD_MATCH_WRONG = () => process.env.RECORD_MATCH_IMPL === 'wrong';
+export const RECORD_MATCH_SCORE_WRONG = () => process.env.RECORD_MATCH_SCORE_IMPL === 'wrong' || RECORD_MATCH_WRONG();

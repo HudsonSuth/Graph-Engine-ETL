@@ -2,7 +2,7 @@
 import { compilePolicy } from '../markings.js';
 import { decideMatch, matchQueue, queueMatches } from './review.js';
 import { persistMatches, persistSources } from './persist.js';
-import { labeledFixture, scoreClusters } from './fixture.js';
+import { labeledFixture, scoreClusters, scoreSplit } from './fixture.js';
 import { createEngine } from './engine.js';
 import { scoreWithSplinkIfAvailable } from './splink.js';
 
@@ -21,7 +21,11 @@ export async function loadDemo(app, graph) {
   persistMatches(graph, engine);
   await queueMatches(graph, engine, { runId: 'record-match-demo' });
   await scoreWithSplinkIfAvailable(engine, { preferSplink: false });
-  const metrics = scoreClusters(engine, fixture.truth);
+  const metrics = {
+    ...scoreClusters(engine, fixture.truth),
+    dev: scoreSplit(engine, fixture, 'dev'),
+    holdout: scoreSplit(engine, fixture, 'holdout'),
+  };
   app.recordMatch.metrics = metrics;
   app.recordMatch.fixture = fixture;
   return { engine, fixture, metrics };

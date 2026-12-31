@@ -15,7 +15,8 @@ import { mapRecord, blockKeys } from '../src/record-match/schema.js';
 import { scorePair } from '../src/record-match/score.js';
 import { createEngine } from '../src/record-match/engine.js';
 import { MatchBatcher } from '../src/record-match/batch.js';
-import { labeledFixture, scoreClusters } from '../src/record-match/fixture.js';
+import { labeledFixture, scoreClusters, scoreSplit } from '../src/record-match/fixture.js';
+import { bayesWeight, thresholdBand } from '../src/record-match/score.js';
 import { persistSources, persistMatches, sourceRecordsIntact } from '../src/record-match/persist.js';
 import { queueMatches, matchQueue, decideMatch } from '../src/record-match/review.js';
 import { recordMatchConfig, shouldMatchNow } from '../src/record-match/config.js';
@@ -65,22 +66,25 @@ test('exact LEI CIK and RSSD matches are strong evidence', () => {
     mapRecord({ id: 'f', source: 'ffiec', entityType: 'organization', name: 'Unrelated Label', lei: '6SHGI4ZSSLCXXQSBB395' }),
   );
   assert.equal(lei.exactId, true);
-  assert.ok(lei.score >= 0.99, `LEI score ${lei.score}`);
+  assert.ok(lei.compared.find(row => row.property === 'lei').weight > 10);
   assert.equal(lei.match, true);
+  assert.ok(lei.probability >= 0.92, `LEI probability ${lei.probability}`);
 
   const cik = scorePair(
     mapRecord({ id: 'e1', source: 'edgar', entityType: 'organization', name: 'Alpha', cik: '831001' }),
     mapRecord({ id: 'e2', source: 'fibo', entityType: 'organization', name: 'Beta', cik: '0000831001' }),
   );
   assert.equal(cik.exactId, true);
-  assert.ok(cik.score >= 0.99, `CIK score ${cik.score}`);
+  assert.ok(cik.compared.find(row => row.property === 'cik').weight > 10);
+  assert.equal(cik.match, true);
 
   const rssd = scorePair(
     mapRecord({ id: 'd', source: 'fdic', entityType: 'organization', name: 'Bank A', rssd: '476810' }),
     mapRecord({ id: 'n', source: 'ffiec', entityType: 'organization', name: 'Bank B', rssd: '476810' }),
   );
   assert.equal(rssd.exactId, true);
-  assert.ok(rssd.score >= 0.99, `RSSD score ${rssd.score}`);
+  assert.ok(rssd.compared.find(row => row.property === 'rssd').weight > 10);
+  assert.equal(rssd.match, true);
 });
 
 test('survivorship picks the configured source per field', () => {
@@ -232,13 +236,63 @@ test('access filtering hides restricted source records fields and counts', () =>
   assert.equal(hiddenExplain, null);
 });
 
+test('agree adds weight, disagree subtracts, and missing is neutral', () => {
+  assert.ok(bayesWeight(0.97, 0.00005, true) > 10);
+  assert.ok(bayesWeight(0.97, 0.00005, false) < 0);
+  assert.equal(bayesWeight(0.97, 0.00005, null), 0);
+  const missing = scorePair(
+    mapRecord({ id: 'a', source: 'gleif', entityType: 'organization', name: 'North Harbor Bank', lei: 'SYNTH00LEI000000000' }),
+    mapRecord({ id: 'b', source: 'edgar', entityType: 'organization', name: 'North Harbor Bank', cik: '0000100000' }),
+  );
+  const lei = missing.compared.find(row => row.property === 'lei');
+  const cik = missing.compared.find(row => row.property === 'cik');
+  assert.equal(lei.agreed, null);
+  assert.equal(lei.weight, 0);
+  assert.equal(cik.weight, 0);
+  const sum = missing.compared.reduce((n, row) => n + row.weight, 0);
+  assert.equal(Number((missing.prior + sum).toFixed(4)), missing.weight);
+  assert.ok(missing.probability < 1, `missing ids should not force probability 1, got ${missing.probability}`);
+
+  const disagree = scorePair(
+    mapRecord({ id: 'c', source: 'gleif', entityType: 'organization', name: 'Harbor Lights Inc', lei: 'SYNTHCONFLICTA000001' }),
+    mapRecord({ id: 'd', source: 'edgar', entityType: 'organization', name: 'Harbor Lights Inc', lei: 'SYNTHCONFLICTB000001' }),
+  );
+  const leiRow = disagree.compared.find(row => row.property === 'lei');
+  assert.equal(leiRow.agreed, false);
+  assert.ok(leiRow.weight < 0);
+  assert.ok(disagree.weight < missing.weight);
+  assert.equal(disagree.match, false);
+});
+
+test('threshold bands follow the documented probability cuts', () => {
+  const org = { threshold: 0.92, maybeThreshold: 0.7, autoAcceptThreshold: null };
+  assert.equal(thresholdBand(0.95, org), 'match');
+  assert.equal(thresholdBand(0.8, org), 'review');
+  assert.equal(thresholdBand(0.4, org), 'non-match');
+  assert.equal(thresholdBand(0.999, { ...org, autoAcceptThreshold: 0.995 }), 'auto-accept');
+  const exact = scorePair(
+    mapRecord({ id: 'g', source: 'gleif', entityType: 'organization', name: 'Holdings Alpha', lei: '6SHGI4ZSSLCXXQSBB395' }),
+    mapRecord({ id: 'f', source: 'ffiec', entityType: 'organization', name: 'Unrelated Label', lei: '6SHGI4ZSSLCXXQSBB395' }),
+  );
+  const lei = exact.compared.find(row => row.property === 'lei');
+  assert.ok(lei.weight > 10, 'strong-ID agreement is visible in the breakdown');
+  assert.equal(exact.exactId, true);
+  assert.ok(['match', 'auto-accept'].includes(exact.band));
+});
+
 test('labeled fixture precision and recall stay above the stated threshold', () => {
   const engine = createEngine({ enabled: true });
   const fixture = labeledFixture();
+  assert.ok(fixture.records.length >= 150, `fixture has ${fixture.records.length} records`);
   engine.ingest(fixture.records);
   const metrics = scoreClusters(engine, fixture.truth);
+  const dev = scoreSplit(engine, fixture, 'dev');
+  const holdout = scoreSplit(engine, fixture, 'holdout');
+  assert.ok(dev.records > 0 && holdout.records > 0);
   assert.ok(metrics.precision >= PRECISION_MIN, `precision ${metrics.precision} < ${PRECISION_MIN} (fp=${metrics.fp})`);
   assert.ok(metrics.recall >= RECALL_MIN, `recall ${metrics.recall} < ${RECALL_MIN} (fn=${metrics.fn})`);
+  assert.ok(holdout.precision >= 0.8, `holdout precision ${holdout.precision} fp=${holdout.fp}`);
+  assert.ok(holdout.recall >= 0.75, `holdout recall ${holdout.recall} fn=${holdout.fn}`);
   const citi = engine.listClusters().find(c => c.memberIds.includes('gleif:E57ODZWZ7FF32TWEFA76'));
   assert.ok(citi.memberIds.includes('fdic:7213'));
   assert.ok(citi.memberIds.includes('ffiec:476810'));
