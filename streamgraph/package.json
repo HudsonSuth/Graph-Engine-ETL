@@ -54,6 +54,7 @@
     "shots:er": "node explore/demos/er/shots.mjs",
     "demo:geo": "node explore/demos/geo/run.js",
     "demo:fibo": "node explore/demos/fibo/run.js",
+    "demo:record-match": "node src/record-match/demo.js --serve",
     "demo:geo:flink": "node explore/demos/geo/run.js --flink --stream",
     "fixtures:geo": "node explore/demos/geo/fetch.mjs",
     "test:geo": "node --test --test-concurrency=1 --test-force-exit explore/test/geo.test.js explore/test/geo-ui.test.js",

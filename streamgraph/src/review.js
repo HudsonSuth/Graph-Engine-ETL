@@ -179,6 +179,8 @@ export function presentProposal(graph, row, policy) {
       left: see ? field.left : REDACTED,
       right: see ? field.right : REDACTED,
       weight: field.weight ?? null,
+      agreed: field.agreed ?? null,
+      score: field.score ?? null,
     };
   });
   const sources = (row.sources || []).map((source, index) => {

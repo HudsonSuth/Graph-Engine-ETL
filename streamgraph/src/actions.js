@@ -15,8 +15,8 @@ import { loadTboxSchema } from './shacl/tbox.js';
 export const ACTIONS_WRONG = () => process.env.STREAMGRAPH_ACTIONS === 'wrong';
 
 const ACTOR = /^[\w.@+-]{1,80}$/;
-const KINDS = ['create', 'set', 'addLink', 'removeLink', 'setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink'];
-const GOVERNED = new Set(['setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink']);
+const KINDS = ['create', 'set', 'addLink', 'removeLink', 'setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink', 'acceptMatch', 'rejectMatch', 'splitMatch'];
+const GOVERNED = new Set(['setMarking', 'setPropertyMarking', 'acceptLink', 'rejectLink', 'deferLink', 'acceptMatch', 'rejectMatch', 'splitMatch']);
 
 function plainObject(value) {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -159,6 +159,41 @@ function genericActions() {
       ],
       preconditions: [],
     },
+    {
+      name: 'acceptMatch', kind: 'acceptMatch', object: null,
+      summary: 'Accept a pending cross-source match',
+      parameters: [
+        { name: 'proposalId', type: 'string', required: true, description: 'Proposal id' },
+        { name: 'type', type: 'string', required: false, description: 'Link type' },
+        { name: 'from', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'to', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'rejectMatch', kind: 'rejectMatch', object: null,
+      summary: 'Reject a pending cross-source match',
+      parameters: [
+        { name: 'proposalId', type: 'string', required: true, description: 'Proposal id' },
+        { name: 'type', type: 'string', required: false, description: 'Link type' },
+        { name: 'from', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'to', type: 'object', required: false, description: '{ type, id }' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
+    },
+    {
+      name: 'splitMatch', kind: 'splitMatch', object: null,
+      summary: 'Split one source record out of a match cluster',
+      parameters: [
+        { name: 'clusterId', type: 'string', required: true, description: 'Cluster id' },
+        { name: 'recordId', type: 'string', required: true, description: 'Source record to split out' },
+        { name: 'proposalId', type: 'string', required: false, description: 'Optional proposal id' },
+        { name: 'reviewer', type: 'string', required: false, description: 'Reviewer. Defaults to the actor' },
+      ],
+      preconditions: [],
+    },
   ];
 }
 
@@ -265,6 +300,9 @@ function effectsOf(action, parameters) {
     case 'acceptLink':
     case 'rejectLink':
     case 'deferLink':
+    case 'acceptMatch':
+    case 'rejectMatch':
+    case 'splitMatch':
       return [];
     case 'declared':
       return (action.effects || []).map(effect => {
@@ -549,6 +587,63 @@ function planReview(model, action, parameters, graph, ingest) {
   return plan;
 }
 
+function planAcceptMatch(parameters, graph, ingest) {
+  const proposal = graph.getProposal?.(parameters.proposalId);
+  if (!proposal) return emptyPlan(['proposal not found']);
+  if (proposal.status !== 'pending' && proposal.status !== 'deferred') return emptyPlan([`proposal is ${proposal.status}`]);
+  const fromNode = graph.getNode(proposal.leftId);
+  const toNode = graph.getNode(proposal.rightId);
+  if (!fromNode || !toNode) return emptyPlan(['both endpoints must exist']);
+  const reviewer = parameters.reviewer || null;
+  const edge = {
+    op: 'upsert',
+    id: `${fromNode.id}-[${proposal.linkType}]->${toNode.id}`,
+    type: proposal.linkType,
+    from: fromNode.id,
+    to: toNode.id,
+    props: {
+      proposal_id: proposal.id,
+      reviewer,
+      match_probability: proposal.probability,
+      match_run: proposal.runId,
+    },
+  };
+  return {
+    failures: [],
+    changes: [{
+      kind: 'proposal', op: 'accept', id: proposal.id,
+      before: { status: proposal.status }, after: { status: 'accepted', edgeId: edge.id },
+    }],
+    nodes: [],
+    edges: [edge],
+    proposal: {
+      ...proposal,
+      status: 'accepted',
+      reviewer,
+      reviewedAt: ingest.at,
+      edgeId: edge.id,
+      leftType: fromNode.label,
+      rightType: toNode.label,
+    },
+  };
+}
+
+function planSplitMatch(parameters, graph, ingest) {
+  if (!parameters.clusterId || !parameters.recordId) return emptyPlan(['clusterId and recordId are required']);
+  const proposal = parameters.proposalId ? graph.getProposal?.(parameters.proposalId) : null;
+  return {
+    failures: [],
+    changes: [{
+      kind: 'cluster', op: 'split', id: parameters.clusterId,
+      before: { recordId: parameters.recordId },
+      after: { split: true, reviewer: parameters.reviewer || null, at: ingest.at },
+    }],
+    nodes: [],
+    edges: [],
+    proposal: proposal ? { ...proposal, status: 'split', reviewer: parameters.reviewer || null, reviewedAt: ingest.at } : null,
+  };
+}
+
 function planGoverned(model, action, parameters, graph, ingest) {
   switch (action.kind) {
     case 'setMarking':
@@ -559,6 +654,12 @@ function planGoverned(model, action, parameters, graph, ingest) {
     case 'rejectLink':
     case 'deferLink':
       return planReview(model, action, parameters, graph, ingest);
+    case 'acceptMatch':
+      return planAcceptMatch(parameters, graph, ingest);
+    case 'rejectMatch':
+      return planReview(model, { ...action, kind: 'rejectLink' }, parameters, graph, ingest);
+    case 'splitMatch':
+      return planSplitMatch(parameters, graph, ingest);
     default: {
       const unexpected = action.kind;
       throw new Error(`Unknown action kind ${unexpected}`);
@@ -827,7 +928,7 @@ export async function applyAction(graph, request, opts = {}) {
   const auth = await authorize(opts.engine, actor, action ? entitiesOf(action, parameters) : entitiesOf({ object: null }, parameters));
   if (!auth.allow) return finish({ result: 'denied', allow: false, detail: { failures: [auth.why || 'denied'] } });
   if (!action) return finish({ result: 'rejected-precondition', allow: true, detail: { failures: [`unknown action ${actionName}`] } });
-  if (GOVERNED.has(action.kind) && !parameters.reviewer && (action.kind === 'acceptLink' || action.kind === 'rejectLink' || action.kind === 'deferLink')) {
+  if (GOVERNED.has(action.kind) && !parameters.reviewer && (action.kind === 'acceptLink' || action.kind === 'rejectLink' || action.kind === 'deferLink' || action.kind === 'acceptMatch' || action.kind === 'rejectMatch' || action.kind === 'splitMatch')) {
     parameters.reviewer = actor;
   }
 
