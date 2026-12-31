@@ -1,0 +1,126 @@
+// Highlander Ridge OSINT demo: bundled synthetic graph, storyline, review queue, load time.
+// OSINT_DEMO_IMPL=wrong drops the broker bridge so the path step finds nothing.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { GraphStore } from '../src/graph.js';
+import { listQueue } from '../src/review.js';
+import { buildOsintGraph, findPath, integrityReport, loadOsintFixture } from '../explore/demos/osint/graph.js';
+import { loadOsintDemo } from '../explore/demos/osint/load.js';
+import { startOsintDemo } from '../explore/demos/osint/run.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+test('OSINT fixture is synthetic, licensed, and sized for a sales demo', () => {
+  const fixture = loadOsintFixture();
+  assert.equal(fixture.meta.synthetic, true);
+  assert.equal(fixture.meta.license, 'MIT');
+  assert.ok(fixture.nodes.length >= 300 && fixture.nodes.length <= 800, `nodes ${fixture.nodes.length}`);
+  assert.ok(fixture.nodes.some(n => n.id === 'Organization:highlander-ridge'));
+  assert.ok(fixture.nodes.some(n => n.label === 'Vessel'));
+  assert.ok(fixture.nodes.some(n => n.label === 'Aircraft'));
+  assert.ok(fixture.nodes.some(n => n.label === 'Transfer'));
+  assert.ok(fixture.nodes.some(n => n.label === 'NewsReport'));
+  assert.ok(fixture.nodes.some(n => n.label === 'Document'));
+  assert.ok(fixture.nodes.some(n => n.props.lat != null && n.props.lon != null));
+  const times = fixture.nodes.map(n => Date.parse(n.props.ts)).filter(n => !Number.isNaN(n));
+  assert.ok(Math.max(...times) - Math.min(...times) >= 14 * 86400000, 'timestamps span several weeks');
+});
+
+test('dataset integrity: no dangling links, valid timestamps, storyline nodes exist', () => {
+  const report = integrityReport(buildOsintGraph());
+  assert.equal(report.dangling.length, 0, JSON.stringify(report.dangling.slice(0, 3)));
+  assert.equal(report.badTimes.length, 0, report.badTimes.slice(0, 5).join(', '));
+  assert.equal(report.missingSteps.length, 0, report.missingSteps.join(', '));
+  assert.ok(report.path && report.path.length >= 2, 'storyline path from Highlander Ridge to Northglass');
+  assert.ok(report.path.includes('Person:mara-ellison'), 'path goes through the broker');
+});
+
+test('storyline has 5 to 7 steps and each step names a saved view', () => {
+  const story = buildOsintGraph().storyline;
+  assert.ok(story.steps.length >= 5 && story.steps.length <= 7);
+  for (const step of story.steps) assert.ok(step.view && step.title && step.body, step.id);
+});
+
+test('loading the demo writes the graph, markings, and a populated review queue', async () => {
+  const graph = new GraphStore(':memory:');
+  const app = {};
+  const loaded = await loadOsintDemo({ graph, app, log: null });
+  assert.ok(loaded.counts.nodes >= 300);
+  assert.ok(graph.getNode('Organization:highlander-ridge'));
+  assert.ok(graph.getNode('Person:mara-ellison'));
+  const mara = graph.getNode('Person:mara-ellison');
+  assert.equal(mara.props.property_markings.email, 'PII');
+  assert.equal(graph.markings.clearance, 'INTERNAL');
+  const queue = listQueue(graph);
+  assert.ok(queue.length >= 1, `review queue should be populated, got ${queue.length}`);
+  graph.close();
+});
+
+test('wrong implementation drops the bridge so the storyline path finds nothing', () => {
+  if (process.env.OSINT_DEMO_IMPL !== 'wrong') return;
+  const graph = buildOsintGraph();
+  const path = findPath(graph, graph.storyline.path.from, graph.storyline.path.to);
+  assert.equal(path, null, 'wrong build must not leave a Highlander Ridge → Northglass path');
+});
+
+const skipSlow = process.env.OSINT_DEMO_IMPL === 'wrong' ? 'wrong-impl child run skips the timed browser load' : false;
+
+test('cold start reaches an interactive Explore render within 30 seconds', { timeout: 60000, skip: skipSlow }, async () => {
+  const t0 = Date.now();
+  const dir = mkdtempSync(join(tmpdir(), 'sg-osint-'));
+  const app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
+  try {
+    const base = `http://127.0.0.1:${app.port}`;
+    const page = await fetch(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`);
+    assert.equal(page.status, 200);
+    const session = await fetch(`${base}/api/explore/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(session.status, 200);
+    const body = await session.json();
+    const items = body.snapshot?.items || [];
+    assert.ok(items.some(it => it.kind === 'node'), 'Explore session has nodes');
+
+    let renderMs = Date.now() - t0;
+    const chrome = process.env.CHROME_PATH || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find(existsSync);
+    if (chrome) {
+      const { chromium } = await import('playwright-core');
+      const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
+      try {
+        const tab = await browser.newPage({ viewport: { width: 1400, height: 860 } });
+        await tab.goto(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`, { waitUntil: 'domcontentloaded' });
+        await tab.waitForFunction(() => window.__explore?.graph?.order > 0 && document.querySelector('#canvas'), null, { timeout: 30000 });
+        renderMs = Date.now() - t0;
+      } finally {
+        await browser.close();
+      }
+    }
+    console.log(`OSINT demo load time: ${renderMs} ms`);
+    assert.ok(renderMs <= 30000, `load time ${renderMs} ms exceeds 30 seconds`);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Home and Explore expose a Load OSINT demo control', { skip: skipSlow }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sg-osint-ui-'));
+  const app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
+  try {
+    const home = await (await fetch(`http://127.0.0.1:${app.port}/studio.js`)).text();
+    assert.match(home, /Load OSINT demo/);
+    const shell = await (await fetch(`http://127.0.0.1:${app.port}/explore/shell.js`)).text();
+    assert.match(shell, /osint-story\.js/);
+    const explore = await (await fetch(`http://127.0.0.1:${app.port}/explore`)).text();
+    assert.match(explore, /boot\.js/);
+    const status = await (await fetch(`http://127.0.0.1:${app.port}/api/osint-demo`)).json();
+    assert.equal(status.loaded, true);
+    assert.ok(status.storyline.steps.length >= 5);
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

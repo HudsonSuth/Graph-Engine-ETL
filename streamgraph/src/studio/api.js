@@ -299,7 +299,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
     });
     const linkedNeeded = ws.sources.length >= 2;
     return { running: st.running, counts: st.counts, perMinute: sources.reduce((t, s) => t + s.perMinute, 0), lastUpdate: Math.max(0, ...sources.map(s => s.lastUpdate || 0)) || null,
-      sources, demo: !!ws.demo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
+      sources, demo: !!ws.demo, osintDemo: !!ws.osintDemo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
       checklist: [
         { id: 'add', text: 'Add your first data source', done: ws.sources.length >= 1 },
         { id: 'add2', text: 'Add a second source to combine', done: ws.sources.length >= 2 },
@@ -578,6 +578,14 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'DELETE /api/studio/sinks': async (_, url) => { const id = url.searchParams.get('id'); ws.sinks = ws.sinks.filter(s => s.id !== id); delete secrets[`sink_${id}`]; await save(); await syncout.configure(ws.sinks); return sinkPublic(); },
     'POST /api/studio/sinks/sync-now': async () => { await syncout.cycle(); return sinkPublic(); },
     'POST /api/studio/demo': async () => { await loadDemo(); return { workspace: publicWs() }; },
+    'POST /api/studio/osint-demo': async () => {
+      await app.stop();
+      const { loadOsintDemo, OSINT_EXPLORE_PATH } = await import('../../explore/demos/osint/load.js');
+      const loaded = await loadOsintDemo({ graph: app.graph, app, ex: app.getExplore?.() || null });
+      ws = { ...ws, name: 'Highlander Ridge OSINT demo', demo: true, osintDemo: true, asked: false };
+      await save();
+      return { workspace: publicWs(), explore: OSINT_EXPLORE_PATH, nodes: loaded.counts.nodes, links: loaded.counts.edges, review: loaded.review };
+    },
     'POST /api/studio/pause': async () => { await app.stop(); return home(); },
     'POST /api/studio/resume': async () => { await restart(); return home(); },
   };

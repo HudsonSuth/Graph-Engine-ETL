@@ -1,0 +1,120 @@
+{
+  "format": "streamgraph-explore-views",
+  "version": 1,
+  "views": [
+    {
+      "id": "osint-opening",
+      "name": "Highlander Ridge opening",
+      "description": "Consultancy, staff, and first vendors.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "circular", "spacing": 6, "animate": false, "seed": 7 },
+        "filters": {
+          "hiddenTypes": ["Section", "Event", "Phone", "Email"],
+          "hiddenLinkTypes": [],
+          "neighborhood": { "ids": ["sg:node:Organization:highlander-ridge"], "depth": 2 }
+        },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "visible",
+        "selection": ["sg:node:Organization:highlander-ridge"],
+        "map": { "mode": "graph" }
+      }
+    },
+    {
+      "id": "osint-broker",
+      "name": "Find the broker",
+      "description": "Mara Ellison between Highlander Ridge and Northglass.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "force", "spacing": 6, "animate": false, "seed": 7 },
+        "filters": {
+          "hiddenTypes": ["Section", "Event", "Phone", "Email", "Address"],
+          "hiddenLinkTypes": [],
+          "neighborhood": { "ids": ["sg:node:Person:mara-ellison"], "depth": 2 }
+        },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "visible",
+        "selection": ["sg:node:Person:mara-ellison"]
+      }
+    },
+    {
+      "id": "osint-money",
+      "name": "Follow the money",
+      "description": "Transfers from Highlander Ridge through Ellison clearing to Northglass.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "force", "spacing": 7, "animate": false, "seed": 11 },
+        "filters": {
+          "hiddenTypes": ["Section", "Event", "NewsReport", "Phone", "Email", "Domain", "Address", "Document"],
+          "hiddenLinkTypes": [],
+          "neighborhood": {
+            "ids": ["sg:node:Organization:highlander-ridge", "sg:node:Organization:northglass-maritime", "sg:node:Person:mara-ellison"],
+            "depth": 3
+          }
+        },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "visible",
+        "selection": ["sg:node:Organization:highlander-ridge", "sg:node:Organization:northglass-maritime"]
+      }
+    },
+    {
+      "id": "osint-duplicates",
+      "name": "Duplicate identities",
+      "description": "Payroll, shipping, and registry aliases for the broker and the consultancy.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "force", "spacing": 6, "animate": false },
+        "filters": {
+          "hiddenTypes": [],
+          "hiddenLinkTypes": [],
+          "neighborhood": {
+            "ids": ["sg:node:Person:mara-ellison", "sg:node:Person:mara-ellison-payroll", "sg:node:Person:mara-elison-manifest", "sg:node:Organization:highlander-ridge", "sg:node:Organization:highlander-ridge-consulting"],
+            "depth": 1
+          }
+        },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "selection",
+        "selection": ["sg:node:Person:mara-ellison", "sg:node:Person:mara-ellison-payroll", "sg:node:Person:mara-elison-manifest"]
+      }
+    },
+    {
+      "id": "osint-timeline",
+      "name": "Play the timeline",
+      "description": "Events from 6 October through early November 2026.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "timeline", "spacing": 5, "animate": false, "timeProperty": "ts" },
+        "filters": { "hiddenTypes": ["Section", "Phone", "Email", "Address"], "hiddenLinkTypes": [] },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "visible",
+        "time": { "live": false, "cut": 700 }
+      }
+    },
+    {
+      "id": "osint-map",
+      "name": "Map: Norfolk to Rotterdam",
+      "description": "Offices, freight desks, vessels, and shipments on the offline basemap.",
+      "state": {
+        "version": 1,
+        "layout": { "kind": "geo", "spacing": 5, "animate": false },
+        "filters": { "hiddenTypes": ["Section", "Phone", "Email", "Domain"], "hiddenLinkTypes": [] },
+        "style": { "url": "/explore/osint-style.json" },
+        "theme": "light",
+        "fit": "visible",
+        "map": {
+          "mode": "map",
+          "camera": { "center": [-40, 42], "zoom": 2.4 },
+          "grid": { "kind": "none", "resolution": 3 },
+          "heat": false,
+          "links": true,
+          "basemap": "offline"
+        }
+      }
+    }
+  ]
+}

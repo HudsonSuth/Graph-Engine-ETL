@@ -46,6 +46,7 @@ export async function startCombined({ port = 8080, flowPath, graphFile, dataDir,
     return e;
   };
   ctl.getEx = () => ex;
+  sg.app.getExplore = () => ex;
   ctl.rebuild = async () => { const old = ex; ex = null; await old?.close().catch(e => log?.(`[explore] close: ${e.message}`)); ex = await build(await ctl.effectiveConfig()); return ex; };
   try { ex = await build(await ctl.effectiveConfig()); }
   catch (e) { log?.(`[explore] built-in processing did not start (${e.message}); starting without it`); ctl.lastError = e.message; await ctl.broker?.stop().catch(() => {}); ex = await build(config); }

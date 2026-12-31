@@ -6,6 +6,7 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/explore/explore.css">
 <link rel="stylesheet" href="/explore/studio-explore.css">
+<link rel="stylesheet" href="/explore/osint-story.css">
 <script>
 // Studio shell: light theme by default, and every API call carries the studio's "Test as" choice (admins only; the server ignores it otherwise).
 if (!localStorage.getItem('explore.theme')) localStorage.setItem('explore.theme', 'light');
@@ -287,6 +288,7 @@ if (localStorage.getItem('sg.contrast') === '1') document.documentElement.classL
 </dialog>
 <script type="module" src="/explore/explore.js"></script>
 <script type="module" src="/explore/studio-extras.js"></script>
+<script src="/explore/osint-story.js" defer></script>
 <script src="/auth-bar.js"></script>
 </body>
 </html>

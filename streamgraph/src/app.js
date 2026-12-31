@@ -146,6 +146,17 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (STATIC[p]) { res.writeHead(200, { 'content-type': MIME[extname(STATIC[p])] || 'text/html' }); return res.end(await readFile(join(ROOT, STATIC[p]))); }
       if (p === '/demo/api/loyalty') return app.demo ? json(res, 200, app.demo.loyalty()) : json(res, 404, { error: 'Demo is not running' });
       if (p.startsWith('/api/studio/')) return await studio.handle(req, res, url);
+      if (p === '/api/osint-demo' && req.method === 'GET') {
+        const { osintDemoStatus } = await import('../explore/demos/osint/load.js');
+        return json(res, 200, osintDemoStatus(app, graph));
+      }
+      if (p === '/api/osint-demo' && req.method === 'POST') {
+        const who = await studio.whoIs(req);
+        if (!(await studio.isAdmin(who))) return json(res, 403, { error: 'Your access rules do not allow managing this project.' });
+        const { loadOsintDemo, OSINT_EXPLORE_PATH } = await import('../explore/demos/osint/load.js');
+        const loaded = await loadOsintDemo({ graph, app, ex: app.getExplore?.() || null });
+        return json(res, 200, { ok: true, explore: OSINT_EXPLORE_PATH, nodes: loaded.counts.nodes, links: loaded.counts.edges, review: loaded.review });
+      }
       if (p.startsWith('/api/agents')) { await handleAgentApi({ app, studio, req, res, url, json, readBody }); return; }
       if (p.startsWith('/api/') && await studio.guardApp(req, res, url)) return; // access rules for the advanced API
       if (p === '/api/events' || p === '/api/alerts/events') {
