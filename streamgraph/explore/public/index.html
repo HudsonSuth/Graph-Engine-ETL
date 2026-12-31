@@ -126,9 +126,11 @@
   </section>
   <section><h2>Time</h2>
     <input type="range" id="time" min="0" max="1000" value="1000" aria-label="Time window end">
-    <div class="row small"><button type="button" id="time-play" aria-pressed="false" title="Step the time cut forward. Stops at the end of the range.">Play</button><label>Speed <select id="time-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+    <div class="row small"><button type="button" id="time-step-back" title="Step back ([)">◀</button><button type="button" id="time-play" aria-pressed="false" title="Play or pause (Space)">Play</button><button type="button" id="time-step-fwd" title="Step forward (])">▶</button><label>Speed <select id="time-speed" aria-label="Playback speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+    <div class="row small"><label>Mode <select id="time-mode" aria-label="Time mode"><option value="cumulative" selected>Cumulative</option><option value="window">Window</option></select></label><label id="time-window-wrap" hidden>Width <input type="range" id="time-window" min="5" max="100" value="10" aria-label="Window width"><span id="time-window-label" class="muted">10%</span></label></div>
     <div class="row small"><label><input type="checkbox" id="live" checked> Live</label><span id="time-label" class="muted">live</span></div>
-    <p class="muted small">Play advances the “up to this time” cut and stops at the end. Nodes that stay visible keep their places.</p>
+    <div class="row small"><button type="button" id="time-compare">Before / after</button></div>
+    <p class="muted small">Space plays or pauses. [ and ] step. Cumulative shows items up to the cut; Window slides a span of the chosen width. Positions stay put. Markings and filters still apply.</p>
   </section>
   <section id="map-section" hidden><h2>Map</h2>
     <div id="layers-panel">
@@ -291,6 +293,10 @@
       <span class="muted small">Changes over time, then compare two times</span>
     </div>
     <div id="history-body"></div>
+  </aside><aside id="window-compare-view" hidden>
+    <div class="history-toolbar"><strong>Before / after</strong><span id="window-compare-sum" class="muted small" role="status"></span><button type="button" id="window-compare-close">Close</button></div>
+    <div class="drow"><label class="small">From <input type="datetime-local" step="1" id="wc-from"></label><label class="small">To <input type="datetime-local" step="1" id="wc-to"></label><button type="button" class="primary" id="wc-go">Compare</button></div>
+    <div id="window-compare-body"></div>
   </aside><div id="map" hidden></div>
   <div id="bulkbar" hidden><span id="bulk-count"></span><button id="bulk-expand" title="E">Expand</button><button id="bulk-expand2" title="Shift+E">+2 hops</button><button id="bulk-neighbours" title="N">+Neighbours</button><button id="bulk-hide" title="H">Hide</button><button id="bulk-pin" title="P">Pin</button><button id="bulk-isolate" title="I: show only the selection">Set as filter</button><button id="bulk-group" title="Replace the selected nodes with one supernode">Group selection</button><button id="bulk-paths" title="G" hidden>Paths</button><button id="bulk-analyze" title="Run the chosen algorithm on the selection">Analyze</button><button id="bulk-view">Save as view</button>
     <span class="q"><span class="muted">query:</span><input type="number" id="q-hops" value="1" min="0" max="6" title="hops" aria-label="Query hops"><select id="q-dir" aria-label="Direction"><option value="both">both</option><option value="out">out</option><option value="in">in</option></select><select id="q-types" multiple size="1" title="Link types (none = all)" aria-label="Link types"></select><button id="bulk-query" title="Fetch the neighbourhood of the selection with these settings">Run</button></span><button id="bulk-clear" title="Esc">✕</button></div>
