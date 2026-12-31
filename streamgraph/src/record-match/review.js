@@ -16,13 +16,14 @@ export async function queueMatches(graph, engine, { runId = null, linkType = nul
     candidates.push({
       leftId: pair.leftId,
       rightId: pair.rightId,
-      probability: pair.score,
+      probability: pair.probability ?? pair.score,
       compared: (pair.compared || []).map(row => ({
         property: row.property,
         left: row.left,
         right: row.right,
         weight: row.weight,
         agreed: row.agreed,
+        level: row.level,
         score: row.score,
       })),
       left: left ? { id: left.id, values: left.fields, source: left.source, runId: left.runId, timestamp: left.timestamp } : null,
@@ -48,7 +49,10 @@ export function matchQueue(graph, engine, { policy = null, status = null } = {})
     return {
       ...row,
       explanation,
-      score: row.probability,
+      score: explanation?.probability ?? row.probability,
+      probability: explanation?.probability ?? row.probability,
+      weight: explanation?.weight ?? null,
+      band: explanation?.band ?? null,
       sources: explanation?.sources || row.sources,
     };
   }).filter(row => row.explanation);

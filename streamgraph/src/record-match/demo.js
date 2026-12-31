@@ -65,6 +65,9 @@ if (isMain) {
     matches: engine.metrics.matches,
     precision: Number(metrics.precision.toFixed(4)),
     recall: Number(metrics.recall.toFixed(4)),
+    f1: Number(metrics.f1.toFixed(4)),
+    dev: metrics.dev,
+    holdout: metrics.holdout,
     golden: clusters.map(c => ({ id: c.golden.id, label: c.golden.label, sources: c.golden.sources.map(s => s.source), members: c.memberIds })),
   }, null, 2));
   if (serve) {

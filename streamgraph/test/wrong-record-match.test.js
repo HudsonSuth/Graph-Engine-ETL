@@ -17,3 +17,12 @@ test('record-match suite fails against the wrong implementation', () => {
   const fails = Number(/\bfail (\d+)/.exec(r.out)?.[1] || 0);
   assert.ok(fails >= 2, `expected at least 2 failing tests, got ${fails}\n${r.out.slice(-1500)}`);
 });
+
+test('record-match suite fails when the total ignores missing or disagreeing fields', () => {
+  const file = fileURLToPath(new URL('./record-match.test.js', import.meta.url));
+  const r = runSuiteChild(['--test-concurrency=1', file], { env: { RECORD_MATCH_SCORE_IMPL: 'wrong' }, logFile: testOutput('wrong-record-match-score-run.txt'), timeout: 180000 });
+  assert.notEqual(r.status, 0, 'suite must fail when the total ignores missing or disagreeing fields');
+  assert.match(r.out, /agree adds weight, disagree subtracts, and missing is neutral/);
+  const fails = Number(/\bfail (\d+)/.exec(r.out)?.[1] || 0);
+  assert.ok(fails >= 1, `expected at least 1 failing test, got ${fails}\n${r.out.slice(-1500)}`);
+});
