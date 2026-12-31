@@ -49,12 +49,12 @@
   <section><h2 id="legend-title">Types</h2><div id="legend"></div><p class="muted small">Click a type to hide/show it (view only).</p></section>
   <section><h2>Layout</h2>
     <div id="layout-reco" hidden></div>
-    <p class="muted small">A suggestion from the visible graph. Apply it, or ignore it. The drawing stays as it is until you apply.</p>
+    <p class="muted small">A suggestion from the visible graph. Apply it, or ignore it.</p>
     <label><input type="checkbox" id="incremental"> Incremental (stable)</label>
     <label><input type="checkbox" id="animate"> Animate</label>
     <label><input type="checkbox" id="pin-on-drag" checked> Pin on drag</label>
     <label>Spacing <input type="range" id="spacing" min="0" max="10" step="1"></label>
-    <label>Hierarchy <select id="orientation"><option>down</option><option>up</option><option>left</option><option>right</option></select></label>
+    <label>Hierarchy <select id="orientation"><option>down</option><option>up</option><option>left</option><option>right</option></select> <input type="checkbox" id="row-summaries" checked></label>
     <label class="small" title="Edge routing: auto draws orthogonal connectors. Slope, straight, and rounded orthogonal stay available.">Connectors <select id="edge-routing"><option value="auto">Auto (orthogonal)</option><option value="slope">Slope</option><option value="straight">Straight</option><option value="orthogonal">Orthogonal</option><option value="rounded">Rounded orthogonal</option></select></label>
     <button id="roots-from-selection">Use selection as roots</button>
     <div class="row small"><label title="Seed for force / community / structural layouts: the same seed always gives the same drawing">Seed <input type="number" id="layout-seed" min="1" step="1" style="width:5.5em"></label></div>

@@ -39,6 +39,8 @@ import { branchChildren, graphTree, inspectorFields, linkedRows, markTreeSelecti
 import { MATRIX_ORDERS, buildAdjacencyMatrix, markMatrixSelection, matrixClickTarget, matrixCommunities, matrixIsDirected, matrixShowsAllLabels, orderMatrixNodes } from '../shared/matrix.js';
 import { communityBoxes } from '../shared/encoding.js';
 import { containmentBoxesOn, suggestedGroupingHullsOn } from '../shared/grouping-visibility.js';
+import { bindRowSummaries, bindRowSummaryDetails, expandClickedSummary, exportIdsForRowSummaries, isRowSummary, refreshRowSummaries, revealSummaryMember, rowSummaryDetails, scheduleRowSummaryLod, syncRowSummaryDrawing } from './row-summary-ui.js';
+import { isRowSummaryMetaEdgeId } from '../shared/row-summary.js';
 import { focusToCentre, moveFocus } from '../shared/hyperbolic.js';
 import { geoOf } from '../shared/geo-core.js';
 import { LAYER_CATALOG, CATALOG_BY_ID, captureMapBlock, resolveMapPersistence, urlLayerInput, writeLayerUrl, decorateRow, freshnessBadge, countBadge, drawnCount, groupOnCount, isLayerOn, loadDisabledExternalLayers, detectWebGL, globeSwitch } from '../shared/layers.js';
@@ -82,6 +84,7 @@ const S = {
   diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
   hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
   containers: { on: true, collapsed: new Set(), snapshots: {}, originalLabels: {}, wrong: params.get('containerWrong') === '1', collapseWrong: params.get('containerCollapseWrong') === '1' }, containerHidden: new Set(),
+  rowSummaries: { enabled: params.get('rowSummaries') !== '0', collapsed: [], pinnedOpen: [], groups: [] }, rowSummaryHidden: new Set(),
   nestedWrong: params.get('nestedWrong') === '1',
   swimLanes: { ...emptySwimLaneState(), ...swimLaneStateFromUrl(params), wrong: params.get('swimWrong') === '1', poolWrong: params.get('swimPoolWrong') === '1' },
   swimLaneHidden: new Set(),
@@ -149,7 +152,7 @@ function restyleNode(id) {
   const fontSize = drawn?.fontSize || st.fontSize || 13;
   const block = nodeBlockBox({ x: 0, y: 0, label: blockLabel, name: blockLabel, type: it.type, fontSize }, fontSize);
   const supernodeSize = it.supernode ? 12 + 3.2 * Math.sqrt(it.properties?.count || 1) : 0;
-  const summarySize = it.containerSummary ? 12 + 3.2 * Math.sqrt(it.hiddenCount || it.properties?.count || 1) : 0;
+  const summarySize = it.containerSummary || it.rowSummary ? 12 + 3.2 * Math.sqrt(it.hiddenCount || it.count || it.properties?.count || 1) : 0;
   graph.mergeNodeAttributes(id, { size: Math.max(supernodeSize, summarySize, Math.max(sym ? size * 1.45 : size, Math.max(block.w, block.h) / 2)), color: it.supernode ? '#7C3AED' : (it.containerSummary && isContainerSummary(id) ? '#2F5F8A' : (drawn?.color || st.color)), shape: it.supernode ? 'circle' : (drawn?.shape || 'square'), image: null, imageDim: null, symbol: false, symKey: st.symbol && !sym ? st.symbol.key : null, symId: st.symbol ? st.symbol.key : null,
     label: blockLabel, nodeType: it.type || '',
     labelSize: fontSize,
@@ -420,12 +423,12 @@ function wireRenderer(withSymbols) {
   // link picking costs a second edge pass every frame; on big views switch it off while the camera moves and back on
   // when it rests (right-click / hover on links still works whenever the view is still) (SPEC §23.8)
   { let t = null; renderer.getCamera().on('updated', () => { if (graph.size <= 5000 || graph.size > 50000) return; if (renderer.getSetting?.('enableEdgeEvents')) renderer.setSetting('enableEdgeEvents', false); clearTimeout(t); t = setTimeout(() => renderer.setSetting?.('enableEdgeEvents', true), 250); }); }
-  renderer.getCamera().on('updated', () => { markCameraMoving(); scheduleLabelPlan(); });
+  renderer.getCamera().on('updated', () => { markCameraMoving(); scheduleLabelPlan(); scheduleRowSummaryLod(rowSummaryApi()); });
   renderer.on('enterNode', ({ node }) => { S.hovered = node; showDesignerTip(node); scheduleLabelPlan(); });
   renderer.on('leaveNode', () => { S.hovered = null; hideDesignerTip(); scheduleLabelPlan(); });
   renderer.on('enterEdge', ({ edge }) => { S.hoveredEdge = edge; showDesignerTip(edge); scheduleLabelPlan(); });
   renderer.on('leaveEdge', () => { S.hoveredEdge = null; hideDesignerTip(); scheduleLabelPlan(); });
-  renderer.on('clickNode', ({ node, event }) => { select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
+  renderer.on('clickNode', ({ node, event }) => { if (isRowSummary(node) && expandClickedSummary(rowSummaryApi(), node)) return; select(node, event?.original?.shiftKey || event?.original?.metaKey || event?.original?.ctrlKey); if (S.layout.kind === 'hyperbolic' && !S.hyperDragged) focusHyperbolicNode(node); S.hyperDragged = false; });
   renderer.on('doubleClickNode', ({ node, event }) => { event?.preventSigmaDefault?.(); if (isSupernode(node)) expandSupernode(supernodeApi(), node); else if (isPoolSummary(node)) { if (expandPool(swimLaneApi(), node)) toast('Expanded pool'); } else if (isLaneSummary(node)) { if (expandLane(swimLaneApi(), node)) toast('Expanded swim lane'); } else if (isContainerSummary(node) || S.containers?.collapsed?.has(node)) { if (expandContainer(containerUiApi(), node)) toast('Expanded container in place'); } else expand([node]); });
   renderer.on('clickStage', ({ event }) => { if (S.scale && SC.onStageClick(event)) return; if (onSwimLaneStageClick(event)) return; if (onContainerStageClick(event)) return; clearSelection(); }); // cluster bubbles / hull labels first (SPEC §24.1)
   // context menus (SPEC §23.7): right-click a node, a link or the canvas
@@ -468,7 +471,7 @@ function applyHighlight() {
 }
 function clearInsightHighlight() { S.insightIds = null; S.insightKey = null; }
 function clearMotifHighlight() { S.motifIds = null; S.motifKey = null; S.motifAll = false; }
-function select(id, additive = false) { if (!additive) { S.selected.clear(); S.selectedLinks.clear(); } if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; clearInsightHighlight(); clearMotifHighlight(); applyHighlight(); }
+function select(id, additive = false) { if (revealSummaryMember(rowSummaryApi(), id)) applyVisibility(); if (!additive) { S.selected.clear(); S.selectedLinks.clear(); } if (S.selected.has(id) && additive) S.selected.delete(id); else S.selected.add(id); S.pathIds = null; clearInsightHighlight(); clearMotifHighlight(); applyHighlight(); }
 function selectLink(ids, additive = false) {
   const list = (Array.isArray(ids) ? ids : [ids]).filter(id => graph.hasEdge(id));
   if (!additive) { S.selected.clear(); S.selectedLinks.clear(); }
@@ -489,6 +492,8 @@ function nodeHidden(id) {
   const it = graph.getNodeAttribute(id, 'item');
   if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
   if (S.containerHidden?.has(id)) return true; // child of a collapsed container
+  if (S.rowSummaryHidden?.has(id)) return true; // member of a hierarchy row summary
+  if (isRowSummary(id) && S.rowSummaries?.enabled === false) return true;
   if (isContainerSummary(id) && S.containers?.on === false) return true;
   if (S.swimLaneHidden?.has(id)) return true; // member of a collapsed swim lane
   if (isLaneSummary(id) && !S.swimLanes?.on) return true;
@@ -520,6 +525,7 @@ function applyVisibility() {
   refreshContainers(containerUiApi());
   syncContainerCollapseDrawing(containerUiApi());
   syncSwimLaneDrawing(swimLaneApi());
+  syncRowSummaryDrawing(rowSummaryApi());
   computeNeighborhood();
   const hidden = [], shown = [];
   graph.forEachNode(n => (nodeHidden(n) ? hidden : shown).push(n));
@@ -552,7 +558,7 @@ function updateLegend() {
   legendTimer = requestAnimationFrame(() => {
     legendTimer = null;
     const counts = new Map(), all = new Set();
-    graph.forEachNode((n, a) => { all.add(a.type); if (!renderer?.getNodeState(n).isHidden || S.hiddenTypes.has(a.type)) counts.set(a.type, (counts.get(a.type) || 0) + (renderer?.getNodeState(n).isHidden ? 0 : 1)); });
+    graph.forEachNode((n, a) => { if (isRowSummary(n) || a.item?.rowSummary) return; const type = a.item?.type || a.type; all.add(type); counts.set(type, (counts.get(type) || 0) + 1); });
     for (const t of S.hiddenTypes) if (all.has(t)) counts.set(t, counts.get(t) || 0);
     const entries = S.style.legend(new Map([...counts].map(([t, c]) => [t, S.hiddenTypes.has(t) ? 1 : c])));
     $('#legend-title').textContent = S.styleConfig?.legend?.title || 'Types';
@@ -587,7 +593,7 @@ function onLayoutMessage({ data: m }) {
     const w = layoutWaiters.splice(0); w.forEach(f => f());
     const fit = S.lastLayoutFull && S.map.mode !== 'map';
     const wait = S.layout.animate ? (S.layout.durationMs || 400) + 40 : 20;
-    setTimeout(() => { if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit && S.layout.kind === 'embedding') fitEmbeddingCamera(); else if (fit && S.layout.nested) fitNestedCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); else if (fit) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
+    setTimeout(() => { if (S.layout.kind === 'hierarchy') refreshRowSummaries(rowSummaryApi(), { fit: true }); applyVisibility(); if (fit && S.layout.kind === 'hyperbolic') fitHyperbolicDisk(); else if (fit && S.layout.kind === 'embedding') fitEmbeddingCamera(); else if (fit && S.layout.nested) fitNestedCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden)); else if (fit && !(S.layout.kind === 'hierarchy' && S.rowSummaries?.groups?.length)) fitCamera(graph.filterNodes(n => !renderer.getNodeState(n).isHidden), false); S.routeScale = null; applyLabelPlan(); }, wait);
   }
 }
 function runLayout({ full = false } = {}) {
@@ -602,7 +608,11 @@ function runLayout({ full = false } = {}) {
   }
   S.metrics.layoutDeferred = false;
   S.metrics.layoutDone = false;
-  const visible = graph.filterNodes(n => !renderer.getNodeState(n).isHidden);
+  const visible = graph.filterNodes(n => {
+    if (isRowSummary(n)) return false;
+    if (S.rowSummaryHidden?.has(n)) return true;
+    return !renderer.getNodeState(n).isHidden;
+  });
   if (!visible.length) return;
   const vis = new Set(visible);
   const incremental = !full && S.layout.incremental;
@@ -733,7 +743,14 @@ function drainDeltas() {
 // ---------------------------------------------------------------- commands: search, expand, collapse, path (§11)
 function searchView(text) {
   const q = text.trim().toLowerCase(); if (!q) return [];
-  const hits = graph.filterNodes((n, a) => !renderer.getNodeState(n).isHidden && [n, displayLabel(a.item), ...Object.values(a.item.properties).filter(v => typeof v !== 'object').map(String)].some(s => s.toLowerCase().includes(q)));
+  const hits = graph.filterNodes((n, a) => {
+    if (isRowSummary(n)) return false;
+    const hidden = renderer.getNodeState(n).isHidden && !S.rowSummaryHidden?.has(n);
+    if (hidden) return false;
+    return [n, displayLabel(a.item), ...Object.values(a.item.properties || {}).filter(v => typeof v !== 'object').map(String)].some(s => String(s).toLowerCase().includes(q));
+  });
+  for (const id of hits) revealSummaryMember(rowSummaryApi(), id);
+  if (hits.length) applyVisibility();
   S.selected = new Set(hits); S.selectedLinks.clear(); S.pathIds = null; applyHighlight();
   if (hits.length) focusNode(hits[0]);
   $('#search-info').textContent = hits.length ? `${hits.length} in view` : 'no match in view — try "graph"';
@@ -926,6 +943,12 @@ function containerUiApi() {
   return {
     S, graph, renderer: () => renderer,
     applyVisibility, select, toast, scheduleLabelPlan, runLayout, restyleNode, restyleEdge, showDetails,
+  };
+}
+function rowSummaryApi() {
+  return {
+    S, graph, renderer: () => renderer,
+    applyVisibility, select, toast, scheduleLabelPlan, restyleNode, restyleEdge, showDetails, fitCamera,
   };
 }
 function swimLaneApi() {
@@ -1334,14 +1357,26 @@ function showDetails() {
   const fields = inspectorFields({ id, type: it.type, label: displayLabel(it), properties: it.properties });
   $('#details').innerHTML = `<h3>${esc(displayLabel(it))}</h3><p class="muted">${esc(it.type)} · v${it.version}${S.pinned.has(id) ? ' · pinned' : ''}</p>
     <table>${fields.map(field => `<tr><th>${esc(field.name)}</th><td>${esc(field.value)}</td></tr>`).join('')}</table>
-    <p class="muted small">sources: ${it.sources.map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${containerDetails(containerUiApi(), id)}${S.core ? CL.detailsExtra(id) : ''}`;
+    <p class="muted small">sources: ${(it.sources || []).map(s => esc(s.sourceId)).join(', ')}<br>degree ${graph.degree(id)}</p>${containerDetails(containerUiApi(), id)}${rowSummaryDetails(rowSummaryApi(), id)}${S.core ? CL.detailsExtra(id) : ''}`;
   bindContainerDetails(containerUiApi(), id);
+  bindRowSummaryDetails(rowSummaryApi(), id);
 }
 const status = {};
 function setStatus(k, v) { status[k] = v; $('#status').textContent = Object.entries(status).map(([a, b]) => `${a}: ${b}`).join('  ·  '); }
+function dataNodeTotal() {
+  let n = 0;
+  graph.forEachNode(id => { if (!isRowSummary(id)) n++; });
+  return n;
+}
+function dataLinkTotal() {
+  let n = 0;
+  graph.forEachEdge(id => { if (!isRowSummaryMetaEdgeId(id)) n++; });
+  return n;
+}
 function updateCounts() {
-  const vis = graph.filterNodes(n => !renderer.getNodeState(n).isHidden).length;
-  $('#counts').textContent = `${vis.toLocaleString()} / ${graph.order.toLocaleString()} nodes · ${graph.size.toLocaleString()} links`;
+  const vis = graph.filterNodes(n => !renderer.getNodeState(n).isHidden && !isRowSummary(n)).length;
+  const summaries = graph.filterNodes(n => isRowSummary(n) && !renderer.getNodeState(n).isHidden).length;
+  $('#counts').textContent = `${vis.toLocaleString()} / ${dataNodeTotal().toLocaleString()} nodes · ${dataLinkTotal().toLocaleString()} links${summaries ? ` · ${summaries} summaries` : ''}`;
   const over = vis > (S.style?.settings.autoClusterAbove || 15000);
   $('#banner').hidden = !over; if (over) $('#banner').textContent = `${vis.toLocaleString()} visible nodes is over the ${S.style.settings.autoClusterAbove.toLocaleString()} budget: zoom out for the cluster overview (Scale → Clusters) or filter types in the legend to stay interactive.`;
   // NOTE: sigma 4.0.6's hideEdgesOnMove never re-shows edges while our rAF loop runs (verified headless), so it stays off.
@@ -1367,7 +1402,7 @@ function setTheme(t) { if (S.map.view) { S.map.view.colors = MAP_COLORS[t] || MA
 function saveDesigner() { localStorage.setItem('explore.designer', JSON.stringify(S.designer)); }
 function designerTypes() {
   const nodes = new Set(), edges = new Set();
-  graph.forEachNode((id, a) => { if (a.item?.type) nodes.add(a.item.type); });
+  graph.forEachNode((id, a) => { if (isRowSummary(id) || a.item?.rowSummary) return; if (a.item?.type) nodes.add(a.item.type); });
   graph.forEachEdge((e, a) => { if (a.item?.type) edges.add(a.item.type); });
   return { nodes: [...nodes].sort(), edges: [...edges].sort() };
 }
@@ -1470,6 +1505,7 @@ function bind() {
   bindSupernodes(supernodeApi());
   bindContainers(containerUiApi());
   bindSwimLanes(swimLaneApi());
+  bindRowSummaries(rowSummaryApi());
   bindViewExports();
   bindTemporal(temporalApi());
   bindTemporalMetrics(temporalApi());
@@ -1573,6 +1609,7 @@ function nestedExportDrawing() {
 function visibleExportIds() {
   return graph.filterNodes(n => {
     if (S.swimLaneHidden?.has(n) || S.supernodeHidden?.has(n)) return false;
+    if (S.rowSummaryHidden?.has(n)) return false;
     if (S.containerHidden?.has(n) && !S.containers?.collapsed?.has(n)) return false;
     try { return !renderer.getNodeState(n).isHidden; } catch { return true; }
   });
@@ -1581,7 +1618,7 @@ function exportPositions(ids) {
   return Object.fromEntries(ids.map(id => [id, { x: graph.getNodeAttribute(id, 'x'), y: graph.getNodeAttribute(id, 'y') }]));
 }
 async function downloadViewExport(kind) {
-  const ids = visibleExportIds();
+  const ids = (kind === 'svg' || kind === 'png') ? visibleExportIds() : exportIdsForRowSummaries(kind, rowSummaryApi());
   const theme = document.documentElement.classList.contains('hc') ? 'contrast' : S.theme;
   const body = { ids, positions: exportPositions(ids), theme, title: S.currentView?.name || 'StreamGraph view', drawing: nestedExportDrawing() };
   const r = await fetch(`/api/explore/x/export/${kind}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -1812,6 +1849,8 @@ function applyLabelPlan() {
   graph.forEachEdge((e, a, s, t) => {
     if (!lod.drawConnectors) return;
     if (renderer.getEdgeState(e).isHidden) return;
+    if (renderer.getNodeState(s).isHidden || renderer.getNodeState(t).isHidden) return;
+    if (S.rowSummaryHidden?.has(s) || S.rowSummaryHidden?.has(t)) return;
     const A = byId.get(s), B = byId.get(t), RA = routeById.get(s), RB = routeById.get(t); if (!A || !B || !RA || !RB) return;
     let points = bundled?.get(e);
     if (!points) {
@@ -2450,7 +2489,7 @@ function renderPresenterOverlay() {
   $('#present-legend').innerHTML = presenterLegendHtml();
 }
 function presenterLegendHtml() {
-  const counts = new Map(); graph.forEachNode((n, a) => { if (!renderer.getNodeState(n).isHidden) counts.set(a.type, (counts.get(a.type) || 0) + 1); });
+  const counts = new Map(); graph.forEachNode((n, a) => { if (isRowSummary(n) || a.item?.rowSummary || renderer.getNodeState(n).isHidden) return; counts.set(a.item?.type || a.type, (counts.get(a.item?.type || a.type) || 0) + 1); });
   const nodes = S.style.legend(counts);
   const sym = S.symbols?.legend?.(counts) || null;
   const nodeHtml = (sym?.types || nodes).map(e => `<div class="pl-item">${e.img ? `<img class="pl-sym" src="${e.img}" alt="">` : `<span class="glyph ${e.shape}" style="--c:${e.color}"></span>`}<span>${esc(e.type)}</span><span class="pl-c">${counts.get(e.type) ?? ''}</span></div>`).join('');

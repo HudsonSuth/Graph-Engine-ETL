@@ -5,6 +5,7 @@
 // except through the /api/explore endpoints.
 import { borderWeightFor, opacityFor } from '../shared/encoding.js';
 import { findTemporalPath, runTemporalCloseness } from './temporal-metrics-ui.js';
+import { isRowSummaryId } from '../shared/row-summary.js';
 
 let X = null; // context from main.js
 const $ = s => document.querySelector(s);
@@ -226,8 +227,8 @@ function readParams() {
 export function scopePayload(kind) {
   const { S, graph } = X, r = X.renderer();
   if (kind === 'filter') return { kind: 'filter', hiddenTypes: [...S.hiddenTypes], hiddenLinkTypes: [...S.hiddenEdgeTypes], where: S.where };
-  if (kind === 'visible') return { kind: 'ids', ids: graph.filterNodes(n => !r.getNodeState(n).isHidden), hiddenLinkTypes: [...S.hiddenEdgeTypes] };
-  if (kind === 'selection') return { kind: 'ids', ids: [...S.selected], hiddenLinkTypes: [...S.hiddenEdgeTypes] };
+  if (kind === 'visible') return { kind: 'ids', ids: graph.filterNodes(n => !r.getNodeState(n).isHidden && !isRowSummaryId(n)), hiddenLinkTypes: [...S.hiddenEdgeTypes] };
+  if (kind === 'selection') return { kind: 'ids', ids: [...S.selected].filter(id => !isRowSummaryId(id)), hiddenLinkTypes: [...S.hiddenEdgeTypes] };
   return { kind: 'all' };
 }
 /** Run an algorithm. channels: subset of ['size','color','edge'] to map the result to. */
