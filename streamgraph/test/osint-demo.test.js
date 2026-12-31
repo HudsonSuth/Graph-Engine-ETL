@@ -5,15 +5,45 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { GraphStore } from '../src/graph.js';
 import { listQueue } from '../src/review.js';
 import { buildOsintGraph, findPath, integrityReport, loadOsintFixture } from '../explore/demos/osint/graph.js';
 import { loadOsintDemo } from '../explore/demos/osint/load.js';
 import { startOsintDemo } from '../explore/demos/osint/run.js';
 
-const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const CHROME_CANDIDATES = [
+  process.env.CHROME_PATH,
+  '/usr/local/bin/google-chrome',
+  '/usr/bin/google-chrome',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+].filter(Boolean);
+
+function findChrome() {
+  return CHROME_CANDIDATES.find(p => existsSync(p)) || null;
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+async function closeQuietly(fn, ms = 8000) {
+  try { await withTimeout(Promise.resolve().then(fn), ms, 'close'); }
+  catch { /* Windows can leave a handle open; cleanup still retries the temp dir */ }
+}
+
+function removeDir(dir) {
+  for (let i = 0; i < 10; i++) {
+    try { rmSync(dir, { recursive: true, force: true }); return; }
+    catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); }
+  }
+}
 
 test('OSINT fixture is synthetic, licensed, and sized for a sales demo', () => {
   const fixture = loadOsintFixture();
@@ -70,11 +100,12 @@ test('wrong implementation drops the bridge so the storyline path finds nothing'
 
 const skipSlow = process.env.OSINT_DEMO_IMPL === 'wrong' ? 'wrong-impl child run skips the timed browser load' : false;
 
-test('cold start reaches an interactive Explore render within 30 seconds', { timeout: 60000, skip: skipSlow }, async () => {
+test('cold start reaches an interactive Explore render within 30 seconds', { timeout: 45000, skip: skipSlow }, async () => {
   const t0 = Date.now();
   const dir = mkdtempSync(join(tmpdir(), 'sg-osint-'));
-  const app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
+  let app, browser;
   try {
+    app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
     const base = `http://127.0.0.1:${app.port}`;
     const page = await fetch(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`);
     assert.equal(page.status, 200);
@@ -85,31 +116,37 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
     assert.ok(items.some(it => it.kind === 'node'), 'Explore session has nodes');
 
     let renderMs = Date.now() - t0;
-    const chrome = process.env.CHROME_PATH || ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser', 'C:/Program Files/Google/Chrome/Application/chrome.exe'].find(existsSync);
-    if (chrome) {
-      const { chromium } = await import('playwright-core');
-      const browser = await chromium.launch({ executablePath: chrome, args: ['--no-sandbox', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'] });
-      try {
-        const tab = await browser.newPage({ viewport: { width: 1400, height: 860 } });
-        await tab.goto(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`, { waitUntil: 'domcontentloaded' });
-        await tab.waitForFunction(() => window.__explore?.graph?.order > 0 && document.querySelector('#canvas'), null, { timeout: 30000 });
-        renderMs = Date.now() - t0;
-      } finally {
-        await browser.close();
-      }
-    }
+    const chrome = findChrome();
+    assert.ok(chrome, 'Chrome is required to measure the first interactive Explore render');
+    const { chromium } = await import('playwright-core');
+    browser = await withTimeout(
+      chromium.launch({
+        executablePath: chrome,
+        headless: true,
+        timeout: 15000,
+        args: ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'],
+      }),
+      20000,
+      'Chrome launch',
+    );
+    const tab = await browser.newPage({ viewport: { width: 1400, height: 860 } });
+    await tab.goto(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`, { waitUntil: 'domcontentloaded', timeout: 15000 });
+    await tab.waitForFunction(() => window.__explore?.graph?.order > 0 && document.querySelector('#canvas'), null, { timeout: 20000 });
+    renderMs = Date.now() - t0;
     console.log(`OSINT demo load time: ${renderMs} ms`);
     assert.ok(renderMs <= 30000, `load time ${renderMs} ms exceeds 30 seconds`);
   } finally {
-    await app.close();
-    rmSync(dir, { recursive: true, force: true });
+    if (browser) await closeQuietly(() => browser.close());
+    if (app) await closeQuietly(() => app.close());
+    removeDir(dir);
   }
 });
 
-test('Home and Explore expose a Load OSINT demo control', { skip: skipSlow }, async () => {
+test('Home and Explore expose a Load OSINT demo control', { timeout: 30000, skip: skipSlow }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sg-osint-ui-'));
-  const app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
+  let app;
   try {
+    app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
     const home = await (await fetch(`http://127.0.0.1:${app.port}/studio.js`)).text();
     assert.match(home, /Load OSINT demo/);
     const shell = await (await fetch(`http://127.0.0.1:${app.port}/explore/shell.js`)).text();
@@ -120,7 +157,7 @@ test('Home and Explore expose a Load OSINT demo control', { skip: skipSlow }, as
     assert.equal(status.loaded, true);
     assert.ok(status.storyline.steps.length >= 5);
   } finally {
-    await app.close();
-    rmSync(dir, { recursive: true, force: true });
+    if (app) await closeQuietly(() => app.close());
+    removeDir(dir);
   }
 });
