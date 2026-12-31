@@ -23,6 +23,7 @@ import { listObjects, objectModel, readObject } from './objects.js';
 import { actionCatalog, applyAction, listAudit } from './actions.js';
 import { bindMarkings } from './markings.js';
 import { decide, listQueue, proposeSplink } from './review.js';
+import { handleRecordMatch } from './record-match/http.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
@@ -31,7 +32,8 @@ import { createAlertService } from './alerts.js';
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
   const STATIC = { '/': 'public/index.html', '/sdk/streamgraph.js': 'sdk/js/streamgraph.js', '/advanced': 'public/advanced.html', '/advanced.html': 'public/advanced.html', '/app.js': 'public/app.js', '/style.css': 'public/style.css',
-  '/studio.js': 'public/studio.js', '/studio.css': 'public/studio.css', '/auth-bar.js': 'public/auth-bar.js', '/vendor/cytoscape.min.js': 'node_modules/cytoscape/dist/cytoscape.min.js' };
+  '/studio.js': 'public/studio.js', '/studio.css': 'public/studio.css', '/auth-bar.js': 'public/auth-bar.js', '/vendor/cytoscape.min.js': 'node_modules/cytoscape/dist/cytoscape.min.js',
+  '/record-match': 'explore/public/record-match.html', '/explore/record-match': 'explore/public/record-match.html' };
 export const readBody = req => new Promise((r, j) => { const c = []; req.on('data', x => c.push(x)); req.on('end', () => r(Buffer.concat(c))); req.on('error', j); });
 export const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 
@@ -293,6 +295,11 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         const decision = p === '/api/review/accept' ? 'accept' : p === '/api/review/reject' ? 'reject' : 'defer';
         const result = await decide(graph, { ...posted, decision, tboxId: posted.tbox || graph.validation?.tbox, engine: studio.engine, sync: studio.syncout });
         return json(res, 200, result);
+      }
+      if (p.startsWith('/api/record-match')) {
+        const posted = req.method === 'POST' ? await body() : {};
+        const out = await handleRecordMatch(app, graph, req, url, posted);
+        return json(res, out.status, out.body);
       }
       const rulePath = /^\/api\/alerts\/rules\/([^/]+)$/.exec(p);
       if (rulePath && (req.method === 'POST' || req.method === 'DELETE')) {

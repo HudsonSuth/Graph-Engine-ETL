@@ -20,6 +20,7 @@ import { handleExploreModels } from './models-api.js';
 import { handleNlCypher } from './nl-cypher-api.js';
 import { handleNlAsk } from './nl-ask-api.js';
 import { handleLayoutRecommend } from './layout-recommend-api.js';
+import { handleRecordMatch } from '../../src/record-match/http.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -211,6 +212,7 @@ export async function createExplore({ graph = null, studio = null, config = load
       if (p === '/explore/studio') return sendFile(res, join(PUBLIC, 'studio.html'));
       if (p === '/explore' || p === '/explore/') return sendFile(res, join(PUBLIC, 'index.html'));
       if (p === '/explore/bench' || p === '/explore/bench/') return sendFile(res, join(PUBLIC, 'bench.html')); // WebGPU vs WebGL benchmark (synthetic graphs made in the browser)
+      if (p === '/explore/record-match' || p === '/explore/record-match/') return sendFile(res, join(PUBLIC, 'record-match.html'));
       if (p === '/api/explore/bench/webgpu' && req.method === 'POST') { // store a benchmark result as perf/webgpu-bench-<timestamp>.json (no graph data involved)
         const b = await body(), problems = validateBenchResult(b);
         if (problems.length) return json(res, 400, { error: 'not a valid benchmark result', problems: problems.slice(0, 20) });
@@ -344,6 +346,12 @@ export async function createExplore({ graph = null, studio = null, config = load
       }
       if (p === '/api/explore/layout-recommend' && req.method === 'POST') {
         const out = await handleLayoutRecommend(ex, await body());
+        return json(res, out.status, out.body);
+      }
+      if (p.startsWith('/api/record-match')) {
+        const graph = ex.app?.graph || ex.graph;
+        const host = ex.app || ex;
+        const out = await handleRecordMatch(host, graph, req, url, req.method === 'POST' ? await body() : {});
         return json(res, out.status, out.body);
       }
       if (p.startsWith('/api/explore/x/')) return await ex.extra.handle(req, res, url, body);
