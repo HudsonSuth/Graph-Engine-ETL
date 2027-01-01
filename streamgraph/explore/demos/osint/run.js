@@ -33,7 +33,17 @@ export async function startOsintDemo({ port = Number(process.env.PORT || 8080), 
   const b = `http://127.0.0.1:${app.port}`;
   const urls = { explore: `${b}${OSINT_EXPLORE_PATH}`, home: `${b}/`, mcp: `${b}/mcp` };
   log?.(`Explore: ${urls.explore}\nHome: ${urls.home}`);
-  return { ...app, urls };
+  const close = app.close.bind(app);
+  return {
+    ...app,
+    urls,
+    close: async () => {
+      await close();
+      try { app.sg.app.graph?.close?.(); } catch { /* already closed */ }
+      try { app.sg.studio?.policy?.g?.close?.(); } catch { /* already closed */ }
+      try { app.ex?.history?.close?.(); } catch { /* already closed */ }
+    },
+  };
 }
 
 if (process.argv[1]?.endsWith('run.js')) await startOsintDemo();

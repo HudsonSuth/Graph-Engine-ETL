@@ -11,7 +11,12 @@ import { OSINT_DIR, buildOsintGraph } from './graph.js';
 export const OSINT_EXPLORE_PATH = '/explore?view=osint-opening&style=/explore/osint-style.json';
 
 export function publishOsintStyle() {
-  copyFileSync(join(OSINT_DIR, 'style.json'), join(OSINT_DIR, '../../public/osint-style.json'));
+  const src = join(OSINT_DIR, 'style.json');
+  const dest = join(OSINT_DIR, '../../public/osint-style.json');
+  try {
+    if (readFileSync(dest, 'utf8') === readFileSync(src, 'utf8')) return;
+  } catch { /* first publish */ }
+  copyFileSync(src, dest);
 }
 
 const MATCH_MAPPINGS = {
@@ -29,6 +34,10 @@ export async function loadOsintDemo({ graph, app, ex, log = () => {} } = {}) {
   if (!graph) throw new Error('graph is required');
   publishOsintStyle();
   const built = buildOsintGraph();
+  // Pause the live adapter so a bulk load is one snapshot, not one drain per row.
+  // Per-row drains were fast on Linux and stalled the Windows CI runner.
+  const adapter = ex?.adapter;
+  adapter?.stop();
   graph.clear();
   for (const n of built.nodes) graph.upsertNode(n.id, n.label, n.key, n.props);
   for (const e of built.links) graph.upsertEdge(e.type, e.from, e.to, e.props);
@@ -64,7 +73,12 @@ export async function loadOsintDemo({ graph, app, ex, log = () => {} } = {}) {
     try { ex.views.importBundle(JSON.parse(readFileSync(join(OSINT_DIR, 'views.json'), 'utf8')), { seed: true, origin: 'seed' }); }
     catch (e) { log?.(`[osint-demo] saved views: ${e.message}`); }
   }
-  if (ex?.adapter?.flush) await ex.adapter.flush();
+  if (adapter) {
+    adapter.start();
+    await adapter.flush();
+  } else if (ex?.adapter?.flush) {
+    await ex.adapter.flush();
+  }
 
   const counts = graph.counts();
   log?.(`[osint-demo] ${counts.nodes} nodes, ${counts.edges} links, review queue ${app?.osintDemo?.review ?? 0}`);

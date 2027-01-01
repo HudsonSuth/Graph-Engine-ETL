@@ -38,10 +38,10 @@ async function closeQuietly(fn, ms = 8000) {
   catch { /* Windows can leave a handle open; cleanup still retries the temp dir */ }
 }
 
-function removeDir(dir) {
+async function removeDir(dir) {
   for (let i = 0; i < 10; i++) {
     try { rmSync(dir, { recursive: true, force: true }); return; }
-    catch { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200); }
+    catch { await new Promise(r => setTimeout(r, 200)); }
   }
 }
 
@@ -106,6 +106,7 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
   let app, browser;
   try {
     app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
+    console.log(`OSINT demo server ready: ${Date.now() - t0} ms`);
     const base = `http://127.0.0.1:${app.port}`;
     const page = await fetch(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`);
     assert.equal(page.status, 200);
@@ -138,11 +139,11 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
   } finally {
     if (browser) await closeQuietly(() => browser.close());
     if (app) await closeQuietly(() => app.close());
-    removeDir(dir);
+    await removeDir(dir);
   }
 });
 
-test('Home and Explore expose a Load OSINT demo control', { timeout: 30000, skip: skipSlow }, async () => {
+test('Home and Explore expose a Load OSINT demo control', { timeout: 60000, skip: skipSlow }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sg-osint-ui-'));
   let app;
   try {
@@ -158,6 +159,6 @@ test('Home and Explore expose a Load OSINT demo control', { timeout: 30000, skip
     assert.ok(status.storyline.steps.length >= 5);
   } finally {
     if (app) await closeQuietly(() => app.close());
-    removeDir(dir);
+    await removeDir(dir);
   }
 });
