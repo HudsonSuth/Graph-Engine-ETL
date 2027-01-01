@@ -9,6 +9,7 @@ import { schemaForPrompt, schemaFromVisibleGraph } from './ask-schema.js';
 import { parsePlanText, planIsLowConfidence, validatePlan } from './ask-plan.js';
 import { compilePlan } from './ask-compile.js';
 import { callOllamaPlan } from './ask-ollama.js';
+import { runPatternQuery, buildAccess } from '../../../src/pattern-query/index.js';
 
 function subjectOf(ex) {
   const store = als.getStore();
@@ -131,6 +132,110 @@ async function executeCompiled(ex, plan, compiled, graph) {
   return { understood: false, answer: 'Sorry, I could not answer that.', ids: [], nodeIds: [], linkIds: [] };
 }
 
+function exploreNodeId(id) {
+  const s = String(id || '');
+  return s.startsWith('sg:') ? s : `sg:node:${s}`;
+}
+
+async function patternAccess(ex) {
+  const graph = ex.app?.graph;
+  if (!graph) return null;
+  return buildAccess({
+    engine: ex.studio?.engine || null,
+    subject: subjectOf(ex),
+    graph,
+    markings: graph.markings,
+    action: 'query',
+    env: { via: 'ui' },
+    datasetRoles: ex.studio?.datasetRoles || null,
+  });
+}
+
+async function itemsFromPattern(ex, ran) {
+  const ids = [];
+  for (const n of ran.nodes || []) ids.push(exploreNodeId(n.id));
+  for (const e of ran.edges || []) ids.push(`sg:link:${e.id}`);
+  const live = ids.map(id => ex.service.live(id) || ex.service.live(ex.service.resolveId?.(id))).filter(Boolean);
+  const views = live.map(it => ex.service.view(it, ex.config.principal)).filter(Boolean);
+  return ex.guard(views, ex.config.uiActAs || null);
+}
+
+async function runCypherSubset(ex, plan, compiled, graph) {
+  const store = ex.app?.graph;
+  if (!store || !compiled?.cypher || compiled.dialect !== 'cypher-subset') return null;
+  if (compiled.engine === 'analytics') return null;
+  let cypher = compiled.cypher;
+  const params = { ...(compiled.params || {}) };
+  if (askLocalWrong()) cypher = cypher.replace(/\sWHERE\s[\s\S]*?(?=\sRETURN\s)/i, ' ');
+  const access = await patternAccess(ex);
+  const ran = await runPatternQuery(store, cypher, {
+    params,
+    access: access || undefined,
+    maxRows: plan.intent === 'count' ? 1 : Math.min(200, plan.limit || 50),
+    timeoutMs: 3000,
+  });
+  const vis = await itemsFromPattern(ex, ran);
+  const nodeIds = vis.filter(i => i.kind === 'node').map(i => i.id);
+  const linkIds = vis.filter(i => i.kind === 'link').map(i => i.id);
+  if (plan.intent === 'count') {
+    const n = Number(ran.rows?.[0]?.n ?? nodeIds.length);
+    const type = compiled.type || plan.nodeTypes[0] || 'item';
+    return {
+      understood: true, ids: nodeIds, nodeIds, linkIds, items: vis, rows: ran.rows,
+      answer: `${n}${ran.truncated ? '+' : ''} ${type}${n === 1 ? '' : 's'}.`,
+      warnings: ran.warnings, cost: ran.cost, backend: 'cypher-subset',
+    };
+  }
+  if (compiled.engine === 'path') {
+    const a = await findByName(compiled.path.from, graph);
+    const c = await findByName(compiled.path.to, graph);
+    if (!a || !c) {
+      const missing = !a ? compiled.path.from : compiled.path.to;
+      return { understood: true, answer: `I couldn't find "${missing}".`, ids: [], nodeIds: [], linkIds: [], missing: true, backend: 'cypher-subset' };
+    }
+    if (!ran.rowCount) {
+      return { understood: true, ids: [], nodeIds: [], linkIds: [], answer: `No connection within ${compiled.path.hops} steps between ${a.label} and ${c.label}.`, backend: 'cypher-subset' };
+    }
+    const hops = Math.max(1, Math.min(8, Number(compiled.path.hops) || 6));
+    const path = await ex.core.findPaths(
+      ex.service,
+      { fromId: a.id, toId: c.id, mode: 'shortest', maxHops: hops, linkTypes: compiled.path.linkTypes?.length ? compiled.path.linkTypes : undefined },
+      items => ex.guard(items, ex.config.uiActAs || null),
+      ex.config.principal,
+    );
+    const ids = (path.items || []).map(i => i.id);
+    return {
+      understood: true, ids, nodeIds: ids.filter(id => graph.nodes.some(n => n.id === id)), linkIds: ids.filter(id => !graph.nodes.some(n => n.id === id)),
+      items: path.items || [],
+      answer: path.found ? `${a.label} and ${c.label} are connected in ${path.paths?.[0]?.hops ?? path.shortest?.hops ?? path.paths?.[0]?.linkIds?.length ?? '?'} step(s).` : `No connection within ${hops} steps between ${a.label} and ${c.label}.`,
+      backend: 'cypher-subset',
+    };
+  }
+  if (compiled.engine === 'neighbours') {
+    const s = await findByName(compiled.name, graph);
+    if (!s) return { understood: true, answer: `I couldn't find "${compiled.name}".`, ids: [], nodeIds: [], linkIds: [], missing: true, backend: 'cypher-subset' };
+    const ids = [...new Set([s.id, ...nodeIds])];
+    return {
+      understood: true, ids, nodeIds: ids, linkIds,
+      answer: `${s.label} is directly connected to ${Math.max(0, ids.length - 1)} thing${ids.length === 2 ? '' : 's'}.`,
+      backend: 'cypher-subset',
+    };
+  }
+  const type = compiled.type || plan.nodeTypes[0] || 'item';
+  return {
+    understood: true,
+    ids: nodeIds,
+    nodeIds,
+    linkIds,
+    items: vis,
+    rows: ran.rows,
+    answer: `${ran.rowCount} ${type}${ran.rowCount === 1 ? '' : 's'} found.`,
+    warnings: ran.warnings,
+    cost: ran.cost,
+    backend: 'cypher-subset',
+  };
+}
+
 async function runKuzu(ex, compiled, graph) {
   const kuzu = ex.app?.kuzu || ex.kuzu;
   if (!kuzu?.query || !compiled.cypher || compiled.dialect !== 'kuzu') return null;
@@ -183,9 +288,25 @@ export async function executeValidatedPlan(ex, plan, graph, { dialect } = {}) {
   if (!checked.ok && !askLocalWrong()) return { ok: false, code: checked.code, error: checked.error };
   const ready = checked.ok ? checked.plan : plan;
   const kuzuOn = !!(ex.app?.kuzu || ex.kuzu);
-  const compiled = compilePlan(ready, schema, { dialect: dialect || (kuzuOn ? 'kuzu' : 'main'), kuzu: kuzuOn });
-  const kuzuOut = kuzuOn ? await runKuzu(ex, compiled, graph) : null;
-  const result = kuzuOut || await executeCompiled(ex, ready, compiled.dialect === 'kuzu' ? compilePlan(ready, schema, { dialect: 'main' }) : compiled, graph);
+  const want = dialect || 'cypher-subset';
+  let compiled = compilePlan(ready, schema, { dialect: want, kuzu: kuzuOn });
+  let result = null;
+  if (compiled.dialect === 'cypher-subset' && compiled.engine !== 'analytics') {
+    try { result = await runCypherSubset(ex, ready, compiled, graph); }
+    catch { result = null; }
+  }
+  if (!result && compiled.engine === 'analytics') {
+    result = await executeCompiled(ex, ready, compiled, graph);
+  }
+  if (!result && kuzuOn) {
+    const kuzuCompiled = compilePlan(ready, schema, { dialect: 'kuzu', kuzu: true });
+    result = await runKuzu(ex, kuzuCompiled, graph);
+    if (result) compiled = kuzuCompiled;
+  }
+  if (!result) {
+    compiled = compilePlan(ready, schema, { dialect: 'main' });
+    result = await executeCompiled(ex, ready, compiled, graph);
+  }
   return {
     ok: true,
     plan: ready,

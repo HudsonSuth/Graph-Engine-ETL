@@ -80,7 +80,7 @@ test('plan validation rejects malformed plans, write intents, and unknown types'
 });
 
 test('compiler maps a validated plan onto the main query, path, and analytics engines', () => {
-  const count = compilePlan(validatePlan({ intent: 'count', nodeTypes: ['Customer'], confidence: 0.9 }, schema).plan, schema);
+  const count = compilePlan(validatePlan({ intent: 'count', nodeTypes: ['Customer'], confidence: 0.9 }, schema).plan, schema, { dialect: 'main' });
   assert.equal(count.engine, 'query');
   assert.match(count.cypher, /MATCH \(a:Customer\)/);
   assert.match(count.cypher, /LIMIT 50/);
@@ -89,7 +89,7 @@ test('compiler maps a validated plan onto the main query, path, and analytics en
     intent: 'query', nodeTypes: ['Customer'],
     filters: [{ nodeType: 'Customer', field: 'city', op: 'eq', value: 'Boston' }],
     confidence: 0.9,
-  }, schema).plan, schema);
+  }, schema).plan, schema, { dialect: 'main' });
   assert.equal(filtered.queries[0].a.where[0].op, '=');
   assert.equal(filtered.queries[0].a.where[0].value, 'Boston');
 
@@ -97,7 +97,7 @@ test('compiler maps a validated plan onto the main query, path, and analytics en
     intent: 'query', nodeTypes: ['Product'],
     filters: [{ nodeType: 'Product', field: 'price', op: 'range', gte: 50, lte: 100 }],
     confidence: 0.9,
-  }, schema).plan, schema);
+  }, schema).plan, schema, { dialect: 'main' });
   assert.deepEqual(range.queries[0].a.where.map(w => w.op).sort(), ['<=', '>=']);
 
   const either = compilePlan(validatePlan({
@@ -107,25 +107,51 @@ test('compiler maps a validated plan onto the main query, path, and analytics en
       { field: 'city', op: 'eq', value: 'Austin' },
     ] }],
     confidence: 0.9,
-  }, schema).plan, schema);
+  }, schema).plan, schema, { dialect: 'main' });
   assert.equal(either.engine, 'query-union');
   assert.equal(either.queries.length, 2);
 
   const path = compilePlan(validatePlan({
     intent: 'path', path: { from: 'Ada Park', to: 'Trail Shoe', hops: 4 }, confidence: 0.9,
-  }, schema).plan, schema);
+  }, schema).plan, schema, { dialect: 'main' });
   assert.equal(path.engine, 'path');
   assert.equal(path.path.hops, 4);
 
   const analytics = compilePlan(validatePlan({
     intent: 'analytics', analytics: { op: 'betweenness', n: 5 }, confidence: 0.9,
-  }, schema).plan, schema);
+  }, schema).plan, schema, { dialect: 'main' });
   assert.equal(analytics.engine, 'analytics');
   assert.equal(analytics.analyticsPlan.metric, 'betweenness');
+});
 
-  const hook = compileCypherSubset(count, schema);
-  assert.equal(hook.ready, false);
-  assert.match(hook.todo, /PR #133/);
+test('Cypher-subset adapter compiles OR, ranges, and variable-length paths', () => {
+  const either = compileCypherSubset(validatePlan({
+    intent: 'query', nodeTypes: ['Customer'],
+    filters: [{ or: [
+      { field: 'city', op: 'eq', value: 'Boston' },
+      { field: 'city', op: 'eq', value: 'Austin' },
+    ] }],
+    confidence: 0.9, limit: 20,
+  }, schema).plan, schema);
+  assert.equal(either.ready, true);
+  assert.equal(either.dialect, 'cypher-subset');
+  assert.match(either.cypher, / OR /);
+  assert.match(either.cypher, /\$p0/);
+  assert.equal(either.params.p0, 'Boston');
+
+  const range = compileCypherSubset(validatePlan({
+    intent: 'query', nodeTypes: ['Product'],
+    filters: [{ nodeType: 'Product', field: 'price', op: 'range', gte: 50, lte: 100 }],
+    confidence: 0.9,
+  }, schema).plan, schema);
+  assert.match(range.cypher, />= \$p0/);
+  assert.match(range.cypher, /<= \$p1/);
+
+  const path = compileCypherSubset(validatePlan({
+    intent: 'path', path: { from: 'Ada Park', to: 'Trail Shoe', hops: 4 }, confidence: 0.9,
+  }, schema).plan, schema);
+  assert.match(path.cypher, /\*1\.\.4/);
+  assert.equal(path.params.from, 'Ada Park');
 });
 
 async function withAskApp(fn, env = {}) {
@@ -158,6 +184,13 @@ async function withAskApp(fn, env = {}) {
       await call('POST', '/api/studio/access/field', { entity: e, field: f, sensitivity: s });
     }
     await call('POST', '/api/studio/access/rule', { rule: { name: 'Analysts cannot see secrets', effect: 'deny', subjects: { roles: ['analyst'] }, actions: ['*'], resources: { entities: ['Secret'] } } });
+    for (let i = 0; i < 40; i++) {
+      const cfg = await call('GET', '/api/explore/core/config');
+      if ((cfg.body?.counts?.nodes || 0) >= 5) break;
+      app.ex?.adapter?.snapshot?.();
+      await app.ex?.adapter?.flush?.();
+      await new Promise(r => setTimeout(r, 40));
+    }
     await fn({ app, call, g });
   } finally {
     await app.close();
@@ -184,6 +217,7 @@ test('local mode uses a mock Ollama plan, shows the query, and stays read-only',
       assert.match(counted.body.answer, /2 Customers/);
       assert.equal(counted.body.plan.intent, 'count');
       assert.match(counted.body.query, /Customer/);
+      assert.equal(counted.body.compiled?.dialect, 'cypher-subset');
 
       const named = await call('POST', '/api/explore/nl-ask', { question: 'customers named Ada Park', mode: 'local' });
       assert.equal(named.body.plan.filters[0].value, 'Ada Park');
@@ -193,6 +227,7 @@ test('local mode uses a mock Ollama plan, shows the query, and stays read-only',
 
       const either = await call('POST', '/api/explore/nl-ask', { question: 'customers named Ada Park or Bob Stone', mode: 'local' });
       assert.match(either.body.answer, /2 Customers/);
+      assert.match(either.body.query, / OR /);
 
       const range = await call('POST', '/api/explore/nl-ask', { question: 'products priced from 50 to 100', mode: 'local' });
       assert.match(range.body.answer, /1 Product/);
@@ -260,9 +295,9 @@ test('auto falls back when Ollama times out or is down', async () => {
   try {
     await withAskApp(async ({ call }) => {
       const timed = await call('POST', '/api/explore/nl-ask', { question: 'how many customers', mode: 'auto' });
-      assert.equal(timed.body.fallback.code, 'timeout');
+      assert.equal(timed.body.fallback?.code, 'timeout', timed.text);
       assert.match(timed.body.answer, /2 Customers/);
-    }, { OLLAMA_URL: slow.url, ASK_LOCAL_TIMEOUT_MS: '200' });
+    }, { OLLAMA_URL: slow.url, ASK_LOCAL_TIMEOUT_MS: '250' });
   } finally {
     await slow.close();
   }
@@ -290,6 +325,30 @@ test('local Ask hides nodes the viewer may not see', async () => {
       assert.equal(secret.body.understood, false);
       assert.ok(!secret.text.includes('zz-top-secret') && !secret.text.includes('Project X'));
     }, { OLLAMA_URL: ollama.url });
+  } finally {
+    await ollama.close();
+  }
+});
+
+test('local Ask enforces dataset roles and markings', async () => {
+  const ollama = await mockAskOllama();
+  try {
+    await withAskApp(async ({ app, call, g }) => {
+      g.upsertNode('Customer:c1', 'Customer', 'c1', { name: 'Ada Park', city: 'Boston', email: 'ada-secret@example.com', marking: 'PII', _src_shop: 'true' });
+      await call('POST', '/api/studio/access/user', { id: 'lee', name: 'Lee', role: 'analyst', clearance: 0 });
+      await call('POST', '/api/studio/access/field', { entity: 'Customer', field: 'email', sensitivity: 'high' });
+
+      const denied = await call('POST', '/api/explore/nl-ask', { question: 'how many customers', mode: 'local' }, 'lee');
+      assert.equal(denied.code, 200, denied.text);
+      assert.ok(!denied.text.includes('Ada Park') && !denied.text.includes('ada-secret@example.com'));
+      assert.match(denied.body.answer, /0 Customers|could not|Unknown|denied|not allow/i);
+
+      await call('POST', '/api/studio/access/datasets', { userId: 'lee', dataset: 'shop', role: 'viewer' });
+      const allowed = await call('POST', '/api/explore/nl-ask', { question: 'customers named Ada Park', mode: 'local' }, 'lee');
+      assert.equal(allowed.code, 200, allowed.text);
+      assert.ok(!allowed.text.includes('ada-secret@example.com'));
+      assert.ok(app.sg.studio.datasetRoles.allows({ id: 'lee' }, 'shop', 'viewer'));
+    }, { OLLAMA_URL: ollama.url, STREAMGRAPH_CLEARANCE: 'PUBLIC' });
   } finally {
     await ollama.close();
   }

@@ -1,10 +1,8 @@
-// Compile a validated Ask plan onto the engine that exists on main:
-// the pattern-query builder, Analyze analytics, and path finding.
+// Compile a validated Ask plan.
+// Default path: the Cypher subset on main (src/pattern-query), including OR, ranges,
+// and variable-length paths. The older query-builder compiler stays as the fallback.
 // Kùzu Cypher is emitted only when that mirror is enabled.
-//
-// TODO(PR #133): once the richer Cypher subset merges, compilePlan(..., { dialect: 'cypher-subset' })
-// should emit MATCH/WHERE with OR, ranges, and variable-length paths. This branch must not import
-// that PR's code. compileCypherSubset() is the adapter hook.
+// Raw model text is never compiled or executed.
 
 const QUERY_OP = {
   eq: '=', neq: '<>', contains: 'CONTAINS', starts_with: 'STARTS WITH',
@@ -132,21 +130,100 @@ function kuzuCypher(plan) {
   return null;
 }
 
+function subsetLabels(types) {
+  const names = (types || []).filter(Boolean).map(ident);
+  return names.length ? `:${names.join('|')}` : '';
+}
+
+function subsetRel(linkTypes, hops = null) {
+  const types = (linkTypes || []).filter(Boolean).map(ident);
+  const typeTxt = types.length ? `:${types.join('|')}` : '';
+  const hopTxt = hops ? `*1..${Math.max(1, Math.min(8, Number(hops) || 6))}` : '';
+  return `-[r${typeTxt}${hopTxt}]-`;
+}
+
+function subsetLeaf(alias, filter, params, bag) {
+  const field = ident(filter.field);
+  if (filter.op === 'exists') return `${alias}.${field} IS NOT NULL`;
+  if (filter.op === 'range') {
+    const parts = [];
+    for (const [key, op] of [['gte', '>='], ['gt', '>'], ['lte', '<='], ['lt', '<']]) {
+      if (filter[key] == null) continue;
+      const name = `p${bag.n++}`;
+      params[name] = filter[key];
+      parts.push(`${alias}.${field} ${op} $${name}`);
+    }
+    return parts.join(' AND ');
+  }
+  const name = `p${bag.n++}`;
+  params[name] = filter.value;
+  const op = QUERY_OP[filter.op] || '=';
+  return `${alias}.${field} ${op} $${name}`;
+}
+
+function subsetFilter(filter, plan, params, bag) {
+  if (filter.or) return `(${filter.or.map(f => subsetFilter(f, plan, params, bag)).join(' OR ')})`;
+  const alias = filter.nodeType && plan.linkTypes?.length && plan.nodeTypes?.[0] && filter.nodeType !== plan.nodeTypes[0] ? 'b' : 'a';
+  return subsetLeaf(alias, filter, params, bag);
+}
+
+function subsetWhere(plan, params) {
+  const bag = { n: 0 };
+  const parts = (plan.filters || []).map(f => subsetFilter(f, plan, params, bag)).filter(Boolean);
+  return parts.length ? ` WHERE ${parts.join(' AND ')}` : '';
+}
+
 /**
- * Adapter hook for the Cypher subset from PR #133.
- * TODO(PR #133): implement this against src/pattern-query once that PR is on main.
+ * Compile a validated plan to the Cypher subset in src/pattern-query.
+ * Analytics that need Analyze (betweenness, communities, …) stay on that engine.
  */
 export function compileCypherSubset(plan, schema) {
+  const params = Object.create(null);
+  if (plan.intent === 'analytics' && plan.analytics?.op !== 'paths') {
+    return {
+      dialect: 'cypher-subset',
+      ready: true,
+      engine: 'analytics',
+      analyticsPlan: analyticsPlan(plan),
+      cypher: null,
+      params,
+      queryText: JSON.stringify(plan.analytics),
+    };
+  }
+  if (plan.intent === 'path' || plan.analytics?.op === 'paths') {
+    const hops = plan.path?.hops || 6;
+    params.from = plan.path.from;
+    params.to = plan.path.to;
+    const cypher = `MATCH (a)${subsetRel(plan.linkTypes, hops)}(b) WHERE (a.name = $from OR a.key = $from) AND (b.name = $to OR b.key = $to) RETURN a, b LIMIT ${Math.min(20, plan.limit || 20)}`;
+    return { dialect: 'cypher-subset', ready: true, engine: 'path', path: { from: plan.path.from, to: plan.path.to, hops, linkTypes: plan.linkTypes || [] }, cypher, params, queryText: cypher };
+  }
+  if (plan.intent === 'neighbours') {
+    params.name = plan.name;
+    const cypher = `MATCH (a)${subsetRel(plan.linkTypes)}(b) WHERE a.name = $name OR a.key = $name RETURN a, r, b LIMIT ${Math.min(200, plan.limit || 50)}`;
+    return { dialect: 'cypher-subset', ready: true, engine: 'neighbours', name: plan.name, cypher, params, queryText: cypher };
+  }
+  const labels = subsetLabels(plan.nodeTypes);
+  const match = plan.linkTypes?.length
+    ? `MATCH (a${labels})${subsetRel(plan.linkTypes)}(b)`
+    : `MATCH (a${labels})`;
+  const where = subsetWhere(plan, params);
+  const limit = plan.intent === 'count' ? '' : ` LIMIT ${Math.min(200, plan.limit || 50)}`;
+  const ret = plan.intent === 'count' ? ' RETURN count(a) AS n' : (plan.linkTypes?.length ? ' RETURN a, r, b' : ' RETURN a');
+  const cypher = `${match}${where}${ret}${limit}`;
   return {
     dialect: 'cypher-subset',
-    ready: false,
-    todo: 'Emit the PR #133 Cypher subset (OR, ranges, variable-length paths) after that change lands on main.',
-    plan,
+    ready: true,
+    engine: 'cypher-subset',
+    kind: plan.intent,
+    type: plan.nodeTypes[0] || null,
+    cypher,
+    params,
+    queryText: cypher,
     schema: schema ? { nodeTypes: schema.nodeTypes, linkTypes: schema.linkTypes } : null,
   };
 }
 
-export function compilePlan(plan, schema, { dialect = 'main', kuzu = false } = {}) {
+export function compilePlan(plan, schema, { dialect = 'cypher-subset', kuzu = false } = {}) {
   if (dialect === 'cypher-subset') return compileCypherSubset(plan, schema);
   const useKuzu = dialect === 'kuzu' || (kuzu && dialect === 'main');
   if (plan.intent === 'analytics' && plan.analytics?.op !== 'paths') {

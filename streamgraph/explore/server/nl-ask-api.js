@@ -37,7 +37,10 @@ async function visibleGraph(ex, { ids = null } = {}) {
     labels[guarded.id] = guarded.label;
     types.add(guarded.type);
     const f = (fields[guarded.type] ??= new Set());
-    for (const k of Object.keys(guarded.properties || {})) f.add(k);
+    for (const [k, v] of Object.entries(guarded.properties || {})) {
+      if (v === '[hidden]' || v === '[redacted]') continue;
+      f.add(k);
+    }
   }
   const allowed = new Set(nodes.map(n => n.id));
   const links = input.links.filter(l => allowed.has(l.s) && allowed.has(l.t));

@@ -8,6 +8,9 @@ import { startCombined } from '../../explore/combined.js';
 import { loadConfig } from '../../explore/server/app.js';
 import { startFiboDemo } from '../../explore/demos/fibo/run.js';
 import { ollamaConfig } from '../../explore/server/nl/ask-mode.js';
+import { enableDemoLocal } from '../../src/demo-local.js';
+
+enableDemoLocal();
 
 const questions = JSON.parse(readFileSync(new URL('./questions.json', import.meta.url), 'utf8'));
 const cfg = ollamaConfig();

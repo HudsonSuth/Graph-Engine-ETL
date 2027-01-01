@@ -49,9 +49,9 @@ Cloud model hosts are refused. No API key is read.
 - The prompt contains only the live schema: node types, property names, and link types the viewer may see. Record values from restricted records are not included.
 - The question is wrapped as untrusted data.
 - The model must return a strict JSON plan (`intent`, types, filters with OR and ranges, path hops, analytics op, limit, confidence).
-- The plan is validated, then compiled to the existing query, path, and Analyze engines. Kùzu Cypher is used only when that mirror is enabled.
-- A compiler adapter is ready for the Cypher subset in PR #133. This change does not depend on that PR.
-- Access rules, markings, and dataset roles (when present) still filter results. Ask stays read-only. Cost warnings and timeouts still apply.
+- The plan is validated, then compiled to the Cypher subset in `src/pattern-query` (OR, ranges, variable-length paths) and run through that engine. Access rules, markings, and per-dataset roles apply during the match.
+- If that engine cannot run the plan, Ask falls back to the older query builder, path finder, and Analyze engines. Kùzu Cypher is used only when that mirror is enabled.
+- Ask stays read-only. Cost warnings and timeouts still apply.
 
 ## Tests and eval
 
