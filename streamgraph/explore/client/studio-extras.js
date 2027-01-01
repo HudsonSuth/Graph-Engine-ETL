@@ -120,7 +120,7 @@ async function renderQuery() {
     <label class="small">Most results <input type="number" id="x-q-limit" value="${qState.limit}" min="1" max="5000"></label></div>
     ${qState.rel ? side('b', qState.b) : ''}
     <div class="drow"><button class="primary" id="x-q-run">Run</button><button id="x-q-add2" disabled>Add results to graph</button><span id="x-q-msg" class="muted small" role="status"></span></div>
-    <label class="small">Cypher (you can edit it and press Run Cypher)</label><textarea class="cypher" id="x-q-cy" spellcheck="false"></textarea><div class="drow"><button id="x-q-runcy">Run Cypher</button><button id="x-q-copy">Copy Cypher</button></div><div id="x-q-out"></div>`;
+    <label class="small">Cypher (you can edit it and press Run Cypher). MATCH, WHERE with AND/OR, RETURN, ORDER BY, SKIP, LIMIT and $parameters are supported. See docs/pattern-queries.md.</label><textarea class="cypher" id="x-q-cy" spellcheck="false"></textarea><div class="drow"><button id="x-q-runcy">Run Cypher</button><button id="x-q-copy">Copy Cypher</button></div><div id="x-q-out"></div>`;
   if (qState.rel) $('#x-q-dir').value = qState.rel.dir;
   const sideOf = el => qState[el.dataset.s];
   const re = () => renderQuery();
@@ -138,12 +138,24 @@ async function renderQuery() {
   const payload = () => ({ a: { type: qState.a.type || null, where: qState.a.where }, rel: qState.rel ? { type: qState.rel.type || null, dir: qState.rel.dir } : null, b: qState.rel ? { type: qState.b.type || null, where: qState.b.where } : null, limit: qState.limit });
   async function showCy() { try { $('#x-q-cy').value = (await api('/api/explore/x/cypher', { query: payload() })).cypher; } catch {} }
   let lastItems = [];
+  const cell = (v) => {
+    if (v == null) return '';
+    if (typeof v !== 'object') return esc(v);
+    if (v.kind === 'link' || v.type && !v.label) return esc(v.type);
+    if (v.kind === 'node' || v.label) return `${esc(v.type || v.label)} <b>${esc(v.label && v.kind ? v.label : (v.props?.name || v.key || v.label))}</b>`;
+    return esc(JSON.stringify(v));
+  };
+  const rowId = (row) => { for (const v of Object.values(row || {})) { if (v?.kind === 'node' && v.id) return v.id; if (v?.id && v.label && !v.type) return 'sg:node:' + v.id; } return ''; };
   const show = r => {
-    lastItems = []; for (const row of r.rows) for (const k of ['a', 'r', 'b']) if (row[k]) lastItems.push(row[k]);
-    $('#x-q-cy').value = r.cypher; note('#x-q-msg', `${r.count}${r.truncated ? '+' : ''} result${r.count === 1 ? '' : 's'}.`); say($('#x-q-msg').textContent);
-    $('#x-q-out').innerHTML = `<table><thead><tr>${r.columns.map(c => `<th>${c === 'a' ? 'Found' : c === 'r' ? 'Link' : 'Connected to'}</th>`).join('')}</tr></thead><tbody>${r.rows.slice(0, 500).map(row => `<tr data-id="${esc(row.a.id)}">${r.columns.map(c => `<td>${c === 'r' ? esc(row.r.type) : `${esc(row[c].type)} <b>${esc(row[c].label)}</b>`}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    lastItems = [];
+    if (r.nodes || r.edges) lastItems.push(...(r.nodes || []), ...(r.edges || []));
+    else for (const row of r.rows) for (const v of Object.values(row)) if (v && typeof v === 'object') lastItems.push(v);
+    $('#x-q-cy').value = r.cypher; note('#x-q-msg', `${r.count}${r.truncated ? '+' : ''} result${r.count === 1 ? '' : 's'}.${r.warnings?.length ? ' ' + r.warnings[0] : ''}`); say($('#x-q-msg').textContent);
+    const cols = r.columns || ['a', 'r', 'b'].filter(c => r.rows[0]?.[c]);
+    $('#x-q-out').innerHTML = `<table><thead><tr>${cols.map(c => `<th>${esc(c === 'a' ? 'Found' : c === 'r' ? 'Link' : c === 'b' ? 'Connected to' : c)}</th>`).join('')}</tr></thead><tbody>${r.rows.slice(0, 500).map(row => `<tr data-id="${esc(rowId(row))}">${cols.map(c => `<td>${cell(row[c])}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
     $('#x-q-add2').disabled = !lastItems.length;
-    for (const tr of $('#x-q-out').querySelectorAll('tr[data-id]')) tr.onclick = () => { if (!graph.hasNode(tr.dataset.id)) X.addItems(lastItems); X.select(tr.dataset.id); X.fitCamera?.([tr.dataset.id]); };
+    if (lastItems.length) { X.addItems(lastItems); const ids = lastItems.filter(i => i.kind === 'node' || (i.id && i.label && !i.type)).map(i => i.kind === 'node' ? i.id : 'sg:node:' + i.id); selectMany(ids.filter(id => graph.hasNode(id))); X.fitCamera?.(ids.filter(id => graph.hasNode(id))); }
+    for (const tr of $('#x-q-out').querySelectorAll('tr[data-id]')) tr.onclick = () => { if (!tr.dataset.id) return; if (!graph.hasNode(tr.dataset.id)) X.addItems(lastItems); X.select(tr.dataset.id); X.fitCamera?.([tr.dataset.id]); };
   };
   $('#x-q-run').onclick = async () => { try { show(await api('/api/explore/x/query', { query: payload() })); } catch (e) { note('#x-q-msg', e.message, true); } };
   $('#x-q-runcy').onclick = async () => { try { show(await api('/api/explore/x/query', { cypher: $('#x-q-cy').value })); } catch (e) { note('#x-q-msg', e.message, true); } };

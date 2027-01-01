@@ -17,6 +17,7 @@ import { suggestMatches, suggestRelationships, suggestMapping } from './match.js
 import { PolicyStore } from '../abac/policy.js';
 import { AbacEngine, ACTIONS, MASK } from '../abac/engine.js';
 import { viewGraph, viewRows } from '../abac/guard.js';
+import { isCypherRequest, runQueryBody, buildAccess } from '../pattern-query/index.js';
 import { canSeeMark, guardExport, guardExportRows, policyFor } from '../markings.js';
 import { answerQuestion, applyAppAction, groundRows, listTypes, mapPoints, objectView, reviewDecision, reviewQueue, searchObjects, sessionView } from '../apps.js';
 import { SyncOut } from '../syncout/index.js';
@@ -683,7 +684,27 @@ export async function createStudio({ app, dataDir, auth = null }) {
       try {
         const who = await whoIs(req), env = { via: 'api' };
         if (p === '/api/graph') { const view = overlayStore(app.graph, url.searchParams.get('draft'), { view: url.searchParams.get('view') || 'draft' }); const scoped = filterGraph(who, view.nodes(), view.edges(), 'viewer'); const v = await viewGraph(engine, who.subject, 'read', scoped.nodes, scoped.edges, env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden + (view.nodes().length - scoped.nodes.length), draft: url.searchParams.get('draft') || null }); return true; }
-        if (p === '/api/query' && req.method === 'POST') { const { readBody } = await import('../app.js'); const x = await readBody(req); const { pattern, limit, where } = x.length ? JSON.parse(x) : {}; const rows = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles))); const v = await viewRows(engine, who.subject, 'query', rows, env); send(200, { rows: v.rows, hidden: v.hidden }); return true; }
+        if (p === '/api/query' && req.method === 'POST') {
+          const { readBody } = await import('../app.js');
+          const x = await readBody(req);
+          const body = x.length ? JSON.parse(x) : {};
+          try {
+            if (isCypherRequest(body)) {
+              const access = await buildAccess({ engine, subject: who.subject, graph: app.graph, markings: app.graph.markings, action: 'query', env, datasetRoles });
+              const result = await runQueryBody(app.graph, body, { access, engine, subject: who.subject });
+              send(200, result);
+              return true;
+            }
+            const { pattern, limit, where } = body;
+            const rows = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
+            const v = await viewRows(engine, who.subject, 'query', rows, env);
+            send(200, { rows: v.rows, hidden: v.hidden });
+            return true;
+          } catch (e) {
+            send(e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset });
+            return true;
+          }
+        }
         if (p === '/api/export.cypher') {
           const demo = url.searchParams.get('demo') === '1';
           const scoped = filterGraph(who, app.graph.nodes(), app.graph.edges(), 'viewer');

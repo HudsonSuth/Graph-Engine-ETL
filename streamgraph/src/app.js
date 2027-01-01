@@ -29,6 +29,7 @@ import { handleRecordMatch } from './record-match/http.js';
 import { handleDraftApi, overlayStore } from './drafts.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
+import { isCypherRequest, runQueryBody } from './pattern-query/index.js';
 import { HumanMessage } from '@langchain/core/messages';
 import { createAlertService } from './alerts.js';
 
@@ -350,7 +351,15 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         const view = overlayStore(graph, url.searchParams.get('draft'), { view: url.searchParams.get('view') || 'draft' });
         return json(res, 200, { nodes: view.nodes(), edges: view.edges(), version: graph.version, draft: url.searchParams.get('draft') || null });
       }
-      if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
+      if (p === '/api/query') {
+        const b = await body();
+        if (isCypherRequest(b)) {
+          try { return json(res, 200, await runQueryBody(graph, b, { markings: graph.markings })); }
+          catch (e) { return json(res, e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset }); }
+        }
+        const { pattern, limit, where } = b;
+        return json(res, 200, { rows: graph.query(pattern, limit, where) });
+      }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
       if (p === '/api/kuzu' && req.method === 'GET') {
         if (!kuzu) return json(res, 501, { enabled: false, error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });

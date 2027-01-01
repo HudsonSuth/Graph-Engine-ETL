@@ -8,6 +8,8 @@ import { closeSqlite, tuneSqlite } from '../../src/graph.js';
 import { randomUUID } from 'node:crypto';
 import { als } from './access.js';
 import { runQuery, parseCypher, toCypher, normalize } from './query.js';
+import { runPatternQuery, buildAccess } from '../../src/pattern-query/index.js';
+import { mapNode, mapEdge } from './streamgraph-adapter.js';
 import { rulesProvider, summarize } from './nl/rules.js';
 import { toRdf, fromRdf } from './rdf.js';
 import { renderSvg } from './export-svg.js';
@@ -207,6 +209,26 @@ export function studioRoutes(ex) {
     'GET /api/explore/x/meta': async () => meta(),
     'GET /api/explore/x/me': async () => ({ actor: author(), subject: subject()?.id || null, admin: await isAdmin(), previewing: !!(who()?.actor && subject() && who().actor.id !== subject().id), canEdit: (await isAdmin()) || (await Promise.all(meta().types.map(t => decide('write', t)))).some(Boolean) }),
     'POST /api/explore/x/query': async b => {
+      if (b.cypher) {
+        try { parseCypher(b.cypher); }
+        catch {
+          if (!graph) throw fail(400, 'The built-in graph is not available for this query.');
+          const access = await buildAccess({ engine, subject: subject(), graph, markings: graph.markings, action: 'query', env: { via: 'ui' }, datasetRoles: studio?.datasetRoles });
+          const ran = await runPatternQuery(graph, b.cypher, { params: b.params || {}, maxRows: b.limit, timeoutMs: b.timeoutMs, access });
+          const toItem = (v) => {
+            if (!v || typeof v !== 'object') return v;
+            if (v.kind) return v;
+            if (v.label && v.id && !v.type) return mapNode(v.id, v.label, v.key, v.props);
+            if (v.type && v.id) return mapEdge(v.id, v.type, v.props);
+            if (Array.isArray(v)) return v.map(toItem);
+            return v;
+          };
+          const rows = ran.rows.map(row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, toItem(v)])));
+          const nodes = ran.nodes.map(n => mapNode(n.id, n.label, n.key, n.props));
+          const edges = ran.edges.map(e => mapEdge(e.id, e.type, e.props)).filter(Boolean);
+          return { cypher: ran.cypher, columns: ran.columns, rows, nodes, edges, count: ran.rowCount, truncated: ran.truncated, warnings: ran.warnings, cost: ran.cost, ms: ran.ms, backend: ran.backend };
+        }
+      }
       const q = b.cypher ? parseCypher(b.cypher) : normalize(b.query || {});
       for (const t of [q.a.type, q.b?.type, q.rel?.type].filter(Boolean)) if (!(await decide('query', t))) throw fail(403, `Your access rules do not allow asking about ${t}s.`);
       return runQuery(service, q, { canSee, view });
