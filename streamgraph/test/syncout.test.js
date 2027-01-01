@@ -10,6 +10,7 @@ import { PolicyStore } from '../src/abac/policy.js';
 import { AbacEngine } from '../src/abac/engine.js';
 import { SyncOut } from '../src/syncout/index.js';
 import { startServer } from '../src/app.js';
+import { openSecretsStore } from '../src/secrets-store.js';
 
 function world() {
   const graph = new GraphStore(), policy = new PolicyStore();
@@ -122,7 +123,8 @@ test('sync-out API: add, test, status; password stays server-side', async () => 
     assert.equal(r.body.ok, true);
     r = await api('POST', '/api/studio/sinks', { name: 'Warehouse', kind: 'postgres', settings: { host: 'db.local', user: 'sg' }, secret: 'pw-123' });
     assert.equal(r.status, 200); assert.ok(!JSON.stringify(r.body).includes('pw-123'));
-    assert.ok(JSON.parse(await readFile(join(dir, 'secrets.json'), 'utf8'))[`sink_${r.body.sinks[0].id}`] === 'pw-123');
+    assert.equal(openSecretsStore({ dataDir: dir }).get(`sink_${r.body.sinks[0].id}`), 'pw-123');
+    assert.equal((await readFile(join(dir, 'secrets.enc'))).includes('pw-123'), false);
     app.graph.upsertNode('Thing:t1', 'Thing', 't1', { label: 'x' }); app.onTick();
     r = await api('POST', '/api/studio/sinks/sync-now');
     assert.equal(r.body.status[0].health, 'green'); assert.equal(r.body.status[0].sent, 1);

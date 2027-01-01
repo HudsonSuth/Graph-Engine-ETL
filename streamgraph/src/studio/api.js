@@ -1,5 +1,5 @@
 // Guided (no-code) studio API: workspace, wizard, linking, clean-up, explore, home.
-import { readFile, writeFile, mkdir, chmod, readdir, rm } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { join, resolve, basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -17,6 +17,7 @@ import { suggestMatches, suggestRelationships, suggestMapping } from './match.js
 import { PolicyStore } from '../abac/policy.js';
 import { AbacEngine, ACTIONS, MASK } from '../abac/engine.js';
 import { viewGraph, viewRows } from '../abac/guard.js';
+import { isCypherRequest, runQueryBody, buildAccess } from '../pattern-query/index.js';
 import { canSeeMark, guardExport, guardExportRows, policyFor } from '../markings.js';
 import { answerQuestion, applyAppAction, groundRows, listTypes, mapPoints, objectView, reviewDecision, reviewQueue, searchObjects, sessionView } from '../apps.js';
 import { SyncOut } from '../syncout/index.js';
@@ -24,8 +25,10 @@ import { createSearch } from '../search/service.js';
 import { cypherFor } from '../graph.js';
 import { createHarness } from '../llm/harness.js';
 import { allowRemoteFromEnv, assertLoopbackUrl } from '../rdf/endpoint.js';
+import { openSecretsStore } from '../secrets-store.js';
+import { createDatasetRoles, WORKSPACE_DATASET } from '../auth/dataset-roles.js';
 
-const KEEP_ON_RESET = new Set(['workspace.json', 'secrets.json', 'models.json', 'model-prices.json', 'models.probe.json', 'kafka-sink-index.json']); // model registry survives a project reset, like outputs. The Kafka key index survives so the next snapshot can still tombstone keys published before the reset.
+const KEEP_ON_RESET = new Set(['workspace.json', 'secrets.enc', 'secrets.json', 'dataset-roles.json', 'access-rules.json', 'models.json', 'model-prices.json', 'models.probe.json', 'kafka-sink-index.json']); // model registry survives a project reset, like outputs. The Kafka key index survives so the next snapshot can still tombstone keys published before the reset.
 const KINDS = ['csv', 'json', 'api', 'database', 'stream', 'documents'];
 const slug = s => String(s || 'source').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 30) || 'source';
 const hidden = k => k.startsWith('_src_');
@@ -59,13 +62,16 @@ const autoItems = body => { // find the list of records inside an API response
 
 export async function createStudio({ app, dataDir, auth = null }) {
   await mkdir(join(dataDir, 'uploads'), { recursive: true });
-  const wsFile = join(dataDir, 'workspace.json'), secFile = join(dataDir, 'secrets.json');
+  const wsFile = join(dataDir, 'workspace.json');
+  const secretsStore = openSecretsStore({ dataDir });
+  const datasetRoles = createDatasetRoles({ dataDir });
   let ws = existsSync(wsFile) ? JSON.parse(await readFile(wsFile, 'utf8')) : { name: 'My knowledge graph', sources: [], entities: {}, relationships: [], linked: false, asked: false };
-  let secrets = existsSync(secFile) ? JSON.parse(await readFile(secFile, 'utf8')) : {};
+  let secrets = secretsStore.readAll();
   const recent = [];
   // ---- access rules (ABAC) and sync-out
   const policy = new PolicyStore(join(dataDir, 'policy.db'));
   const engine = new AbacEngine(policy, { auditFile: join(dataDir, 'audit.ndjson') });
+  engine.datasetAllows = (subject, node, need = 'viewer') => datasetRoles.allowsNode(subject, node, need, subject?.datasetRoles);
   // Bring-your-own-model harness (phase L1): data/models.json (fresh install = local Ollama only), keys via keyRef only.
   const llm = createHarness({ dataDir, secret: id => secrets[id], engine, emit: (t, d) => app.broadcast?.(t, d) });
   const syncout = new SyncOut({ graph: app.graph, engine, checkpointFile: join(dataDir, 'sync-checkpoints.json'), kafkaIndexFile: join(dataDir, 'kafka-sink-index.json'), secret: id => secrets[`sink_${id}`], factories: app.sinkFactories || {}, intervalMs: app.syncIntervalMs || 1000 });
@@ -85,12 +91,26 @@ export async function createStudio({ app, dataDir, auth = null }) {
   };
   updateKeyFields();
   let regVer = -1;
-  app.onTick = () => { if (app.graph.version === regVer) return; regVer = app.graph.version; try { policy.register(app.graph.schema()); } catch { /* keep the last snapshot */ } };
+  app.onTick = () => {
+    if (app.graph.version === regVer) return;
+    regVer = app.graph.version;
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const t0 = profile ? Date.now() : 0;
+    try {
+      const schema = app.graph.schema();
+      const t1 = profile ? Date.now() : 0;
+      const added = policy.register(schema);
+      if (profile) console.log(`session-profile onTick schema ${t1 - t0} ms register ${Date.now() - t1} ms added ${added}`);
+    } catch { /* keep the last snapshot */ }
+  };
   const ownerId = () => policy.read().settings.activeUser || 'owner';
   const admin = async who => (await engine.decide({ subject: who.actor, action: 'admin', entity: 'Project', env: { via: 'ui' } })).allow;
   function headerValue(v) { return String(Array.isArray(v) ? v[0] : v || '').trim(); }
   async function whoIs(req) {
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const tWho = profile ? Date.now() : 0;
     app.onTick(); // make sure every type and field in the data has a policy entry before deciding
+    const done = value => { if (profile) console.log(`session-profile whoIs ${Date.now() - tWho} ms`); return value; };
     if (auth?.enabled()) {
       const user = await auth.sessionUser(req);
       if (!user) throw Object.assign(fail('Sign in required.'), { status: 401 });
@@ -103,23 +123,34 @@ export async function createStudio({ app, dataDir, auth = null }) {
           if (!same) policy.putUser({ id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags, compartments: user.compartments });
         } catch { /* a directory write must not widen what this session can see */ }
       }
-      const actor = { id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags || [], compartments: user.compartments || [] };
+      const actor = { id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags || [], compartments: user.compartments || [], datasetRoles: user.datasetRoles || {} };
       const requested = [headerValue(req.headers['x-sg-as']), headerValue(req.headers['x-user'])].filter(v => v && v !== actor.id);
-      if (!requested.length) return { actor, subject: actor };
+      if (!requested.length) return done({ actor, subject: actor });
       if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
       const subject = engine.subject(requested[0]); if (!subject) throw fail(`There is no user "${requested[0]}".`);
-      return { actor, subject, testAs: requested[0] };
+      return done({ actor, subject, testAs: requested[0] });
     }
-    const actor = engine.subject(ownerId()), as = headerValue(req.headers['x-sg-as']);
-    if (!as || as === actor?.id) return { actor, subject: actor };
+    const actor = { ...engine.subject(ownerId()), datasetRoles: {} }, as = headerValue(req.headers['x-sg-as']);
+    if (!as || as === actor?.id) return done({ actor, subject: actor });
     if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
     const subject = engine.subject(as); if (!subject) throw fail(`There is no user "${as}".`);
-    return { actor, subject, testAs: as };
+    return done({ actor, subject, testAs: as });
   }
   // LLM steps in ETL flows (L2) run as the active user: their ABAC rights decide masking and the remote-model export check.
   // Types and fields seen for the first time are registered the same way as data in the graph (unclassified until set).
   app.llmContext = () => ({ harness: llm, engine, subject: () => engine.subject(ownerId()), ensure: (label, fields) => { try { policy.register({ nodeTypes: [{ label, props: fields }], edgeTypes: [] }); } catch { /* keep the last snapshot: unknown types stay denied */ } } });
-  const save = async () => { await writeFile(wsFile, JSON.stringify(ws, null, 2)); await writeFile(secFile, JSON.stringify(secrets)); await chmod(secFile, 0o600).catch(() => {}); }; // chmod is a no-op on Windows; the file inherits the user profile's ACLs there
+  const save = async () => { await writeFile(wsFile, JSON.stringify(ws, null, 2)); secretsStore.replaceAll(secrets); };
+  const canDataset = (who, dataset, need) => datasetRoles.allows(who.subject, dataset, need, who.subject?.datasetRoles);
+  const filterGraph = (who, nodes, edges, need = 'viewer') => {
+    const vis = datasetRoles.filterNodes(who.subject, nodes, need, who.subject?.datasetRoles);
+    return { nodes: vis, edges: datasetRoles.filterEdges(who.subject, edges, vis, need, who.subject?.datasetRoles) };
+  };
+  const requireWorkspace = (who, need) => {
+    if (canDataset(who, WORKSPACE_DATASET, need) || datasetRoles.allows(who.subject, '*', need, who.subject?.datasetRoles)) return;
+    const ids = [...ws.sources.map(s => s.id), ...Object.keys(datasetRoles.snapshot().users[who.subject?.id] || {}), ...Object.keys(who.subject?.datasetRoles || {})];
+    if (ids.some(id => canDataset(who, id, need))) return;
+    throw Object.assign(fail(`You have no ${need} role on this dataset.`), { status: 403 });
+  };
   const srcName = id => ws.sources.find(s => s.id === id)?.name || id;
 
   app.resolveSecrets = flow => JSON.parse(JSON.stringify(flow).replace(/\{\{secret:([\w-]+)(\|url)?\}\}/g, (_, id, url) => {
@@ -299,7 +330,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
     });
     const linkedNeeded = ws.sources.length >= 2;
     return { running: st.running, counts: st.counts, perMinute: sources.reduce((t, s) => t + s.perMinute, 0), lastUpdate: Math.max(0, ...sources.map(s => s.lastUpdate || 0)) || null,
-      sources, demo: !!ws.demo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
+      sources, demo: !!ws.demo, osintDemo: !!ws.osintDemo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
       checklist: [
         { id: 'add', text: 'Add your first data source', done: ws.sources.length >= 1 },
         { id: 'add2', text: 'Add a second source to combine', done: ws.sources.length >= 2 },
@@ -355,7 +386,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
       const mark = u.e && f.field ? marks.properties?.[u.e]?.[f.field] : null;
       if (mark && !canSeeMark(mark, marks)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
     }
-    const queried = app.graph.query(pattern, limit, where);
+    const queried = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(x => !x?.label || datasetRoles.allowsNode(subject, x, action === 'export' ? 'viewer' : 'viewer', subject?.datasetRoles)));
     const raw = action === 'export' ? guardExportRows(queried, { demo: exportOpts.demo === true, policy: policyFor(app.graph) }) : queried;
     const v = await viewRows(engine, subject, action, raw, { via: action === 'export' ? 'export' : 'ui' });
     const grounded = groundRows(app.graph, v.rows);
@@ -372,8 +403,11 @@ export async function createStudio({ app, dataDir, auth = null }) {
       entities: Object.entries(p.entities).filter(([k]) => k !== 'Project').map(([label, a]) => ({ label, ...a, fields: (byEntity[label] || []).sort((x, y) => x.field.localeCompare(y.field)) })),
       settings: { ...settings, opa: { enabled: !!opa?.enabled, url: opa?.url, timeoutMs: opa?.timeoutMs, hasToken: !!opa?.token } }, actions: ACTIONS, audit: engine.audit.slice(0, 40), loadError: engine.loadError || null,
       note: auth?.enabled()
-        ? 'Sign-in uses OIDC. Admins can preview as another user. The owner always keeps admin, and a rule that would lock the owner out is refused.'
-        : 'There is no real login yet: everyone using this app on this computer acts as the Owner. "Test as" previews what another user would see. OAuth 2.0 / Keycloak sign-in is the next step.' };
+        ? 'Sign-in uses OIDC. Admins can preview as another user. The owner always keeps admin, and a rule that would lock the owner out is refused. Dataset roles (viewer, editor, admin) apply on top of these rules; no role means deny.'
+        : 'Insecure local Owner mode is on: everyone using this app on this computer acts as the Owner. "Test as" previews what another user would see. Set OIDC before binding a public address.',
+      datasetRoles: datasetRoles.list(),
+      datasets: [WORKSPACE_DATASET, ...ws.sources.map(s => s.id), ...(app.flow?.name && app.flow.name !== 'empty' ? [app.flow.name] : [])],
+    };
   }
   async function matrix(userId) {
     const subject = engine.subject(userId); if (!subject) throw fail(`There is no user "${userId}".`);
@@ -483,40 +517,44 @@ export async function createStudio({ app, dataDir, auth = null }) {
       for (const c of s.cleanup) if (c.do === 'combine' && c.into && !Object.values(s.fields).includes(c.into)) s.fields[c.into.toLowerCase().replace(/\W+/g, '_')] = c.into;
       await save(); await restart(); return { workspace: publicWs() };
     },
-    'GET /api/studio/explore': (req, url, b, res, who) => exploreMeta(who.subject),
+    'GET /api/studio/explore': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return exploreMeta(who.subject); },
     'POST /api/studio/ask': async (_, __, b, res, who) => {
+      requireWorkspace(who, 'viewer');
       const r = await ask(b.question, who.subject, 'query', b.limit || 500);
       if (!ws.asked && !who.testAs) { ws.asked = true; await save(); }
       return { ...r, testAs: who.testAs || null };
     },
     'POST /api/studio/export.csv': async (_, __, b, res, who) => {
+      requireWorkspace(who, 'viewer');
       const r = await ask(b.question, who.subject, 'export', 5000, { demo: b?.demo === true });
       res.setHeader('content-disposition', 'attachment; filename="streamgraph-results.csv"');
       return { __raw: csv(r.columns, r.table), type: 'text/csv; charset=utf-8' };
     },
-    'GET /api/studio/search': async (_, url, b, res, who) => ({ ...(await searchSvc.search(who.subject, url.searchParams)), testAs: who.testAs || null }),
-    'POST /api/studio/search': async (_, url, b, res, who) => ({ ...(await searchSvc.search(who.subject, b || {})), testAs: who.testAs || null }),
+    'GET /api/studio/search': async (_, url, b, res, who) => { requireWorkspace(who, 'viewer'); return { ...(await searchSvc.search(who.subject, url.searchParams)), testAs: who.testAs || null }; },
+    'POST /api/studio/search': async (_, url, b, res, who) => { requireWorkspace(who, 'viewer'); return { ...(await searchSvc.search(who.subject, b || {})), testAs: who.testAs || null }; },
     'GET /api/studio/search/status': () => searchSvc.status(),
     // Typed-object screens. The same loopback server. Clearance is the server policy, not a value the browser picks.
-    'GET /api/studio/apps/session': () => sessionView(app.graph),
-    'GET /api/studio/apps/types': () => listTypes(app.graph),
-    'GET /api/studio/apps/search': (_, url) => searchObjects(app.graph, { type: url.searchParams.get('type') || undefined, q: url.searchParams.get('q') || '', property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined }),
-    'GET /api/studio/apps/object': (_, url) => {
+    'GET /api/studio/apps/session': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return sessionView(app.graph); },
+    'GET /api/studio/apps/types': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return listTypes(app.graph); },
+    'GET /api/studio/apps/search': (_, url, b, res, who) => { requireWorkspace(who, 'viewer'); return searchObjects(app.graph, { type: url.searchParams.get('type') || undefined, q: url.searchParams.get('q') || '', property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined }); },
+    'GET /api/studio/apps/object': (_, url, b, res, who) => {
+      requireWorkspace(who, 'viewer');
       const type = url.searchParams.get('type'), id = url.searchParams.get('id');
       if (!type || !id) throw fail('type and id are required');
       const found = objectView(app.graph, { type, id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx'), version: url.searchParams.get('version') });
       if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
       return found;
     },
-    'GET /api/studio/apps/map': (_, url) => {
+    'GET /api/studio/apps/map': (_, url, b, res, who) => {
+      requireWorkspace(who, 'viewer');
       const found = mapPoints(app.graph, { type: url.searchParams.get('type') || undefined, property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined, asOf: url.searchParams.get('asOf'), tx: url.searchParams.get('tx') });
       if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
       return found;
     },
-    'POST /api/studio/apps/answer': (_, __, b) => answerQuestion(app.graph, { text: typeof b.text === 'string' ? b.text : b.question, type: b.type }),
-    'GET /api/studio/apps/review': () => reviewQueue(app.graph),
-    'POST /api/studio/apps/review': (_, __, b, _res, who) => reviewDecision(app.graph, { decision: b.decision, proposalId: b.proposalId, actor: who.subject?.id || 'owner', engine, sync: syncout }),
-    'POST /api/studio/apps/action': (_, __, b, _res, who) => applyAppAction(app.graph, { action: b.action, parameters: b.parameters, dryRun: b.dryRun === true, actor: who.subject?.id || 'owner' }, { engine, sync: syncout }),
+    'POST /api/studio/apps/answer': (_, __, b, _res, who) => { requireWorkspace(who, 'viewer'); return answerQuestion(app.graph, { text: typeof b.text === 'string' ? b.text : b.question, type: b.type }); },
+    'GET /api/studio/apps/review': (req, url, b, res, who) => { requireWorkspace(who, 'editor'); return reviewQueue(app.graph); },
+    'POST /api/studio/apps/review': (_, __, b, _res, who) => { requireWorkspace(who, 'editor'); return reviewDecision(app.graph, { decision: b.decision, proposalId: b.proposalId, actor: who.subject?.id || 'owner', engine, sync: syncout }); },
+    'POST /api/studio/apps/action': (_, __, b, _res, who) => { requireWorkspace(who, 'editor'); return applyAppAction(app.graph, { action: b.action, parameters: b.parameters, dryRun: b.dryRun === true, actor: who.subject?.id || 'owner' }, { engine, sync: syncout }); },
     // ---- access rules
     'GET /api/studio/access': () => accessView(),
     'POST /api/studio/access/user': async (_, __, b) => { policy.putUser({ ...b, clearance: Number(b.clearance) }); return accessView(); },
@@ -543,6 +581,9 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'POST /api/studio/access/explain': async (_, __, b) => { const subject = engine.subject(b.user); if (!subject) throw fail(`There is no user "${b.user}".`); return engine.decide({ subject, action: b.action, entity: b.entity, env: { via: b.via || 'ui' } }); },
     'POST /api/studio/access/matrix': async (_, __, b) => matrix(b.user),
     'GET /api/studio/access/audit': () => ({ audit: engine.audit }),
+    'GET /api/studio/access/datasets': () => ({ ...datasetRoles.list(), datasets: [WORKSPACE_DATASET, ...ws.sources.map(s => s.id)] }),
+    'POST /api/studio/access/datasets': async (_, __, b) => datasetRoles.assign({ userId: b.userId || b.user, dataset: b.dataset, role: b.role }),
+    'DELETE /api/studio/access/datasets': async (_, url) => datasetRoles.revoke({ userId: url.searchParams.get('user'), dataset: url.searchParams.get('dataset') }),
     // ---- sync-out (live output connectors)
     'GET /api/studio/sinks': () => sinkPublic(),
     'POST /api/studio/sinks/test': async (_, __, b) => {
@@ -578,6 +619,14 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'DELETE /api/studio/sinks': async (_, url) => { const id = url.searchParams.get('id'); ws.sinks = ws.sinks.filter(s => s.id !== id); delete secrets[`sink_${id}`]; await save(); await syncout.configure(ws.sinks); return sinkPublic(); },
     'POST /api/studio/sinks/sync-now': async () => { await syncout.cycle(); return sinkPublic(); },
     'POST /api/studio/demo': async () => { await loadDemo(); return { workspace: publicWs() }; },
+    'POST /api/studio/osint-demo': async () => {
+      await app.stop();
+      const { loadOsintDemo, OSINT_EXPLORE_PATH } = await import('../../explore/demos/osint/load.js');
+      const loaded = await loadOsintDemo({ graph: app.graph, app, ex: app.getExplore?.() || null, datasetRoles });
+      ws = { ...ws, name: 'Highlander Ridge OSINT demo', demo: true, osintDemo: true, asked: false };
+      await save();
+      return { workspace: publicWs(), explore: OSINT_EXPLORE_PATH, nodes: loaded.counts.nodes, links: loaded.counts.edges, review: loaded.review };
+    },
     'POST /api/studio/pause': async () => { await app.stop(); return home(); },
     'POST /api/studio/resume': async () => { await restart(); return home(); },
   };
@@ -619,11 +668,32 @@ export async function createStudio({ app, dataDir, auth = null }) {
       const p = url.pathname, send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
       try {
         const who = await whoIs(req), env = { via: 'api' };
-        if (p === '/api/graph') { const v = await viewGraph(engine, who.subject, 'read', app.graph.nodes(), app.graph.edges(), env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden }); return true; }
-        if (p === '/api/query' && req.method === 'POST') { const { readBody } = await import('../app.js'); const x = await readBody(req); const { pattern, limit, where } = x.length ? JSON.parse(x) : {}; const v = await viewRows(engine, who.subject, 'query', app.graph.query(pattern, limit, where), env); send(200, { rows: v.rows, hidden: v.hidden }); return true; }
+        if (p === '/api/graph') { const scoped = filterGraph(who, app.graph.nodes(), app.graph.edges(), 'viewer'); const v = await viewGraph(engine, who.subject, 'read', scoped.nodes, scoped.edges, env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden + (app.graph.nodes().length - scoped.nodes.length) }); return true; }
+        if (p === '/api/query' && req.method === 'POST') {
+          const { readBody } = await import('../app.js');
+          const x = await readBody(req);
+          const body = x.length ? JSON.parse(x) : {};
+          try {
+            if (isCypherRequest(body)) {
+              const access = await buildAccess({ engine, subject: who.subject, graph: app.graph, markings: app.graph.markings, action: 'query', env, datasetRoles });
+              const result = await runQueryBody(app.graph, body, { access, engine, subject: who.subject });
+              send(200, result);
+              return true;
+            }
+            const { pattern, limit, where } = body;
+            const rows = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
+            const v = await viewRows(engine, who.subject, 'query', rows, env);
+            send(200, { rows: v.rows, hidden: v.hidden });
+            return true;
+          } catch (e) {
+            send(e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset });
+            return true;
+          }
+        }
         if (p === '/api/export.cypher') {
           const demo = url.searchParams.get('demo') === '1';
-          const exported = guardExport(app.graph.nodes(), app.graph.edges(), { demo, policy: policyFor(app.graph) });
+          const scoped = filterGraph(who, app.graph.nodes(), app.graph.edges(), 'viewer');
+          const exported = guardExport(scoped.nodes, scoped.edges, { demo, policy: policyFor(app.graph) });
           const v = await viewGraph(engine, who.subject, 'export', exported.nodes, exported.edges, { via: 'export' });
           res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' }); res.end(cypherFor(v.nodes, v.edges)); return true;
         }
@@ -634,6 +704,6 @@ export async function createStudio({ app, dataDir, auth = null }) {
         return false;
       } catch (e) { send(e.status || 400, { error: friendlyError(e) }); return true; }
     },
-    get workspace() { return ws; }, llm, search: searchSvc, whoIs, isAdmin: admin, ownerId, secrets: () => secrets, resetProject, backup, policy, engine, syncout, home, exploreMeta, linkedSample,
+    get workspace() { return ws; }, llm, search: searchSvc, whoIs, isAdmin: admin, ownerId, secrets: () => secrets, datasetRoles, resetProject, backup, policy, engine, syncout, home, exploreMeta, linkedSample,
   };
 }

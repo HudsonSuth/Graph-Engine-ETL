@@ -223,10 +223,15 @@ export async function createExplore({ graph = null, studio = null, config = load
       if (p.startsWith('/explore/icons/') || p === '/api/explore/icons') return serveIcon(res, p, url, config);
       if (p.startsWith('/explore/')) { const f = normalize(join(PUBLIC, p.slice('/explore/'.length))); if (!f.startsWith(PUBLIC) || !existsSync(f)) return json(res, 404, { error: 'not found' }); return sendFile(res, f); }
       if (p === '/api/explore/session' && req.method === 'POST') {
+        const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+        const t0 = profile ? Date.now() : 0;
         const b = await body();
         const r = service.openSession({ principal: config.principal, follow: b.follow !== false, types: b.types || null, initialSearch: b.search || null, grow: !!b.grow, growLinkTypes: Array.isArray(b.growLinkTypes) && b.growLinkTypes.length ? b.growLinkTypes : null, growMax: Math.min(Number(b.growMax) || 5000, 50000) });
+        const tOpen = profile ? Date.now() : 0;
         { const ss = service.session(r.sessionId); if (ss?.on) { const pend = [], keep = d => { if (pend.length < 5000) pend.push(d); }; ss.on('delta', keep); ss._early = { pend, keep }; setTimeout(() => { if (ss._early) { ss.off('delta', keep); ss._early = null; } }, 30000).unref?.(); } } // integration: hold deltas until the viewer subscribes, so a slow first reply causes no gap
+        const before = r.snapshot.items.length;
         r.snapshot.items = await ex.guard(r.snapshot.items, config.uiActAs || null);
+        if (profile) console.log(`session-profile openSession ${tOpen - t0} ms guard ${Date.now() - tOpen} ms items ${before}->${r.snapshot.items.length}`);
         return json(res, 200, r);
       }
       const m = p.match(/^\/api\/explore\/session\/([\w-]+)\/(\w+)$/);
@@ -403,7 +408,9 @@ export async function createExplore({ graph = null, studio = null, config = load
       if (chunk != null && chunk !== '') res.write(chunk);
       chain = chain.then(async () => {
         if (!type.startsWith('application/json')) return E();
+        const tEg = process.env.STREAMGRAPH_SESSION_PROFILE === '1' ? Date.now() : 0;
         let v; try { v = await eg(JSON.parse(jb.join('') || 'null')); } catch { v = DROP; }
+        if (tEg) console.log(`session-profile egress ${Date.now() - tEg} ms`);
         if (v !== DROP) onJson?.(v);
         const out = Buffer.from(v === DROP ? JSON.stringify({ error: 'not found or not visible' }) : JSON.stringify(v));
         // Compress the filtered plaintext. The previous content-length belonged to a different body.

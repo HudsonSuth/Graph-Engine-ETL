@@ -10,6 +10,7 @@ import { attachShacl } from '../../../src/shacl/gate.js';
 import { auditGraph, slimViolation } from '../../../src/shacl/validate.js';
 import { exportGraph } from '../../../src/rdf/layer.js';
 import { FIBO_DIR, buildFiboGraph, classIriFor, ingestFibo, loadFiboGraphStore, relIrisFor } from './graph.js';
+import { enableDemoLocal } from '../../../src/demo-local.js';
 
 export const APP_ROOT = join(FIBO_DIR, '../../..');
 export function publishStyle() { copyFileSync(join(FIBO_DIR, 'style.json'), join(APP_ROOT, 'explore/public/fibo-style.json')); }
@@ -36,6 +37,7 @@ export async function exportFiboRdf(graph) {
 }
 
 export async function startFiboDemo({ port = Number(process.env.PORT || 8080), dataDir, log = console.log, config: over = {} } = {}) {
+  enableDemoLocal();
   publishStyle();
   const base = loadConfig(join(FIBO_DIR, 'explore.config.json'));
   const config = { ...base, ...over };

@@ -4,11 +4,15 @@
 // Written for this view; no third-party timeline or graph-product code is copied here.
 
 const WRONG = typeof process !== 'undefined' && process.env?.TEMPORAL_IMPL === 'wrong';
+/** Deliberately wrong time-slider playback: ignores speed, and the before/after diff treats every end-state item as added. */
+const TIME_WRONG = typeof process !== 'undefined' && process.env?.TIME_PLAYBACK_IMPL === 'wrong';
 
 export const SLIDER_MAX = 1000;
 export const PLAYBACK_STEP = 20;
 export const PLAYBACK_MS = 400;
 export const PLAYBACK_SPEEDS = [0.5, 1, 2, 4];
+export const TIME_MODES = ['cumulative', 'window'];
+export const DEFAULT_WINDOW_FRAC = 0.1;
 
 function parseClock(raw) {
   if (raw == null || raw === '') return null;
@@ -62,6 +66,141 @@ export function clampSpeed(speed) {
   return PLAYBACK_SPEEDS.includes(n) ? n : Math.max(0.25, Math.min(8, n));
 }
 
+export function clampTimeMode(mode) {
+  return mode === 'window' ? 'window' : 'cumulative';
+}
+
+export function clampWindowFrac(frac) {
+  const n = Number(frac);
+  if (!Number.isFinite(n) || n <= 0) return DEFAULT_WINDOW_FRAC;
+  return Math.max(0.01, Math.min(1, n));
+}
+
+/** Start of a sliding window that ends at `cut`. Width is a fraction of the dataset span. */
+export function windowStartCut(cut, { tMin = null, tMax = null, windowFrac = DEFAULT_WINDOW_FRAC } = {}) {
+  if (cut == null || tMin == null || tMax == null) return null;
+  const span = Math.max(0, Number(tMax) - Number(tMin));
+  const width = span * clampWindowFrac(windowFrac);
+  return Math.max(Number(tMin), Number(cut) - width);
+}
+
+/**
+ * Whether an item is shown at this time view. Untimed items stay visible,
+ * matching the existing slider. Live (`cut == null`) shows everything.
+ */
+export function itemVisibleAt(it, { mode = 'cumulative', cut = null, windowStart = null } = {}) {
+  if (cut == null) return true;
+  const t = itemTime(it);
+  if (t == null) return true;
+  if (t > cut) return false;
+  if (clampTimeMode(mode) === 'window' && windowStart != null && t < windowStart) return false;
+  return true;
+}
+
+/** Client-side filters and the session allow-list (markings already applied server-side). */
+export function playbackItemAllowed(it, {
+  hiddenTypes = null,
+  hiddenEdgeTypes = null,
+  hiddenIds = null,
+  allowedIds = null,
+} = {}) {
+  if (!it || it.id == null) return false;
+  if (allowedIds && !allowedIds.has(it.id)) return false;
+  if (hiddenIds && hiddenIds.has(it.id)) return false;
+  if (it.kind === 'link') {
+    if (hiddenEdgeTypes && hiddenEdgeTypes.has(it.type)) return false;
+  } else if (hiddenTypes && hiddenTypes.has(it.type)) return false;
+  return true;
+}
+
+export function graphStateAt(items, opts = {}) {
+  const visible = [];
+  for (const it of items || []) {
+    if (!playbackItemAllowed(it, opts)) continue;
+    if (!itemVisibleAt(it, opts)) continue;
+    visible.push(it);
+  }
+  return visible;
+}
+
+function itemFingerprint(it) {
+  return JSON.stringify({
+    kind: it?.kind === 'link' ? 'link' : 'node',
+    type: it?.type || '',
+    label: it?.label || '',
+    fromId: it?.fromId || null,
+    toId: it?.toId || null,
+    properties: it?.properties || {},
+  });
+}
+
+function changedFields(before, after) {
+  const keys = new Set(['type', 'label', 'fromId', 'toId', ...Object.keys(before?.properties || {}), ...Object.keys(after?.properties || {})]);
+  const fields = [];
+  for (const key of keys) {
+    const a = key === 'type' || key === 'label' || key === 'fromId' || key === 'toId' ? before?.[key] : before?.properties?.[key];
+    const b = key === 'type' || key === 'label' || key === 'fromId' || key === 'toId' ? after?.[key] : after?.properties?.[key];
+    if (JSON.stringify(a ?? null) !== JSON.stringify(b ?? null)) fields.push(key);
+  }
+  return fields.sort();
+}
+
+/** Added / removed / changed items between two graph states. */
+export function compareGraphStates(beforeItems, afterItems) {
+  const before = new Map((beforeItems || []).map(it => [it.id, it]));
+  const after = new Map((afterItems || []).map(it => [it.id, it]));
+  const added = [], removed = [], changed = [];
+  if (TIME_WRONG) {
+    for (const it of after.values()) added.push(it);
+    return { added, removed, changed, summary: { added: added.length, removed: 0, changed: 0 } };
+  }
+  for (const [id, it] of after) {
+    if (!before.has(id)) added.push(it);
+    else if (itemFingerprint(before.get(id)) !== itemFingerprint(it)) {
+      changed.push({ before: before.get(id), after: it, fields: changedFields(before.get(id), it) });
+    }
+  }
+  for (const [id, it] of before) if (!after.has(id)) removed.push(it);
+  return { added, removed, changed, summary: { added: added.length, removed: removed.length, changed: changed.length } };
+}
+
+/**
+ * Compare graph state at the start of a chosen window with state at the end.
+ * `items` must already be the session's visible set (markings applied). Filters
+ * passed here drop types the analyst hid in Explore.
+ */
+export function compareWindow({
+  items, mode = 'cumulative', startCut, endCut,
+  startWindowStart = null, endWindowStart = null,
+  hiddenTypes = null, hiddenEdgeTypes = null, hiddenIds = null, allowedIds = null,
+} = {}) {
+  const filters = { hiddenTypes, hiddenEdgeTypes, hiddenIds, allowedIds };
+  const before = graphStateAt(items, { ...filters, mode, cut: startCut, windowStart: startWindowStart });
+  const after = graphStateAt(items, { ...filters, mode, cut: endCut, windowStart: endWindowStart });
+  return { before, after, startCut, endCut, mode: clampTimeMode(mode), ...compareGraphStates(before, after) };
+}
+
+export function formatWindowDiff(summary) {
+  const s = summary || {};
+  if (TIME_WRONG) return 'window compare unavailable';
+  return `${s.added ?? 0} added, ${s.removed ?? 0} removed, ${s.changed ?? 0} changed from the start of the window to the end.`;
+}
+
+export function diffRoles(diff) {
+  const roles = {};
+  for (const it of diff?.added || []) roles[it.id] = 'added';
+  for (const it of diff?.removed || []) roles[it.id] = 'removed';
+  for (const row of diff?.changed || []) roles[row.after?.id || row.id] = 'changed';
+  return roles;
+}
+
+export function diffUnionIds(diff) {
+  const ids = new Set();
+  for (const it of diff?.before || []) ids.add(it.id);
+  for (const it of diff?.after || []) ids.add(it.id);
+  return ids;
+}
+
 /**
  * Advance the cumulative time cut. Playback stops at the end of the range
  * (slider 1000 / live) rather than looping, so the drawing does not jump back
@@ -71,16 +210,31 @@ export function nextPlaybackValue(value, { step = PLAYBACK_STEP, speed = 1 } = {
   const v = Number(value);
   const start = Number.isFinite(v) ? v : 0;
   if (WRONG) return Math.max(0, Math.min(SLIDER_MAX, Math.round(Math.random() * SLIDER_MAX)));
-  const delta = Math.max(1, Number(step) || PLAYBACK_STEP) * clampSpeed(speed);
+  const usedSpeed = TIME_WRONG ? 1 : clampSpeed(speed);
+  const delta = Math.max(1, Number(step) || PLAYBACK_STEP) * usedSpeed;
   return Math.min(SLIDER_MAX, start + delta);
+}
+
+export function prevPlaybackValue(value, { step = PLAYBACK_STEP, speed = 1 } = {}) {
+  const v = Number(value);
+  const start = Number.isFinite(v) ? v : 0;
+  if (WRONG) return Math.max(0, Math.min(SLIDER_MAX, Math.round(Math.random() * SLIDER_MAX)));
+  const usedSpeed = TIME_WRONG ? 1 : clampSpeed(speed);
+  const delta = Math.max(1, Number(step) || PLAYBACK_STEP) * usedSpeed;
+  return Math.max(0, start - delta);
 }
 
 export function playbackFinished(value) {
   return Number(value) >= SLIDER_MAX;
 }
 
+export function playbackAtStart(value) {
+  return Number(value) <= 0;
+}
+
 export function playbackIntervalMs(speed = 1) {
-  return Math.max(40, PLAYBACK_MS / clampSpeed(speed));
+  const usedSpeed = TIME_WRONG ? 1 : clampSpeed(speed);
+  return Math.max(40, PLAYBACK_MS / usedSpeed);
 }
 
 export function snapshotPositions(nodes) {

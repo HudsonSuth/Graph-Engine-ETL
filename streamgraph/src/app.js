@@ -13,6 +13,8 @@ import { createScheduler } from './agents/schedule.js';
 import { silenceLangChainTracing } from './agents/trace.js';
 import { createStudio } from './studio/api.js';
 import { createAuth } from './auth.js';
+import { resolveAuthMode } from './auth/default.js';
+import { openSecretsStore } from './secrets-store.js';
 import { attachShacl } from './shacl/gate.js';
 import { resolveTbox } from './shacl/tbox.js';
 import { latestBatchReport } from './shacl/batch.js';
@@ -26,6 +28,7 @@ import { decide, listQueue, proposeSplink } from './review.js';
 import { handleRecordMatch } from './record-match/http.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
+import { isCypherRequest, runQueryBody } from './pattern-query/index.js';
 import { HumanMessage } from '@langchain/core/messages';
 import { createAlertService } from './alerts.js';
 
@@ -53,7 +56,9 @@ export function agentStatePaths(dataDir = join(ROOT, 'data')) {
   };
 }
 
-export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null, alertWebhookAllow, alertProduction } = {}) {
+export async function startServer({ host = process.env.HOST || '127.0.0.1', port = 8080, flowPath, graphFile = ':memory:', dataDir = join(ROOT, 'data'), demo = false, runAtBoot = false, log = console.log, sinkFactories = {}, syncIntervalMs = 1000, searchFetch, tbox: tboxOption, kuzuFile = process.env.KUZU_DB, clearance = null, alertWebhookAllow, alertProduction, argv = process.argv } = {}) {
+  const authMode = resolveAuthMode({ host, env: process.env, argv, log: typeof log === 'function' ? log : () => {} });
+  openSecretsStore({ dataDir }); // fail closed when the key is missing; migrate plaintext on first open
   const statePaths = agentStatePaths(dataDir);
   const graph = new GraphStore(graphFile);
   const flow = flowPath && existsSync(flowPath) ? loadFlow(flowPath) : { name: 'empty', baseDir: ROOT, steps: [], links: [] };
@@ -99,8 +104,9 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
     async startDemo() { if (!app.demo) app.demo = await (await import(pathToFileURL(join(ROOT, 'demo/simulate.js')).href)).setup(app.demoDir); return app.demo; },
   };
   if (demo) await app.startDemo();
-  const auth = await createAuth({ dataDir });
+  const auth = await createAuth({ dataDir, authMode });
   app.auth = auth;
+  app.authMode = authMode;
   const studio = await createStudio({ app, dataDir, auth });
   auth.bindLocalUser(() => studio.engine.subject(studio.ownerId()) || { id: 'owner', name: 'Owner (you)', role: 'admin', clearance: 3 });
   silenceLangChainTracing();
@@ -146,6 +152,17 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       if (STATIC[p]) { res.writeHead(200, { 'content-type': MIME[extname(STATIC[p])] || 'text/html' }); return res.end(await readFile(join(ROOT, STATIC[p]))); }
       if (p === '/demo/api/loyalty') return app.demo ? json(res, 200, app.demo.loyalty()) : json(res, 404, { error: 'Demo is not running' });
       if (p.startsWith('/api/studio/')) return await studio.handle(req, res, url);
+      if (p === '/api/osint-demo' && req.method === 'GET') {
+        const { osintDemoStatus } = await import('../explore/demos/osint/load.js');
+        return json(res, 200, osintDemoStatus(app, graph));
+      }
+      if (p === '/api/osint-demo' && req.method === 'POST') {
+        const who = await studio.whoIs(req);
+        if (!(await studio.isAdmin(who))) return json(res, 403, { error: 'Your access rules do not allow managing this project.' });
+        const { loadOsintDemo, OSINT_EXPLORE_PATH } = await import('../explore/demos/osint/load.js');
+        const loaded = await loadOsintDemo({ graph, app, ex: app.getExplore?.() || null, datasetRoles: studio.datasetRoles });
+        return json(res, 200, { ok: true, explore: OSINT_EXPLORE_PATH, nodes: loaded.counts.nodes, links: loaded.counts.edges, review: loaded.review });
+      }
       if (p.startsWith('/api/agents')) { await handleAgentApi({ app, studio, req, res, url, json, readBody }); return; }
       if (p.startsWith('/api/') && await studio.guardApp(req, res, url)) return; // access rules for the advanced API
       if (p === '/api/events' || p === '/api/alerts/events') {
@@ -283,6 +300,10 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       }
       // Reviewed links. Same loopback server. Proposals are not edges until accept.
       if (p === '/api/review/queue' && req.method === 'GET') {
+        const who = await studio.whoIs(req);
+        if (!studio.datasetRoles.allows(who.subject, 'workspace', 'editor', who.subject?.datasetRoles) && !studio.datasetRoles.allows(who.subject, '*', 'editor', who.subject?.datasetRoles)) {
+          return json(res, 403, { error: 'You have no editor role on this dataset.' });
+        }
         return json(res, 200, { proposals: listQueue(graph, { status: url.searchParams.get('status') }) });
       }
       if (p === '/api/review/propose' && req.method === 'POST') {
@@ -320,7 +341,15 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         return json(res, 200, { alert });
       }
       if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
-      if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
+      if (p === '/api/query') {
+        const b = await body();
+        if (isCypherRequest(b)) {
+          try { return json(res, 200, await runQueryBody(graph, b, { markings: graph.markings })); }
+          catch (e) { return json(res, e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset }); }
+        }
+        const { pattern, limit, where } = b;
+        return json(res, 200, { rows: graph.query(pattern, limit, where) });
+      }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
       if (p === '/api/kuzu' && req.method === 'GET') {
         if (!kuzu) return json(res, 501, { enabled: false, error: 'Kuzu is not enabled. Start with --kuzu <file> (or KUZU_DB env).' });
@@ -362,7 +391,7 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       json(res, 404, { error: 'not found' });
     } catch (e) { if (!res.headersSent) json(res, 400, { error: e.message }); }
   });
-  await new Promise((r, j) => { server.once('error', j); server.listen(port, host, r); }); // localhost only unless HOST is set; without OIDC_ISSUER everyone is the Owner
+  await new Promise((r, j) => { server.once('error', j); server.listen(port, host, r); }); // localhost only unless HOST is set; OIDC is required unless local Owner is opted in
   app.port = server.address().port;
   log?.(`StreamGraph on http://${host.includes(':') ? `[${host}]` : host}:${app.port}${app.demo ? '  (demo simulator on)' : ''}`);
   if (runAtBoot) await app.run('continuous');

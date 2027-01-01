@@ -21,7 +21,7 @@ async function home() {
   const allDone = h.checklist.every(c => c.done);
   V().innerHTML = `<h1>Home</h1>
   ${allDone ? '' : `<div class="card"><h2>Getting started</h2><div class="row" style="align-items:center"><ul class="check" style="flex:1;margin:0;padding:0">${h.checklist.map(c => `<li class="${c.done ? 'done' : ''}">${esc(c.text)}</li>`).join('')}</ul>
-    <div>${h.demo ? '<p class="muted" style="max-width:320px">The demo shop is loaded. Next, connect your sources so matching customers and products are combined.</p><a class="btn" href="#link">Connect your sources</a> ' : ''}<p class="muted" style="max-width:320px;${h.demo ? 'display:none' : ''}">New here? Load a small sample shop (customers, orders, products and stock) and see it all come together.</p>${h.demo ? '' : '<button class="primary" id="demo">Try the demo data</button> <a class="btn" href="#add">Add my own data</a>'}</div></div></div>`}
+    <div>${h.osintDemo ? '<p class="muted" style="max-width:320px">The Highlander Ridge OSINT demo is loaded. Open Explore to follow the guided storyline.</p><a class="btn" href="/explore?view=osint-opening&style=/explore/osint-style.json">Open OSINT Explore</a> ' : h.demo ? '<p class="muted" style="max-width:320px">The demo shop is loaded. Next, connect your sources so matching customers and products are combined.</p><a class="btn" href="#link">Connect your sources</a> ' : ''}<p class="muted" style="max-width:320px;${h.demo || h.osintDemo ? 'display:none' : ''}">New here? Load a small sample shop (customers, orders, products and stock) and see it all come together.</p>${h.demo || h.osintDemo ? '' : '<button class="primary" id="demo">Try the demo data</button> '}<button id="osint-demo">Load OSINT demo</button> <a class="btn" href="#add">Add my own data</a></div></div></div>`}
   <div class="row">
     <div class="card tile"><div class="n">${h.sources.length}</div><div class="l">Connected sources</div></div>
     <div class="card tile"><div class="n">${h.perMinute}</div><div class="l">Records flowing per minute ${tip('How many records arrived from all your sources in the last 60 seconds')}</div></div>
@@ -38,6 +38,7 @@ async function home() {
       ${h.entities.length ? `<h2 style="margin-top:14px">What's in your graph</h2>${h.entities.map(e => `<span class="chip" style="cursor:default">${esc(e.label)}s · ${e.count}</span>`).join('')}` : ''}</div>
   </div>`;
   $('#demo') && ($('#demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; await api('/api/studio/demo', {}); await loadWs(); home(); });
+  $('#osint-demo') && ($('#osint-demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; const r = await api('/api/studio/osint-demo', {}); location.href = r.explore || '/explore?view=osint-opening&style=/explore/osint-style.json'; });
   $('#newproj') && ($('#newproj').onclick = resetDialog);
   $('#pause') && ($('#pause').onclick = async () => { await api('/api/studio/pause', {}); home(); });
   $('#resume') && ($('#resume').onclick = async () => { await api('/api/studio/resume', {}); home(); });
@@ -293,7 +294,7 @@ let Q = null, M = null, cyx = null, lastAns = null;
 const OPS = ['is', 'is not', 'contains', 'more than', 'less than', 'has a value'];
 async function explore() {
   M = await api('/api/studio/explore');
-  if (!M.entities.length) { V().innerHTML = `<h1>Explore</h1><div class="card empty"><div class="big">🔎</div>Your graph is empty. Add a data source or try the demo data on the Home page.</div>`; return; }
+  if (!M.entities.length) { V().innerHTML = `<h1>Explore</h1><div class="card empty"><div class="big">🔎</div>Your graph is empty. Add a data source or try the demo data on the Home page. <p><button class="primary" id="osint-demo">Load OSINT demo</button></p></div>`; $('#osint-demo') && ($('#osint-demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; const r = await api('/api/studio/osint-demo', {}); location.href = r.explore || '/explore?view=osint-opening&style=/explore/osint-style.json'; }); return; }
   Q ??= M.ideas[0]?.question || { entity: M.entities[0].label, filters: [], related: null };
   const ent = l => M.entities.find(e => e.label === l) || M.entities[0];
   const filterRow = (f, path, i, e) => { const fld = e.fields[f.field] || {}; const vals = fld.values || [];
@@ -477,7 +478,10 @@ async function access() {
       <div class="qb small">Level <select data-ecl="${esc(e.label)}">${opts(LEVEL.map(([v, l]) => [v, `${v} · ${l}`]), e.classification)}</select> Tags <input data-etg="${esc(e.label)}" value="${esc((e.tags || []).join(', '))}" placeholder="for example pii" size="14"></div>
       <table>${e.fields.map(f => `<tr><td>${esc(f.field)}</td><td><select data-fs="${esc(e.label)}|${esc(f.field)}" class="${f.sensitivity}">${opts(SENS, f.sensitivity)}</select></td></tr>`).join('') || '<tr><td class="muted">No fields yet</td></tr>'}</table></div>`).join('')}</div>` : '<p class="muted">Add a data source first; its fields will show up here.</p>'}
     <p class="muted small">Data tagged <b>pii</b> is only shown to people whose clearance is at least its level (built-in rule).</p></div>
-  <div class="card"><h2>People ${tip('Local people, and the identity OIDC sign-in maps onto. With OIDC turned off, this computer acts as the Owner.')}</h2>
+  <div class="card" id="dataset-roles"><h2>Dataset roles ${tip('Viewer can read, Explore, search, Ask and export. Editor can also write and use review queues. Admin can assign roles on that dataset. The owner is a superuser. No role means deny. Markings and clearance still apply; the most restrictive wins.')}</h2>
+    <table><tr><th>User</th><th>Dataset</th><th>Role</th><th></th></tr>${Object.entries(a.datasetRoles?.users || {}).flatMap(([uid, grants]) => Object.entries(grants).map(([ds, role]) => `<tr><td>${esc(uid)}</td><td>${esc(ds)}</td><td>${esc(role)}</td><td><button class="linkish" data-dsdel="${esc(uid)}|${esc(ds)}">Remove</button></td></tr>`)).join('') || '<tr><td class="muted" colspan="4">No dataset roles assigned yet. Users with no role are denied.</td></tr>'}</table>
+    <div class="qb" style="margin-top:8px"><input id="dsu" placeholder="User id" size="14"><select id="dsd">${(a.datasets || ['workspace']).map(d => `<option>${esc(d)}</option>`).join('')}<option value="*">*</option></select><select id="dsr"><option>viewer</option><option>editor</option><option>admin</option></select><button id="dsadd">Assign role</button></div></div>
+  <div class="card"><h2>People ${tip('Local people, and the identity OIDC sign-in maps onto. Without the local-owner opt-in, OIDC sign-in is required.')}</h2>
     <table><tr><th>Name</th><th>Role</th><th>Clearance</th><th></th></tr>${a.users.map(u => `<tr><td>${esc(u.name)} <span class="muted small">${esc(u.id)}</span></td><td>${esc(u.role)}</td><td><select data-uc="${esc(u.id)}">${opts([0, 1, 2, 3], u.clearance)}</select></td><td>${u.id === 'owner' ? '' : `<button class="linkish" data-udel="${esc(u.id)}">Remove</button>`}</td></tr>`).join('')}</table>
     <div class="qb" style="margin-top:8px"><input id="un" placeholder="Name" size="16"><select id="ur">${opts(roles, 'analyst')}</select><select id="ucl">${opts([[0, 'clearance 0'], [1, 'clearance 1'], [2, 'clearance 2'], [3, 'clearance 3']], 1)}</select><button id="uadd">Add person</button></div></div>
   <details class="card"><summary><b>Advanced: also ask an OPA server</b></summary><p class="muted small">Off by default. When on, an "allow" here must also be allowed by OPA (same input as a Kafka authorizer: input.action.operation, resourcePattern, requestContext.principal). If OPA can't be reached or gives no clear answer, access is denied.</p>
@@ -501,6 +505,8 @@ async function access() {
   document.querySelectorAll('[data-udel]').forEach(x => x.onclick = async () => { await api('/api/studio/access/user?id=' + encodeURIComponent(x.dataset.udel), undefined, 'DELETE'); refresh(); });
   $('#uadd').onclick = async () => { const n = $('#un').value.trim(); if (!n) return; await api('/api/studio/access/user', { id: n.toLowerCase().replace(/[^\w.-]+/g, '-'), name: n, role: $('#ur').value, clearance: Number($('#ucl').value) }); refresh(); };
   $('#osave').onclick = async () => { try { await api('/api/studio/access/opa', { enabled: $('#oon').checked, url: $('#ourl').value.trim(), token: $('#otok').value || undefined }); refresh(); } catch (e) { alert(e.message); } };
+  $('#dsadd').onclick = async () => { const userId = $('#dsu').value.trim(); if (!userId) return; try { await api('/api/studio/access/datasets', { userId, dataset: $('#dsd').value, role: $('#dsr').value }); refresh(); } catch (e) { alert(e.message); } };
+  document.querySelectorAll('[data-dsdel]').forEach(x => x.onclick = async () => { const [user, dataset] = x.dataset.dsdel.split('|'); await api('/api/studio/access/datasets?user=' + encodeURIComponent(user) + '&dataset=' + encodeURIComponent(dataset), undefined, 'DELETE'); refresh(); });
 }
 
 

@@ -28,6 +28,7 @@ import { bindLayoutRecommend, refreshLayoutRecommend, scheduleLayoutRecommend, a
 import { listCommunities } from '../shared/supernodes.js';
 import { bindMotifs, findVisibleMotifs, highlightMotifType, renderSelectedMotifs, selectMotif, stepMotif } from './motifs-ui.js';
 import { applyTimeStep, bindTemporal, renderEventPlot, setEventsOpen, setHistoryOpen, startPlayback, stepPlayback, stopPlayback } from './temporal-ui.js';
+import { clampTimeMode, clampWindowFrac, itemVisibleAt, windowStartCut } from '../shared/playback.js';
 import { bindTemporalMetrics, burstBands, findTemporalPath, runBursts, runEvolvingCommunities, runTemporalCloseness } from './temporal-metrics-ui.js';
 import { countCrossingJumps, countDrawnCrossings, crossingAvoidBoxes, insertCrossingHops, rectPort, portLaneSlide } from '../shared/routing.js';
 import { edgePathName as slopePathName, routeEdge, overlayDrawsConnectors, resolveRouting } from '../shared/routing.js';
@@ -82,14 +83,14 @@ const S = {
   projectionOpen: false, projectionModel: null, projectionHover: null, projectionBrush: null,
   flowOpen: false, flowGrouping: 'type', flowProperty: '', flowWeight: 'auto', flowModel: null, flowLayout: null,
   diffusion: null, diffusionStep: 0, diffusionSeed: 1, diffusionSpeed: 1, diffusionPlaying: false, diffusionTimer: null, diffusionColors: null, diffusionHeld: null,
-  hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, live: true,
+  hiddenTypes: new Set(), collapsed: new Map(), timeCut: null, timeStart: null, timeMode: 'cumulative', timeWindowFrac: 0.1, timeDiff: null, live: true,
   containers: { on: true, collapsed: new Set(), snapshots: {}, originalLabels: {}, wrong: params.get('containerWrong') === '1', collapseWrong: params.get('containerCollapseWrong') === '1' }, containerHidden: new Set(),
   rowSummaries: { enabled: params.get('rowSummaries') !== '0', collapsed: [], pinnedOpen: [], groups: [] }, rowSummaryHidden: new Set(),
   nestedWrong: params.get('nestedWrong') === '1',
   swimLanes: { ...emptySwimLaneState(), ...swimLaneStateFromUrl(params), wrong: params.get('swimWrong') === '1', poolWrong: params.get('swimPoolWrong') === '1' },
   swimLaneHidden: new Set(),
   playbackPlaying: false, playbackSpeed: 1, playbackTimer: null, heldPositions: {},
-  eventsOpen: false, historyOpen: false, eventPlot: null, historyCompare: null,
+  eventsOpen: false, historyOpen: false, windowCompareOpen: false, eventPlot: null, historyCompare: null, windowCompare: null,
   sessionId: null, queue: [], newNodes: new Set(), pathIds: null,
   metrics: { fps: 0, frameMs: [], deltaApplyMs: [], lastLayoutMs: 0, layoutRuns: 0, layoutSkipped: 0, layoutDeferred: false, layoutDone: false, worker: true, degraded: false },
   undo: [], lag: {},
@@ -163,6 +164,10 @@ function restyleNode(id) {
     if (S.diffusionColors[id]) graph.mergeNodeAttributes(id, { color: S.diffusionColors[id], borderColor: S.diffusionColors[id] });
     else graph.mergeNodeAttributes(id, { color: '#C5CAD3', borderColor: '#C5CAD3' });
   }
+  const diffRole = S.timeDiff?.roles?.[id];
+  if (diffRole === 'added') graph.mergeNodeAttributes(id, { color: '#1f9d55', borderColor: '#1f9d55' });
+  else if (diffRole === 'removed') graph.mergeNodeAttributes(id, { color: '#d92d20', borderColor: '#d92d20' });
+  else if (diffRole === 'changed') graph.mergeNodeAttributes(id, { color: '#b7791f', borderColor: '#b7791f' });
 }
 // Connector routing (Tom Sawyer-style separation of layout and routing). Auto draws orthogonal
 // routes: horizontal and vertical segments with right-angle turns. Slope stays in Connectors.
@@ -184,6 +189,10 @@ function restyleEdge(id) {
     dashed: st.dash === 'dashed' || st.dash === 'dotted', label: edgeLabelText(it, st), path: edgePathName(),
     labelColor: S.style.colors.text, labelSize: 11, labelPosition: 'over', labelBackgroundColor: S.style.colors.labelBg, labelBackgroundPadding: 3 });
   if (S.enc?.edge) CL.encodeEdge(id);
+  const diffRole = S.timeDiff?.roles?.[id];
+  if (diffRole === 'added') graph.mergeEdgeAttributes(id, { color: '#1f9d55' });
+  else if (diffRole === 'removed') graph.mergeEdgeAttributes(id, { color: '#d92d20' });
+  else if (diffRole === 'changed') graph.mergeEdgeAttributes(id, { color: '#b7791f' });
 }
 function restyleAll() { if (!S.style) return; graph.forEachNode(restyleNode); graph.forEachEdge(restyleEdge); renderer?.refresh(); applyLabelPlan(); updateLegend(); S.map.dirty = true; }
 
@@ -488,6 +497,10 @@ function selectAllVisible() { if (graph.order > 20000) return toast('Select all 
 
 // ---------------------------------------------------------------- visibility: type filter, collapse, time window (§11.3, §11.6)
 function itemTime(it) { const t = Date.parse(it.eventTime || it.updatedAt); return Number.isNaN(t) ? null : t; }
+function timeHides(it, id) {
+  if (S.timeDiff?.union) return !S.timeDiff.union.has(id);
+  return !itemVisibleAt(it, { mode: S.timeMode, cut: S.timeCut, windowStart: S.timeStart });
+}
 function nodeHidden(id) {
   const it = graph.getNodeAttribute(id, 'item');
   if (S.supernodeHidden?.has(id)) return true; // member of an explicit supernode
@@ -506,7 +519,7 @@ function nodeHidden(id) {
   if (!designerAllows(S.designer, it, id)) return true;
   if (S.nbSet && !S.nbSet.has(id)) return true;
   for (const set of S.collapsed.values()) if (set.has(id)) return true;
-  if (S.timeCut != null) { const t = itemTime(it); if (t != null && t > S.timeCut) return true; }
+  if (timeHides(it, id)) return true;
   return false;
 }
 const whereOk = whereOkShared; // same semantics as the server-side scopes (shared/core-filter.js)
@@ -532,7 +545,7 @@ function applyVisibility() {
   if (hidden.length) renderer.setNodesState(hidden, { isHidden: true });
   if (shown.length) renderer.setNodesState(shown, { isHidden: false });
   const he = [], se = [];
-  graph.forEachEdge((e, a, s, t) => { const it = a.item; const tHide = S.timeCut != null && (itemTime(it) ?? 0) > S.timeCut; (tHide || renderer.getNodeState(s).isHidden || renderer.getNodeState(t).isHidden || S.hiddenEdgeTypes?.has(it.type) || (S.core?.isolateLinks && !S.core.isolateLinks.has(e)) || (!S.er.possible && it.type === 'POSSIBLY_SAME') ? he : se).push(e); });
+  graph.forEachEdge((e, a, s, t) => { const it = a.item; const tHide = timeHides(it, e); (tHide || renderer.getNodeState(s).isHidden || renderer.getNodeState(t).isHidden || S.hiddenEdgeTypes?.has(it.type) || (S.core?.isolateLinks && !S.core.isolateLinks.has(e)) || (!S.er.possible && it.type === 'POSSIBLY_SAME') ? he : se).push(e); });
   if (he.length) renderer.setEdgesState(he, { isHidden: true });
   if (se.length) renderer.setEdgesState(se, { isHidden: false });
   if (S.hideIsolated) { // nodes left without a visible link are hidden too (view option)
@@ -807,8 +820,13 @@ function updateTimeRange() {
 }
 function onTime() {
   const v = Number($('#time').value); S.live = v >= 1000; $('#live').checked = S.live;
+  S.timeMode = clampTimeMode($('#time-mode')?.value || S.timeMode);
+  S.timeWindowFrac = clampWindowFrac($('#time-window')?.value != null ? Number($('#time-window').value) / 100 : S.timeWindowFrac);
   S.timeCut = S.live || tMin == null ? null : tMin + (tMax - tMin) * (v / 1000);
-  $('#time-label').textContent = S.timeCut == null ? 'live' : new Date(S.timeCut).toLocaleTimeString();
+  S.timeStart = S.timeMode === 'window' && S.timeCut != null ? windowStartCut(S.timeCut, { tMin, tMax, windowFrac: S.timeWindowFrac }) : null;
+  if (S.timeCut == null) $('#time-label').textContent = 'live';
+  else if (S.timeStart != null) $('#time-label').textContent = `${new Date(S.timeStart).toLocaleTimeString()} – ${new Date(S.timeCut).toLocaleTimeString()}`;
+  else $('#time-label').textContent = new Date(S.timeCut).toLocaleTimeString();
   applyTimeStep(temporalApi());
   repaintOsint();
 }
@@ -817,7 +835,7 @@ function temporalApi() {
     S, graph, store, renderer: () => renderer, applyVisibility, onTime, select, selectLink, selectNodes, fitCamera, toast,
     setMatrixOpen, setProjectionOpen: open => projectionApi().setProjectionOpen(open),
     setFlowOpen: open => setFlowOpen(flowApi(), open),
-    timeMin: () => tMin, timeMax: () => tMax,
+    timeMin: () => tMin, timeMax: () => tMax, restyleAll,
     applyHighlight, label: id => displayLabel(graph.getNodeAttribute(id, 'item')),
     burstBands, renderEventPlot: () => renderEventPlot(temporalApi()),
   };

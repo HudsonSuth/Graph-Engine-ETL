@@ -48,7 +48,8 @@ test('reset empties graph, sources, secrets, uploads and the checklist', async (
   assert.deepEqual(S.app.graph.counts(), { nodes: 0, edges: 0 });
   assert.deepEqual(S.studio.workspace.sources, []); assert.deepEqual(S.studio.secrets(), {});
   assert.equal(JSON.parse(readFileSync(join(data, 'workspace.json'), 'utf8')).sources.length, 0);
-  assert.equal(readFileSync(join(data, 'secrets.json'), 'utf8'), '{}');
+  assert.deepEqual(S.studio.secrets(), {});
+  assert.equal(readFileSync(join(data, 'secrets.enc')).includes('top-secret-key'), false);
   assert.deepEqual(readdirSync(join(data, 'uploads')), []);
   assert.equal(S.app.flow.steps.length, 0); assert.equal(S.app.pipe, null);
   assert.ok(r.body.checklist.every(c => !c.done)); assert.equal(r.body.sources.length, 0); assert.equal(r.body.recent.length, 0);
