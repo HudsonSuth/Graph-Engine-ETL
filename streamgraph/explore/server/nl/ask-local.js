@@ -10,6 +10,8 @@ import { parsePlanText, planIsLowConfidence, validatePlan } from './ask-plan.js'
 import { compilePlan } from './ask-compile.js';
 import { callOllamaPlan } from './ask-ollama.js';
 import { runPatternQuery, buildAccess } from '../../../src/pattern-query/index.js';
+import { overlayStore } from '../../../src/drafts.js';
+import { mapEdge, mapNode } from '../streamgraph-adapter.js';
 
 function subjectOf(ex) {
   const store = als.getStore();
@@ -137,44 +139,57 @@ function exploreNodeId(id) {
   return s.startsWith('sg:') ? s : `sg:node:${s}`;
 }
 
-async function patternAccess(ex) {
-  const graph = ex.app?.graph;
+async function patternAccess(ex, store = ex.app?.graph) {
+  const graph = store || ex.app?.graph;
   if (!graph) return null;
   return buildAccess({
     engine: ex.studio?.engine || null,
     subject: subjectOf(ex),
     graph,
-    markings: graph.markings,
+    markings: ex.app?.graph?.markings || graph.markings,
     action: 'query',
     env: { via: 'ui' },
     datasetRoles: ex.studio?.datasetRoles || null,
   });
 }
 
-async function itemsFromPattern(ex, ran) {
+async function itemsFromPattern(ex, ran, draftId) {
   const ids = [];
   for (const n of ran.nodes || []) ids.push(exploreNodeId(n.id));
   for (const e of ran.edges || []) ids.push(`sg:link:${e.id}`);
   const live = ids.map(id => ex.service.live(id) || ex.service.live(ex.service.resolveId?.(id))).filter(Boolean);
   const views = live.map(it => ex.service.view(it, ex.config.principal)).filter(Boolean);
+  if (draftId && ex.app?.graph) {
+    const seen = new Set(views.map(v => v.id));
+    for (const n of ran.nodes || []) {
+      const id = exploreNodeId(n.id);
+      if (!seen.has(id)) views.push(mapNode(n.id, n.label, n.key, n.props));
+    }
+    for (const e of ran.edges || []) {
+      const mapped = mapEdge(e.id, e.type, e.props);
+      if (mapped && !seen.has(mapped.id)) views.push(mapped);
+    }
+  }
   return ex.guard(views, ex.config.uiActAs || null);
 }
 
 async function runCypherSubset(ex, plan, compiled, graph) {
-  const store = ex.app?.graph;
+  const live = ex.app?.graph;
+  const draftId = graph?.draft || null;
+  const store = draftId && live ? overlayStore(live, draftId, { view: 'draft' }) : live;
   if (!store || !compiled?.cypher || compiled.dialect !== 'cypher-subset') return null;
   if (compiled.engine === 'analytics') return null;
   let cypher = compiled.cypher;
   const params = { ...(compiled.params || {}) };
   if (askLocalWrong()) cypher = cypher.replace(/\sWHERE\s[\s\S]*?(?=\sRETURN\s)/i, ' ');
-  const access = await patternAccess(ex);
+  const access = await patternAccess(ex, store);
   const ran = await runPatternQuery(store, cypher, {
     params,
     access: access || undefined,
     maxRows: plan.intent === 'count' ? 1 : Math.min(200, plan.limit || 50),
     timeoutMs: 3000,
   });
-  const vis = await itemsFromPattern(ex, ran);
+  const vis = await itemsFromPattern(ex, ran, draftId);
   const nodeIds = vis.filter(i => i.kind === 'node').map(i => i.id);
   const linkIds = vis.filter(i => i.kind === 'link').map(i => i.id);
   if (plan.intent === 'count') {
@@ -197,12 +212,14 @@ async function runCypherSubset(ex, plan, compiled, graph) {
       return { understood: true, ids: [], nodeIds: [], linkIds: [], answer: `No connection within ${compiled.path.hops} steps between ${a.label} and ${c.label}.`, backend: 'cypher-subset' };
     }
     const hops = Math.max(1, Math.min(8, Number(compiled.path.hops) || 6));
-    const path = await ex.core.findPaths(
-      ex.service,
-      { fromId: a.id, toId: c.id, mode: 'shortest', maxHops: hops, linkTypes: compiled.path.linkTypes?.length ? compiled.path.linkTypes : undefined },
-      items => ex.guard(items, ex.config.uiActAs || null),
-      ex.config.principal,
-    );
+    const path = draftId
+      ? { found: !!ran.rowCount, items: vis, paths: [{ hops: Math.max(1, (vis.filter(i => i.kind === 'link').length) || 1) }] }
+      : await ex.core.findPaths(
+        ex.service,
+        { fromId: a.id, toId: c.id, mode: 'shortest', maxHops: hops, linkTypes: compiled.path.linkTypes?.length ? compiled.path.linkTypes : undefined },
+        items => ex.guard(items, ex.config.uiActAs || null),
+        ex.config.principal,
+      );
     const ids = (path.items || []).map(i => i.id);
     return {
       understood: true, ids, nodeIds: ids.filter(id => graph.nodes.some(n => n.id === id)), linkIds: ids.filter(id => !graph.nodes.some(n => n.id === id)),
@@ -282,7 +299,8 @@ export async function planFromLocalModel({ question, graph, fetchImpl, config = 
   return { schema, plan: checked.plan, text: reply.text, promptSchema };
 }
 
-export async function executeValidatedPlan(ex, plan, graph, { dialect } = {}) {
+export async function executeValidatedPlan(ex, plan, graph, { dialect, draft } = {}) {
+  if (draft) graph = { ...graph, draft };
   const schema = schemaFromVisibleGraph(graph);
   const checked = validatePlan(plan, schema, { question: '' });
   if (!checked.ok && !askLocalWrong()) return { ok: false, code: checked.code, error: checked.error };
@@ -316,7 +334,7 @@ export async function executeValidatedPlan(ex, plan, graph, { dialect } = {}) {
   };
 }
 
-export async function answerWithLocalModel(ex, { question, graph, plan: edited, fetchImpl, config = ollamaConfig() }) {
+export async function answerWithLocalModel(ex, { question, graph, plan: edited, fetchImpl, config = ollamaConfig(), draft = null }) {
   let plan = edited || null;
   let modelText = null;
   if (!plan) {
@@ -333,7 +351,7 @@ export async function answerWithLocalModel(ex, { question, graph, plan: edited, 
     if (!checked.ok) return { ok: false, code: checked.code, error: checked.error, plan };
     plan = checked.plan;
   }
-  const executed = await executeValidatedPlan(ex, plan, graph);
+  const executed = await executeValidatedPlan(ex, plan, graph, { draft });
   if (!executed.ok) return executed;
   return { ok: true, ...executed, modelText };
 }

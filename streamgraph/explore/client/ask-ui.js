@@ -86,7 +86,9 @@ export async function runAsk(api, question, { plan = null } = {}) {
   const ids = collectVisibleIds(api);
   const mode = currentMode();
   try { localStorage.setItem('sg-ask-mode', mode); } catch { /* private mode */ }
-  const result = await api.send('/api/explore/nl-ask', { question: q || 'edited plan', ids, mode, plan: plan || undefined });
+  const draft = new URLSearchParams(location.search).get('draft');
+  const view = new URLSearchParams(location.search).get('view') || 'draft';
+  const result = await api.send('/api/explore/nl-ask', { question: q || 'edited plan', ids, mode, plan: plan || undefined, ...(draft ? { draft, view } : {}) });
   const missing = (result.ids || result.nodeIds || []).filter(id => !api.graph.hasNode(id));
   if (missing.length && api.addItems && result.items?.length) api.addItems(result.items);
   else if (missing.length && api.searchGraph) {

@@ -697,7 +697,9 @@ let es = null;
 async function openSession({ focus = S.core?.scope === 'focus' } = {}) {
   // focus scope (SPEC §23.2): no full snapshot; the working set grows only by what the user expands, plus live growth
   if (S.scale) SC.progress('snapshot', null, focus ? 'Opening focus session…' : 'Loading graph snapshot…');
-  const tf = performance.now(); const { sessionId, snapshot } = await api('/api/explore/session', focus ? { follow: false, grow: true } : { follow: true }).finally(() => S.scale && SC.progress('snapshot', false)); S.metrics.fetchMs = performance.now() - tf;
+  const tf = performance.now(); const draft = params.get('draft'), view = params.get('view') || 'draft';
+  const { sessionId, snapshot } = await api('/api/explore/session', { ...(focus ? { follow: false, grow: true } : { follow: true }), ...(draft ? { draft, view } : {}) }).finally(() => S.scale && SC.progress('snapshot', false)); S.metrics.fetchMs = performance.now() - tf;
+  S.draft = snapshot.draft || draft || null; S.draftView = snapshot.view || (draft ? view : 'live');
   S.sessionId = sessionId;
   loadSnapshot(snapshot);
   es?.close();

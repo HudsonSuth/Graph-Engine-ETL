@@ -157,8 +157,9 @@ async function renderQuery() {
     if (lastItems.length) { X.addItems(lastItems); const ids = lastItems.filter(i => i.kind === 'node' || (i.id && i.label && !i.type)).map(i => i.kind === 'node' ? i.id : 'sg:node:' + i.id); selectMany(ids.filter(id => graph.hasNode(id))); X.fitCamera?.(ids.filter(id => graph.hasNode(id))); }
     for (const tr of $('#x-q-out').querySelectorAll('tr[data-id]')) tr.onclick = () => { if (!tr.dataset.id) return; if (!graph.hasNode(tr.dataset.id)) X.addItems(lastItems); X.select(tr.dataset.id); X.fitCamera?.([tr.dataset.id]); };
   };
-  $('#x-q-run').onclick = async () => { try { show(await api('/api/explore/x/query', { query: payload() })); } catch (e) { note('#x-q-msg', e.message, true); } };
-  $('#x-q-runcy').onclick = async () => { try { show(await api('/api/explore/x/query', { cypher: $('#x-q-cy').value })); } catch (e) { note('#x-q-msg', e.message, true); } };
+  const draftBody = () => { const draft = params.get('draft'), view = params.get('view') || 'draft'; return draft ? { draft, view } : {}; };
+  $('#x-q-run').onclick = async () => { try { show(await api('/api/explore/x/query', { query: payload(), ...draftBody() })); } catch (e) { note('#x-q-msg', e.message, true); } };
+  $('#x-q-runcy').onclick = async () => { try { show(await api('/api/explore/x/query', { cypher: $('#x-q-cy').value, ...draftBody() })); } catch (e) { note('#x-q-msg', e.message, true); } };
   $('#x-q-copy').onclick = () => navigator.clipboard?.writeText($('#x-q-cy').value).then(() => note('#x-q-msg', 'Cypher copied.'), () => {});
   $('#x-q-add2').onclick = () => { X.addItems(lastItems); const ids = lastItems.filter(i => i.kind === 'node').map(i => i.id); selectMany(ids); X.fitCamera?.(ids); note('#x-q-msg', `${ids.length} added to the graph and selected.`); };
   showCy();
@@ -371,6 +372,24 @@ selListeners.push(() => three?.highlight(new Set(S.selected)));
 
 // ---------------------------------------------------------------- deep links from the studio (?q=… search, ?drawer=…, ?select=…)
 const params = new URLSearchParams(location.search);
+if (params.get('draft')) {
+  const badge = document.createElement('span');
+  badge.id = 'sg-draft-badge';
+  badge.textContent = params.get('view') === 'live' ? 'Live' : 'Draft';
+  badge.title = params.get('view') === 'live' ? 'Showing live data' : 'Showing the draft overlay on live data';
+  badge.style.cssText = 'background:#f59e0b;color:#1d2430;border-radius:99px;padding:3px 8px;font-size:12px;font-weight:600';
+  document.querySelector('header')?.append(badge);
+  const tint = () => {
+    if (params.get('view') === 'live') return;
+    X.graph.forEachNode((id, attr) => {
+      const mark = attr.item?.properties?._draft;
+      if (mark) X.graph.setNodeAttribute(id, 'color', mark === 'added' ? '#f59e0b' : '#fbbf24');
+    });
+    X.renderer?.refresh();
+  };
+  setTimeout(tint, 400);
+  selListeners.push(tint);
+}
 if (params.get('q')) { $('#search').value = params.get('q'); X.searchGraph(params.get('q')); }
 if (params.get('drawer') && TABS[params.get('drawer')]) setTimeout(() => openTab(params.get('drawer')), 600);
 nlInit();

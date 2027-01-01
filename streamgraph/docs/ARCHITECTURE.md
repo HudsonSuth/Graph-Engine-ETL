@@ -237,6 +237,7 @@ The header shows **Clearance** and the value the server is using. That is `PUBLI
 - **Explore → Objects.** Pick a type, search, and open an object. The page shows typed properties, linked objects, provenance (source, run, ingested at), and valid-time history. **As of** re-reads the object at that time. **Dataset version** re-reads it at the transaction time of a version that contains it. **Lineage for this object** opens `/api/lineage/node`. **Preview** is a dry run of an action. **Apply** runs it. The audit list is the rows for that object.
 - **Explore → Map.** Objects whose type has `lat` and `lon`, or `latitude` and `longitude`, are drawn from the typed object read. Filter by type and by one property, and set an as-of time. A point that did not exist then is omitted. No tile server is contacted.
 - **Explore → Review.** Pending Splink proposals show the match probability, the compared fields, and the match run. Accept, reject, and defer are the reviewed-link actions.
+- **Explore → Drafts.** An editor opens a named draft, edits a copy-on-write overlay, and submits it. **Draft review** shows the property-level diff. **Audit trail** lists who drafted, who approved, and the comment. Details are in [drafts-and-approval.md](drafts-and-approval.md).
 
 `STREAMGRAPH_APPS=wrong` returns raw properties on the object route and ignores as-of on the map. `test/wrong-apps.test.js` requires `test/apps.test.js` to fail in that mode.
 

@@ -10,7 +10,7 @@ Explore Ask stays on built-in rules by default. A local Ollama model can turn fr
 | `local` | Ollama plans the question. A bad plan is refused |
 | `auto` | Try local, then fall back to rules on error, timeout, or low confidence |
 
-The Ask panel has the same three-way toggle. `POST /api/explore/nl-ask` accepts `{ question, ids?, mode?, plan? }`. An edited `plan` is validated again before it runs.
+The Ask panel has the same three-way toggle. `POST /api/explore/nl-ask` accepts `{ question, ids?, mode?, plan?, draft?, view? }`. An edited `plan` is validated again before it runs. When `draft` is set and `view` is not `live`, classic Ask and the Cypher subset read live plus that draft overlay. Analytics intents and the optional Kùzu mirror stay on live data.
 
 ## Setup
 

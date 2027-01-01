@@ -25,6 +25,7 @@ import { createSearch } from '../search/service.js';
 import { cypherFor } from '../graph.js';
 import { createHarness } from '../llm/harness.js';
 import { allowRemoteFromEnv, assertLoopbackUrl } from '../rdf/endpoint.js';
+import { handleDraftApi, overlayStore } from '../drafts.js';
 import { openSecretsStore } from '../secrets-store.js';
 import { createDatasetRoles, WORKSPACE_DATASET } from '../auth/dataset-roles.js';
 
@@ -386,10 +387,11 @@ export async function createStudio({ app, dataDir, auth = null }) {
       const mark = u.e && f.field ? marks.properties?.[u.e]?.[f.field] : null;
       if (mark && !canSeeMark(mark, marks)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
     }
-    const queried = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(x => !x?.label || datasetRoles.allowsNode(subject, x, action === 'export' ? 'viewer' : 'viewer', subject?.datasetRoles)));
+    const store = overlayStore(app.graph, exportOpts.draft, { view: exportOpts.view || 'draft' });
+    const queried = store.query(pattern, limit, where).filter(row => Object.values(row).every(x => !x?.label || datasetRoles.allowsNode(subject, x, action === 'export' ? 'viewer' : 'viewer', subject?.datasetRoles)));
     const raw = action === 'export' ? guardExportRows(queried, { demo: exportOpts.demo === true, policy: policyFor(app.graph) }) : queried;
     const v = await viewRows(engine, subject, action, raw, { via: action === 'export' ? 'export' : 'ui' });
-    const grounded = groundRows(app.graph, v.rows);
+    const grounded = groundRows(store, v.rows);
     const cols = new Set(), masked = new Set();
     const table = grounded.rows.map(r => { const o = {}; for (const n of Object.values(r)) if (n?.label) { const pre = n.label; o[pre] = n.props.name && n.props.name !== MASK ? n.props.name : n.key; (n.masked || []).forEach(m => masked.add(`${pre} ${m}`)); for (const [k, val] of Object.entries(n.props)) if (k !== 'name' && !/(^|_)id$|^sku$/i.test(k)) o[`${pre} ${k}`] = val; } Object.keys(o).forEach(k => cols.add(k)); return o; });
     return { count: grounded.rows.length, hidden: v.hidden + grounded.hidden, deniedTypes: v.deniedTypes, masked: [...masked], columns: [...cols], table, graph: grounded.rows, citations: grounded.citations, compiled: { pattern, where } };
@@ -421,7 +423,8 @@ export async function createStudio({ app, dataDir, auth = null }) {
     return { user: subject, entities: out };
   }
   const sinkPublic = () => ({ sinks: ws.sinks.map(s => ({ ...s, secret: s.hasSecret ? '••••••••' : '' })), status: syncout.status(), users: Object.values(policy.read().users).map(u => ({ id: u.id, name: u.name })) });
-  const OPEN = new Set(['GET /api/studio/workspace', 'GET /api/studio/home', 'GET /api/studio/explore', 'POST /api/studio/ask', 'POST /api/studio/export.csv', 'GET /api/studio/search', 'POST /api/studio/search', 'GET /api/studio/search/status', 'GET /api/studio/apps/session', 'GET /api/studio/apps/types', 'GET /api/studio/apps/search', 'GET /api/studio/apps/object', 'GET /api/studio/apps/map', 'POST /api/studio/apps/answer', 'GET /api/studio/apps/review', 'POST /api/studio/apps/review', 'POST /api/studio/apps/action']);
+  const OPEN = new Set(['GET /api/studio/workspace', 'GET /api/studio/home', 'GET /api/studio/explore', 'POST /api/studio/ask', 'POST /api/studio/export.csv', 'GET /api/studio/search', 'POST /api/studio/search', 'GET /api/studio/search/status', 'GET /api/studio/apps/session', 'GET /api/studio/apps/types', 'GET /api/studio/apps/search', 'GET /api/studio/apps/object', 'GET /api/studio/apps/map', 'POST /api/studio/apps/answer', 'GET /api/studio/apps/review', 'POST /api/studio/apps/review', 'POST /api/studio/apps/action', 'GET /api/studio/drafts', 'POST /api/studio/drafts', 'GET /api/studio/drafts/one', 'GET /api/studio/drafts/diff', 'GET /api/studio/drafts/review', 'GET /api/studio/drafts/graph', 'GET /api/studio/drafts/audit', 'POST /api/studio/drafts/edit', 'POST /api/studio/drafts/submit', 'POST /api/studio/drafts/approve', 'POST /api/studio/drafts/reject', 'POST /api/studio/drafts/send-back', 'POST /api/studio/drafts/resolve']);
+  const draftGraph = url => overlayStore(app.graph, url.searchParams.get('draft'), { view: url.searchParams.get('view') || 'draft' });
   const handlers = {
     'POST /api/studio/reset': async (_, __, b) => { if (b?.confirm !== 'RESET') throw fail('To start a new project, confirm with RESET.'); return resetProject(); },
     'GET /api/studio/backup': async (req, url, _b, res) => { res.setHeader('content-disposition', `attachment; filename="streamgraph-backup-${new Date().toISOString().slice(0, 10)}.json"`); return backup(); },
@@ -520,7 +523,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'GET /api/studio/explore': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return exploreMeta(who.subject); },
     'POST /api/studio/ask': async (_, __, b, res, who) => {
       requireWorkspace(who, 'viewer');
-      const r = await ask(b.question, who.subject, 'query', b.limit || 500);
+      const r = await ask(b.question, who.subject, 'query', b.limit || 500, { draft: b.draft, view: b.view || 'draft' });
       if (!ws.asked && !who.testAs) { ws.asked = true; await save(); }
       return { ...r, testAs: who.testAs || null };
     },
@@ -535,19 +538,19 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'GET /api/studio/search/status': () => searchSvc.status(),
     // Typed-object screens. The same loopback server. Clearance is the server policy, not a value the browser picks.
     'GET /api/studio/apps/session': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return sessionView(app.graph); },
-    'GET /api/studio/apps/types': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return listTypes(app.graph); },
-    'GET /api/studio/apps/search': (_, url, b, res, who) => { requireWorkspace(who, 'viewer'); return searchObjects(app.graph, { type: url.searchParams.get('type') || undefined, q: url.searchParams.get('q') || '', property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined }); },
+    'GET /api/studio/apps/types': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return listTypes(draftGraph(url)); },
+    'GET /api/studio/apps/search': (_, url, b, res, who) => { requireWorkspace(who, 'viewer'); return searchObjects(draftGraph(url), { type: url.searchParams.get('type') || undefined, q: url.searchParams.get('q') || '', property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined }); },
     'GET /api/studio/apps/object': (_, url, b, res, who) => {
       requireWorkspace(who, 'viewer');
       const type = url.searchParams.get('type'), id = url.searchParams.get('id');
       if (!type || !id) throw fail('type and id are required');
-      const found = objectView(app.graph, { type, id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx'), version: url.searchParams.get('version') });
+      const found = objectView(draftGraph(url), { type, id, valid: url.searchParams.get('valid'), tx: url.searchParams.get('tx'), version: url.searchParams.get('version') });
       if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
-      return found;
+      return { ...found, draft: url.searchParams.get('draft') || null, view: url.searchParams.get('view') || (url.searchParams.get('draft') ? 'draft' : 'live') };
     },
     'GET /api/studio/apps/map': (_, url, b, res, who) => {
       requireWorkspace(who, 'viewer');
-      const found = mapPoints(app.graph, { type: url.searchParams.get('type') || undefined, property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined, asOf: url.searchParams.get('asOf'), tx: url.searchParams.get('tx') });
+      const found = mapPoints(draftGraph(url), { type: url.searchParams.get('type') || undefined, property: url.searchParams.get('property') || undefined, value: url.searchParams.has('value') ? url.searchParams.get('value') : undefined, asOf: url.searchParams.get('asOf'), tx: url.searchParams.get('tx') });
       if (found.error && /dateTime/.test(found.error)) throw fail(found.error);
       return found;
     },
@@ -555,6 +558,19 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'GET /api/studio/apps/review': (req, url, b, res, who) => { requireWorkspace(who, 'editor'); return reviewQueue(app.graph); },
     'POST /api/studio/apps/review': (_, __, b, _res, who) => { requireWorkspace(who, 'editor'); return reviewDecision(app.graph, { decision: b.decision, proposalId: b.proposalId, actor: who.subject?.id || 'owner', engine, sync: syncout }); },
     'POST /api/studio/apps/action': (_, __, b, _res, who) => { requireWorkspace(who, 'editor'); return applyAppAction(app.graph, { action: b.action, parameters: b.parameters, dryRun: b.dryRun === true, actor: who.subject?.id || 'owner' }, { engine, sync: syncout }); },
+    'GET /api/studio/drafts': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts': async (req, url, b, _res, who) => { requireWorkspace(who, 'editor'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'GET /api/studio/drafts/one': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'GET /api/studio/drafts/diff': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'GET /api/studio/drafts/review': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'GET /api/studio/drafts/graph': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'GET /api/studio/drafts/audit': async (req, url, _b, _res, who) => { requireWorkspace(who, 'viewer'); const out = await handleDraftApi(app.graph, req, url, {}, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/edit': async (req, url, b, _res, who) => { requireWorkspace(who, 'editor'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/submit': async (req, url, b, _res, who) => { requireWorkspace(who, 'editor'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/approve': async (req, url, b, _res, who) => { requireWorkspace(who, 'admin'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/reject': async (req, url, b, _res, who) => { requireWorkspace(who, 'admin'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/send-back': async (req, url, b, _res, who) => { requireWorkspace(who, 'admin'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
+    'POST /api/studio/drafts/resolve': async (req, url, b, _res, who) => { requireWorkspace(who, 'editor'); const out = await handleDraftApi(app.graph, req, url, b, { ...who, engine, datasetRoles }); if (out.status !== 200) throw Object.assign(fail(out.body.error), { status: out.status }); return out.body; },
     // ---- access rules
     'GET /api/studio/access': () => accessView(),
     'POST /api/studio/access/user': async (_, __, b) => { policy.putUser({ ...b, clearance: Number(b.clearance) }); return accessView(); },
@@ -668,20 +684,21 @@ export async function createStudio({ app, dataDir, auth = null }) {
       const p = url.pathname, send = (code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
       try {
         const who = await whoIs(req), env = { via: 'api' };
-        if (p === '/api/graph') { const scoped = filterGraph(who, app.graph.nodes(), app.graph.edges(), 'viewer'); const v = await viewGraph(engine, who.subject, 'read', scoped.nodes, scoped.edges, env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden + (app.graph.nodes().length - scoped.nodes.length) }); return true; }
+        if (p === '/api/graph') { const view = overlayStore(app.graph, url.searchParams.get('draft'), { view: url.searchParams.get('view') || 'draft' }); const scoped = filterGraph(who, view.nodes(), view.edges(), 'viewer'); const v = await viewGraph(engine, who.subject, 'read', scoped.nodes, scoped.edges, env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden + (view.nodes().length - scoped.nodes.length), draft: url.searchParams.get('draft') || null }); return true; }
         if (p === '/api/query' && req.method === 'POST') {
           const { readBody } = await import('../app.js');
           const x = await readBody(req);
           const body = x.length ? JSON.parse(x) : {};
           try {
+            const store = overlayStore(app.graph, body.draft || url.searchParams.get('draft'), { view: body.view || url.searchParams.get('view') || 'draft' });
             if (isCypherRequest(body)) {
-              const access = await buildAccess({ engine, subject: who.subject, graph: app.graph, markings: app.graph.markings, action: 'query', env, datasetRoles });
-              const result = await runQueryBody(app.graph, body, { access, engine, subject: who.subject });
+              const access = await buildAccess({ engine, subject: who.subject, graph: store, markings: app.graph.markings, action: 'query', env, datasetRoles });
+              const result = await runQueryBody(store, body, { access, engine, subject: who.subject });
               send(200, result);
               return true;
             }
             const { pattern, limit, where } = body;
-            const rows = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
+            const rows = store.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
             const v = await viewRows(engine, who.subject, 'query', rows, env);
             send(200, { rows: v.rows, hidden: v.hidden });
             return true;

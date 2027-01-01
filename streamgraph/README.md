@@ -39,6 +39,7 @@ npm run setup:processing   # optional, once: Kafka + Flink + Duke from Apache/Ma
 ```
 
 In the studio:
+- **Explore → Drafts** lets an editor change a named draft of the live graph. **Draft review** shows the property-level diff for a supervisor. See [docs/drafts-and-approval.md](docs/drafts-and-approval.md).
 - **Explore → Graph explorer** opens the interactive graph. On the left: Select, Expand, Path, Layout, Edit, Types. At the top: **Analyze ▾**, **View ▾**, **Export ▾** and **3D**. At the bottom: **Table**, **Chart**, **History**, **Query**, **Case notebook**. **Analyze → Questions → Natural language to Cypher** turns a question into one read-only query, shows that query as copyable text, and highlights the result. See [docs/nl-cypher.md](docs/nl-cypher.md).
 - **Live processing** has Start/Stop buttons for stream processing (Flink metrics and alerts) and for entity matching (pick Duke or Splink and say which types are people or organizations). It also has the possible matches to review, with **Same thing** / **Not the same**.
 - **Access rules** has a new **edit** action. Nobody can edit unless a rule allows it (admins can).

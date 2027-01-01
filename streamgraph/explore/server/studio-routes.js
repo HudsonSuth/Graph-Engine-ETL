@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { als } from './access.js';
 import { runQuery, parseCypher, toCypher, normalize } from './query.js';
 import { runPatternQuery, buildAccess } from '../../src/pattern-query/index.js';
+import { overlayStore } from '../../src/drafts.js';
 import { mapNode, mapEdge } from './streamgraph-adapter.js';
 import { rulesProvider, summarize } from './nl/rules.js';
 import { toRdf, fromRdf } from './rdf.js';
@@ -209,12 +210,15 @@ export function studioRoutes(ex) {
     'GET /api/explore/x/meta': async () => meta(),
     'GET /api/explore/x/me': async () => ({ actor: author(), subject: subject()?.id || null, admin: await isAdmin(), previewing: !!(who()?.actor && subject() && who().actor.id !== subject().id), canEdit: (await isAdmin()) || (await Promise.all(meta().types.map(t => decide('write', t)))).some(Boolean) }),
     'POST /api/explore/x/query': async b => {
-      if (b.cypher) {
-        try { parseCypher(b.cypher); }
+      const draftId = b.draft && b.view !== 'live' ? b.draft : null;
+      const store = draftId && graph ? overlayStore(graph, draftId, { view: 'draft' }) : graph;
+      if (draftId || b.cypher) {
+        const cypher = b.cypher || toCypher(b.query || {});
+        try { if (!draftId && b.cypher) parseCypher(b.cypher); else throw new Error('pattern query'); }
         catch {
-          if (!graph) throw fail(400, 'The built-in graph is not available for this query.');
-          const access = await buildAccess({ engine, subject: subject(), graph, markings: graph.markings, action: 'query', env: { via: 'ui' }, datasetRoles: studio?.datasetRoles });
-          const ran = await runPatternQuery(graph, b.cypher, { params: b.params || {}, maxRows: b.limit, timeoutMs: b.timeoutMs, access });
+          if (!store) throw fail(400, 'The built-in graph is not available for this query.');
+          const access = await buildAccess({ engine, subject: subject(), graph: store, markings: graph.markings, action: 'query', env: { via: 'ui' }, datasetRoles: studio?.datasetRoles });
+          const ran = await runPatternQuery(store, cypher, { params: b.params || {}, maxRows: b.limit || b.query?.limit, timeoutMs: b.timeoutMs, access });
           const toItem = (v) => {
             if (!v || typeof v !== 'object') return v;
             if (v.kind) return v;
