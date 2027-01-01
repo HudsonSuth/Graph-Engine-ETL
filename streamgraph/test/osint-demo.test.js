@@ -117,6 +117,7 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
     assert.ok(items.some(it => it.kind === 'node'), 'Explore session has nodes');
 
     let renderMs = Date.now() - t0;
+    console.log(`OSINT demo session ready: ${Date.now() - t0} ms`);
     const chrome = findChrome();
     assert.ok(chrome, 'Chrome is required to measure the first interactive Explore render');
     const { chromium } = await import('playwright-core');
@@ -125,14 +126,18 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
         executablePath: chrome,
         headless: true,
         timeout: 15000,
-        args: ['--no-sandbox', '--disable-dev-shm-usage', '--ignore-gpu-blocklist', '--enable-unsafe-swiftshader'],
+        args: ['--headless=new', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage', '--no-first-run', '--disable-extensions'],
       }),
       20000,
       'Chrome launch',
     );
+    console.log(`OSINT demo Chrome launched: ${Date.now() - t0} ms`);
     const tab = await browser.newPage({ viewport: { width: 1400, height: 860 } });
+    tab.setDefaultTimeout(15000);
     await tab.goto(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`, { waitUntil: 'domcontentloaded', timeout: 15000 });
-    await tab.waitForFunction(() => window.__explore?.graph?.order > 0 && document.querySelector('#canvas'), null, { timeout: 20000 });
+    console.log(`OSINT demo page loaded: ${Date.now() - t0} ms`);
+    // Poll on a timer. Headless Chrome can withhold animation frames, and raf polling then stalls.
+    await tab.waitForFunction(() => window.__explore?.graph?.order > 0 && document.querySelector('#canvas'), null, { timeout: 15000, polling: 100 });
     renderMs = Date.now() - t0;
     console.log(`OSINT demo load time: ${renderMs} ms`);
     assert.ok(renderMs <= 30000, `load time ${renderMs} ms exceeds 30 seconds`);
