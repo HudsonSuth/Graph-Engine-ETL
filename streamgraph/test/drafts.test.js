@@ -1,3 +1,4 @@
+import './local-defaults.js';
 // Drafts are a copy-on-write overlay. Live stays unchanged until approval.
 // DRAFT_MERGE_IMPL=wrong writes edits to live and skips conflicts.
 // test/wrong-drafts.test.js requires this file to fail in that mode.
@@ -172,6 +173,10 @@ test('HTTP draft routes keep live unchanged and honor test-as roles', async () =
     const r = await fetch(base + path, { method: 'POST', headers: { 'content-type': 'application/json', ...(as ? { 'x-sg-as': as } : {}) }, body: JSON.stringify(body) });
     return { status: r.status, body: await r.json() };
   };
+  const deniedCreate = await post('/api/studio/drafts', { name: 'viewer-cannot' }, 'analyst');
+  assert.equal(deniedCreate.status, 403);
+  const assigned = await post('/api/studio/access/datasets', { userId: 'analyst', dataset: '*', role: 'editor' });
+  assert.equal(assigned.status, 200);
   const created = await post('/api/studio/drafts', { name: 'http-draft' }, 'analyst');
   assert.equal(created.status, 200);
   const id = created.body.draft.id;

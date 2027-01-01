@@ -4,9 +4,6 @@
 // DRAFT_MERGE_IMPL=wrong writes draft edits straight to live and skips conflict checks.
 // test/wrong-drafts.test.js requires the drafts suite to fail in that mode.
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { edgeId, nodeId } from './graph.js';
 import { REDACTED, openRecord, policyFor } from './markings.js';
 import { oidcEnabled } from './auth/oidc.js';
@@ -54,27 +51,23 @@ function rolesOf(subject) {
   return roles;
 }
 
-async function datasetRole(subject, dataset) {
-  const file = join(dirname(fileURLToPath(import.meta.url)), 'dataset-roles.js');
-  if (!existsSync(file)) return null;
-  try {
-    const mod = await import('./dataset-roles.js');
-    if (typeof mod.roleFor === 'function') return mod.roleFor(subject, dataset);
-    if (typeof mod.datasetRole === 'function') return mod.datasetRole(subject, dataset);
-  } catch {
-    return null;
-  }
-  return null;
+function datasetRoleOf(subject, dataset, datasetRoles) {
+  if (!datasetRoles?.roleOn) return null;
+  const onDataset = datasetRoles.roleOn(subject, dataset, subject?.datasetRoles);
+  const onStar = datasetRoles.roleOn(subject, '*', subject?.datasetRoles);
+  const onWorkspace = datasetRoles.roleOn(subject, 'workspace', subject?.datasetRoles);
+  const rank = { viewer: 1, editor: 2, admin: 3, owner: 4, approver: 3 };
+  return [onDataset, onStar, onWorkspace].filter(Boolean).sort((a, b) => (rank[b] || 0) - (rank[a] || 0))[0] || '';
 }
 
-export async function draftAccess(subject, dataset, { engine } = {}) {
-  const mapped = await datasetRole(subject, dataset);
-  if (mapped) {
-    const role = String(mapped.role || mapped);
+export async function draftAccess(subject, dataset, { engine, datasetRoles } = {}) {
+  const mapped = datasetRoleOf(subject, dataset || 'default', datasetRoles);
+  if (datasetRoles?.roleOn) {
+    const role = mapped || '';
     return {
-      role,
-      canDraft: ['editor', 'admin', 'approver'].includes(role) || mapped.canDraft === true,
-      canApprove: ['approver', 'admin'].includes(role) || mapped.canApprove === true,
+      role: role || null,
+      canDraft: ['editor', 'admin', 'owner', 'approver'].includes(role),
+      canApprove: ['admin', 'owner', 'approver'].includes(role),
       source: 'dataset-roles',
     };
   }
@@ -389,10 +382,10 @@ function writeLive(graph, op, changeMeta) {
   }
 }
 
-export async function createDraft(graph, { name, dataset, actor, subject, engine } = {}) {
+export async function createDraft(graph, { name, dataset, actor, subject, engine, datasetRoles } = {}) {
   requireActor(actor);
   if (!NAME.test(name || '')) throw fail('Give the draft a short name.');
-  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : 'analyst' }, dataset || graph.validation?.tbox || 'default', { engine });
+  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : 'analyst' }, dataset || graph.validation?.tbox || 'default', { engine, datasetRoles });
   if (!access.canDraft) throw fail('Only editors can create a draft on this dataset.', 403);
   const row = graph.saveDraft({
     id: randomUUID(),
@@ -423,12 +416,12 @@ function assertEditable(draft) {
   }
 }
 
-export async function editDraft(graph, draftId, edit, { actor, subject, engine } = {}) {
+export async function editDraft(graph, draftId, edit, { actor, subject, engine, datasetRoles } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine, datasetRoles });
   if (!access.canDraft) throw fail('Only editors can change a draft.', 403);
-  const admin = subject?.role === 'admin' || (subject?.roles || []).includes('admin') || access.role === 'admin';
+  const admin = subject?.role === 'admin' || (subject?.roles || []).includes('admin') || access.role === 'admin' || access.role === 'owner';
   if (draft.createdBy !== actor && !admin) throw fail('Only the drafter or an admin can edit this draft.', 403);
   assertEditable(draft);
   const op = normalizeEdit(graph, draft, edit, actor);
@@ -524,10 +517,10 @@ function normalizeEdit(graph, draft, edit, actor) {
   };
 }
 
-export async function submitDraft(graph, draftId, { actor, subject, engine, comment } = {}) {
+export async function submitDraft(graph, draftId, { actor, subject, engine, datasetRoles, comment } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor }, draft.dataset, { engine, datasetRoles });
   if (!access.canDraft) throw fail('Only editors can submit a draft.', 403);
   if (draft.status !== 'open' && draft.status !== 'sent_back') throw fail(`Draft is ${draft.status} and cannot be submitted.`);
   const conflicts = detectConflicts(graph, draftId);
@@ -565,10 +558,10 @@ function maskConflicts(graph, conflicts, policy) {
   });
 }
 
-export async function resolveConflict(graph, draftId, { conflictId: id, choice, actor, subject, engine } = {}) {
+export async function resolveConflict(graph, draftId, { conflictId: id, choice, actor, subject, engine, datasetRoles } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor }, draft.dataset, { engine, datasetRoles });
   if (!access.canDraft && !access.canApprove) throw fail('Only editors or approvers can resolve a conflict.', 403);
   if (choice !== 'mine' && choice !== 'live') throw fail('choice must be mine or live');
   const conflict = graph.listDraftConflicts(draftId).find(c => c.id === id);
@@ -588,10 +581,10 @@ export async function resolveConflict(graph, draftId, { conflictId: id, choice, 
   return { draft: graph.getDraft(draftId), conflicts: detectConflicts(graph, draftId) };
 }
 
-export async function approveDraft(graph, draftId, { actor, subject, engine, comment, changeIds, policy } = {}) {
+export async function approveDraft(graph, draftId, { actor, subject, engine, datasetRoles, comment, changeIds, policy } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine, datasetRoles });
   if (!access.canApprove) throw fail('Only approvers or admins can approve a draft.', 403);
   if (draft.createdBy === actor && !allowSelfApprove()) throw fail('A drafter cannot approve their own draft.', 403);
   if (draft.status !== 'submitted') throw fail('Submit the draft before approval.');
@@ -620,10 +613,10 @@ export async function approveDraft(graph, draftId, { actor, subject, engine, com
   return { draft: saved, applied: selected.length, remaining: remaining.length, conflicts, diff: draftDiff(graph, draftId, { policy }) };
 }
 
-export async function rejectDraft(graph, draftId, { actor, subject, engine, comment } = {}) {
+export async function rejectDraft(graph, draftId, { actor, subject, engine, datasetRoles, comment } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine, datasetRoles });
   if (!access.canApprove) throw fail('Only approvers or admins can reject a draft.', 403);
   if (!comment) throw fail('A rejection needs a comment.');
   const saved = graph.saveDraft({ ...draft, status: 'rejected', reviewedBy: actor, reviewedAt: now(), comment });
@@ -631,10 +624,10 @@ export async function rejectDraft(graph, draftId, { actor, subject, engine, comm
   return { draft: saved };
 }
 
-export async function sendBackDraft(graph, draftId, { actor, subject, engine, comment } = {}) {
+export async function sendBackDraft(graph, draftId, { actor, subject, engine, datasetRoles, comment } = {}) {
   requireActor(actor);
   const draft = requireDraft(graph, draftId);
-  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine });
+  const access = await draftAccess(subject || { id: actor, role: actor === 'owner' ? 'admin' : '' }, draft.dataset, { engine, datasetRoles });
   if (!access.canApprove) throw fail('Only approvers or admins can send a draft back.', 403);
   if (!comment) throw fail('Sending a draft back needs a comment.');
   const saved = graph.saveDraft({ ...draft, status: 'sent_back', reviewedBy: actor, reviewedAt: now(), comment });
@@ -696,15 +689,16 @@ export async function handleDraftApi(graph, req, url, posted, who = {}) {
   const actor = who.subject?.id || who.actor?.id || posted?.actor || 'owner';
   const subject = who.subject || who.actor || { id: actor, role: actor === 'owner' ? 'admin' : '' };
   const engine = who.engine || null;
+  const datasetRoles = who.datasetRoles || null;
   const policy = policyFor(graph);
   const p = url.pathname;
   const id = url.searchParams.get('id') || posted?.id || posted?.draftId;
   try {
     if ((p === '/api/drafts' || p === '/api/studio/drafts') && req.method === 'GET') {
-      return { status: 200, body: { drafts: listDrafts(graph, { dataset: url.searchParams.get('dataset'), status: url.searchParams.get('status') }), access: await draftAccess(subject, url.searchParams.get('dataset') || graph.validation?.tbox || 'default', { engine }), selfApprove: allowSelfApprove() } };
+      return { status: 200, body: { drafts: listDrafts(graph, { dataset: url.searchParams.get('dataset'), status: url.searchParams.get('status') }), access: await draftAccess(subject, url.searchParams.get('dataset') || graph.validation?.tbox || 'default', { engine, datasetRoles }), selfApprove: allowSelfApprove() } };
     }
     if ((p === '/api/drafts' || p === '/api/studio/drafts') && req.method === 'POST') {
-      return { status: 200, body: { draft: await createDraft(graph, { name: posted.name, dataset: posted.dataset, actor, subject, engine }) } };
+      return { status: 200, body: { draft: await createDraft(graph, { name: posted.name, dataset: posted.dataset, actor, subject, engine, datasetRoles }) } };
     }
     if ((p === '/api/drafts/audit' || p === '/api/studio/drafts/audit') && req.method === 'GET') {
       return { status: 200, body: { audit: draftAudit(graph, { draftId: url.searchParams.get('id') }) } };
@@ -721,22 +715,22 @@ export async function handleDraftApi(graph, req, url, posted, who = {}) {
       return { status: 200, body: reviewDraft(graph, id, { policy }) };
     }
     if ((p === '/api/drafts/edit' || p === '/api/studio/drafts/edit') && req.method === 'POST') {
-      return { status: 200, body: await editDraft(graph, posted.draftId || posted.id, posted, { actor, subject, engine }) };
+      return { status: 200, body: await editDraft(graph, posted.draftId || posted.id, posted, { actor, subject, engine, datasetRoles }) };
     }
     if ((p === '/api/drafts/submit' || p === '/api/studio/drafts/submit') && req.method === 'POST') {
-      return { status: 200, body: await submitDraft(graph, posted.draftId || posted.id, { actor, subject, engine, comment: posted.comment }) };
+      return { status: 200, body: await submitDraft(graph, posted.draftId || posted.id, { actor, subject, engine, datasetRoles, comment: posted.comment }) };
     }
     if ((p === '/api/drafts/approve' || p === '/api/studio/drafts/approve') && req.method === 'POST') {
-      return { status: 200, body: await approveDraft(graph, posted.draftId || posted.id, { actor, subject, engine, comment: posted.comment, changeIds: posted.changeIds, policy }) };
+      return { status: 200, body: await approveDraft(graph, posted.draftId || posted.id, { actor, subject, engine, datasetRoles, comment: posted.comment, changeIds: posted.changeIds, policy }) };
     }
     if ((p === '/api/drafts/reject' || p === '/api/studio/drafts/reject') && req.method === 'POST') {
-      return { status: 200, body: await rejectDraft(graph, posted.draftId || posted.id, { actor, subject, engine, comment: posted.comment }) };
+      return { status: 200, body: await rejectDraft(graph, posted.draftId || posted.id, { actor, subject, engine, datasetRoles, comment: posted.comment }) };
     }
     if ((p === '/api/drafts/send-back' || p === '/api/studio/drafts/send-back') && req.method === 'POST') {
-      return { status: 200, body: await sendBackDraft(graph, posted.draftId || posted.id, { actor, subject, engine, comment: posted.comment }) };
+      return { status: 200, body: await sendBackDraft(graph, posted.draftId || posted.id, { actor, subject, engine, datasetRoles, comment: posted.comment }) };
     }
     if ((p === '/api/drafts/resolve' || p === '/api/studio/drafts/resolve') && req.method === 'POST') {
-      return { status: 200, body: await resolveConflict(graph, posted.draftId || posted.id, { conflictId: posted.conflictId, choice: posted.choice, actor, subject, engine }) };
+      return { status: 200, body: await resolveConflict(graph, posted.draftId || posted.id, { conflictId: posted.conflictId, choice: posted.choice, actor, subject, engine, datasetRoles }) };
     }
     return { status: 404, body: { error: 'not found' } };
   } catch (e) {

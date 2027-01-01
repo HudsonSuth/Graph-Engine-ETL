@@ -22,16 +22,16 @@ The graph change log in `src/graph.js` already records every live write. Dataset
 
 Only editors and above can create or edit a draft. Only approvers and admins can approve, reject, or send back.
 
-On current `main` there are no per-dataset roles. The mapping is:
+Per-dataset roles on `main` decide this. The built-in owner is a superuser.
 
-| Role | Draft | Approve |
+| Dataset role | Draft | Approve |
 | --- | --- | --- |
-| `analyst` or `editor` | yes | no |
-| `approver` | yes | yes |
-| `admin` (including the local owner) | yes | yes |
-| `viewer` or `service` | no | no |
+| `editor` | yes | no |
+| `admin` | yes | yes |
+| `owner` | yes | yes |
+| `viewer` (including the built-in `analyst`) | no | no |
 
-If `src/dataset-roles.js` is present, that module's `roleFor(subject, dataset)` wins.
+A user with no role on the dataset is denied. When dataset roles are not attached, ABAC `analyst` or `editor` may draft and `admin` may approve.
 
 A drafter cannot approve their own draft. Single-user local mode (OIDC off) allows self-approval by default. Set `STREAMGRAPH_DRAFT_SELF_APPROVE=0` to keep the separation of duties on this computer, or `=1` to allow it when OIDC is on.
 

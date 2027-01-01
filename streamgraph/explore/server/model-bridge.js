@@ -5,19 +5,19 @@
 //   test providers:   --providers <module.mjs>   (a module that calls registerProvider; used by the offline test fixtures)
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { readFileSync, existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createModelBridge } from '../../src/llm/bridge.js';
 import { loadModels } from '../../src/llm/config.js';
 import { loadPrices } from '../../src/llm/prices.js';
+import { openSecretsStore } from '../../src/secrets-store.js';
 
 export async function startModelBridge(argv = process.argv.slice(2), { stdio = true } = {}) {
   const arg = (n, d) => { const i = argv.indexOf(`--${n}`); return i >= 0 ? argv[i + 1] : d; };
   const dataDir = resolve(arg('data', 'data'));
   for (let i = 0; i < argv.length; i++) if (argv[i] === '--providers') await import(pathToFileURL(resolve(argv[i + 1])).href);
-  const secFile = join(dataDir, 'secrets.json');
-  const secret = id => (existsSync(secFile) ? JSON.parse(readFileSync(secFile, 'utf8'))[id] : undefined);
+  const secrets = openSecretsStore({ dataDir });
+  const secret = id => secrets.get(id);
   const make = () => createModelBridge({ models: () => loadModels(dataDir), prices: () => loadPrices(dataDir), secret, log: l => process.stderr.write(`${l}\n`) });
   const port = arg('http');
   if (!port) {

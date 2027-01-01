@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -156,6 +156,7 @@ async function withApp(patch, fn) {
   const prev = snapshot();
   applyPatch(patch);
   const dir = await mkdtemp(join(tmpdir(), 'sg-oidc-'));
+  writeFileSync(join(dir, 'dataset-roles.json'), JSON.stringify({ users: { ada: { '*': 'viewer' }, lee: { '*': 'viewer' }, 'sam-admin': { '*': 'admin' } } }));
   let started;
   try {
     started = await startServer({ port: 0, dataDir: dir, log: () => {}, syncIntervalMs: 1e8 });
@@ -485,7 +486,7 @@ test('localhost owner mode when OIDC is disabled', () => serial(async () => {
     assert.equal(asAnalyst.status, 200);
     assert.equal(asAnalyst.json.nodes[0].props.email, '[hidden]');
     const access = await hit(base, '/api/studio/access');
-    assert.match(access.json.note, /no real login/);
+    assert.match(access.json.note, /local Owner/);
   });
 }));
 
