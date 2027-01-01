@@ -18,7 +18,7 @@ import { createOsintProxy, externalLayersEnabled, handleOsintRequest } from './o
 import { handleArticleExtract } from './article-extract-api.js';
 import { handleExploreModels } from './models-api.js';
 import { handleNlCypher } from './nl-cypher-api.js';
-import { handleNlAsk } from './nl-ask-api.js';
+import { askSettings, handleNlAsk } from './nl-ask-api.js';
 import { handleLayoutRecommend } from './layout-recommend-api.js';
 import { handleRecordMatch } from '../../src/record-match/http.js';
 
@@ -339,6 +339,9 @@ export async function createExplore({ graph = null, studio = null, config = load
       if ((p === '/api/explore/nl-cypher' || p === '/api/explore/x/nl/cypher') && req.method === 'POST') {
         const out = await handleNlCypher(ex, await body());
         return json(res, out.status, out.body);
+      }
+      if (p === '/api/explore/nl-ask' && req.method === 'GET') {
+        return json(res, 200, askSettings());
       }
       if (p === '/api/explore/nl-ask' && req.method === 'POST') {
         const out = await handleNlAsk(ex, await body());
