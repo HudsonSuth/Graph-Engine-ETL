@@ -7,6 +7,8 @@ import { als } from './access.js';
 import { interpret } from './nl/rules.js';
 import { parseAsk, runAnalytics } from '../shared/nl-analytics.js';
 import { runQuery } from './query.js';
+import { ollamaConfig, resolveAskMode } from './nl/ask-mode.js';
+import { answerWithLocalModel } from './nl/ask-local.js';
 
 function fail(status, message) {
   return { status, body: { error: message, readOnly: true } };
@@ -35,7 +37,10 @@ async function visibleGraph(ex, { ids = null } = {}) {
     labels[guarded.id] = guarded.label;
     types.add(guarded.type);
     const f = (fields[guarded.type] ??= new Set());
-    for (const k of Object.keys(guarded.properties || {})) f.add(k);
+    for (const [k, v] of Object.entries(guarded.properties || {})) {
+      if (v === '[hidden]' || v === '[redacted]') continue;
+      f.add(k);
+    }
   }
   const allowed = new Set(nodes.map(n => n.id));
   const links = input.links.filter(l => allowed.has(l.s) && allowed.has(l.t));
@@ -100,7 +105,7 @@ async function answerClassic(ex, plan, graph) {
     const r = await ex.core.findPaths(ex.service, { fromId: a.id, toId: c.id, mode: 'shortest', maxHops: 6 }, items => ex.guard(items, ex.config.uiActAs || null), ex.config.principal);
     return {
       understood: true, plan, ids: (r.items || []).map(i => i.id), items: r.items || [],
-      answer: r.found ? `${a.label} and ${c.label} are connected in ${r.paths?.[0]?.links?.length ?? '?'} step(s).` : `No connection within 6 steps between ${a.label} and ${c.label}.`,
+      answer: r.found ? `${a.label} and ${c.label} are connected in ${r.paths?.[0]?.hops ?? r.shortest?.hops ?? r.paths?.[0]?.linkIds?.length ?? '?'} step(s).` : `No connection within 6 steps between ${a.label} and ${c.label}.`,
       readOnly: true,
     };
   }
@@ -121,14 +126,10 @@ async function answerClassic(ex, plan, graph) {
   return { understood: false, plan, answer: 'Sorry, I could not answer that.', ids: [], readOnly: true };
 }
 
-export async function handleNlAsk(ex, body = {}) {
-  const question = String(body?.question || '').trim();
-  if (!question) return fail(400, 'Ask a question first.');
-  const visibleIds = Array.isArray(body?.ids) ? body.ids.map(String).slice(0, 20000) : null;
-  const graph = await visibleGraph(ex, { ids: visibleIds });
+async function answerWithRules(ex, question, graph, visibleIds) {
   const plan = parseAsk(question, { types: graph.types, fields: graph.fields });
   if (!plan.ok) {
-    return { status: 200, body: { understood: false, plan, answer: plan.answer, nodeIds: [], linkIds: [], ids: [], readOnly: true } };
+    return { status: 200, body: { understood: false, plan, answer: plan.answer, nodeIds: [], linkIds: [], ids: [], readOnly: true, mode: 'rules' } };
   }
   if (plan.family === 'classic') {
     // Classic Ask looks at everything the viewer may see, matching studio Ask.
@@ -142,7 +143,7 @@ export async function handleNlAsk(ex, body = {}) {
       }
     }
     const out = await answerClassic(ex, classicPlan, whole);
-    return { status: 200, body: { ...out, nodeIds: out.ids || [], linkIds: [], readOnly: true } };
+    return { status: 200, body: { ...out, nodeIds: out.ids || [], linkIds: [], readOnly: true, mode: 'rules' } };
   }
   const result = runAnalytics(plan, graph, { labels: graph.labels, types: graph.types });
   return {
@@ -151,6 +152,102 @@ export async function handleNlAsk(ex, body = {}) {
       ...result,
       ids: result.nodeIds || [],
       readOnly: true,
+      mode: 'rules',
     },
   };
+}
+
+export function askSettings(env = process.env) {
+  const cfg = ollamaConfig(env);
+  return {
+    mode: resolveAskMode(null, env),
+    modes: ['rules', 'local', 'auto'],
+    ollamaUrl: cfg.url,
+    model: cfg.model,
+    timeoutMs: cfg.timeoutMs,
+    readOnly: true,
+  };
+}
+
+export async function handleNlAsk(ex, body = {}) {
+  const question = String(body?.question || '').trim();
+  if (!question && !body?.plan) return fail(400, 'Ask a question first.');
+  const visibleIds = Array.isArray(body?.ids) ? body.ids.map(String).slice(0, 20000) : null;
+  const graph = await visibleGraph(ex, { ids: visibleIds });
+  const mode = resolveAskMode(body?.mode);
+  const rulesGraph = graph;
+
+  if (mode === 'rules' && !body?.plan) return answerWithRules(ex, question, rulesGraph, visibleIds);
+
+  const whole = visibleIds ? await visibleGraph(ex) : graph;
+  const write = parseAsk(question || 'edited plan', { types: whole.types, fields: whole.fields });
+  if (question && write.kind === 'write') {
+    return { status: 200, body: { understood: false, plan: write, answer: write.answer, nodeIds: [], linkIds: [], ids: [], readOnly: true, mode } };
+  }
+
+  try {
+    const local = await answerWithLocalModel(ex, {
+      question,
+      graph: whole,
+      plan: body?.plan || null,
+      fetchImpl: ex.askFetch || fetch,
+      config: ollamaConfig(),
+    });
+    if (local.ok) {
+      const result = local.result || {};
+      return {
+        status: 200,
+        body: {
+          ...result,
+          understood: result.understood !== false,
+          plan: local.plan,
+          query: local.query,
+          cypher: local.compiled?.cypher || local.query,
+          compiled: { engine: local.compiled?.engine, dialect: local.compiled?.dialect },
+          explanation: local.plan?.explanation || result.answer,
+          ids: result.ids || result.nodeIds || [],
+          nodeIds: result.nodeIds || result.ids || [],
+          linkIds: result.linkIds || [],
+          mode: 'local',
+          readOnly: true,
+        },
+      };
+    }
+    if (mode === 'auto') {
+      const fallback = await answerWithRules(ex, question, rulesGraph, visibleIds);
+      fallback.body.fallback = { from: 'local', code: local.code || 'error', error: local.error };
+      fallback.body.mode = 'auto';
+      return fallback;
+    }
+    return {
+      status: 200,
+      body: {
+        understood: false,
+        answer: local.error || 'The local model could not plan that question.',
+        plan: local.plan || null,
+        code: local.code || 'local_failed',
+        nodeIds: [], linkIds: [], ids: [],
+        mode: 'local',
+        readOnly: true,
+      },
+    };
+  } catch (e) {
+    if (mode === 'auto') {
+      const fallback = await answerWithRules(ex, question, rulesGraph, visibleIds);
+      fallback.body.fallback = { from: 'local', code: e.code || 'error', error: e.message };
+      fallback.body.mode = 'auto';
+      return fallback;
+    }
+    return {
+      status: 200,
+      body: {
+        understood: false,
+        answer: e.message || 'The local model is not available.',
+        code: e.code || 'local_failed',
+        nodeIds: [], linkIds: [], ids: [],
+        mode: 'local',
+        readOnly: true,
+      },
+    };
+  }
 }
