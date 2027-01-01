@@ -21,6 +21,7 @@ import { handleNlCypher } from './nl-cypher-api.js';
 import { handleNlAsk } from './nl-ask-api.js';
 import { handleLayoutRecommend } from './layout-recommend-api.js';
 import { handleRecordMatch } from '../../src/record-match/http.js';
+import { overlayExploreItems } from '../../src/drafts.js';
 
 export const EXPLORE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC = join(EXPLORE_ROOT, 'public');
@@ -226,7 +227,13 @@ export async function createExplore({ graph = null, studio = null, config = load
         const b = await body();
         const r = service.openSession({ principal: config.principal, follow: b.follow !== false, types: b.types || null, initialSearch: b.search || null, grow: !!b.grow, growLinkTypes: Array.isArray(b.growLinkTypes) && b.growLinkTypes.length ? b.growLinkTypes : null, growMax: Math.min(Number(b.growMax) || 5000, 50000) });
         { const ss = service.session(r.sessionId); if (ss?.on) { const pend = [], keep = d => { if (pend.length < 5000) pend.push(d); }; ss.on('delta', keep); ss._early = { pend, keep }; setTimeout(() => { if (ss._early) { ss.off('delta', keep); ss._early = null; } }, 30000).unref?.(); } } // integration: hold deltas until the viewer subscribes, so a slow first reply causes no gap
-        r.snapshot.items = await ex.guard(r.snapshot.items, config.uiActAs || null);
+        const draftId = b.draft || url.searchParams.get('draft');
+        const view = b.view || url.searchParams.get('view') || 'draft';
+        let items = r.snapshot.items;
+        if (draftId && ex.app?.graph) items = overlayExploreItems(ex.app.graph, items, draftId, view);
+        r.snapshot.items = await ex.guard(items, config.uiActAs || null);
+        r.snapshot.draft = draftId || null;
+        r.snapshot.view = draftId && view !== 'live' ? 'draft' : 'live';
         return json(res, 200, r);
       }
       const m = p.match(/^\/api\/explore\/session\/([\w-]+)\/(\w+)$/);

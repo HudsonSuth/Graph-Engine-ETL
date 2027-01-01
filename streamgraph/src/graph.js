@@ -62,7 +62,25 @@ export class GraphStore {
         probability REAL, compared TEXT NOT NULL, sources TEXT NOT NULL, run_id TEXT,
         input_hash TEXT NOT NULL, rejected_hashes TEXT NOT NULL, reviewer TEXT, reviewed_at TEXT,
         edge_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS link_proposals_status ON link_proposals(status);`);
+      CREATE INDEX IF NOT EXISTS link_proposals_status ON link_proposals(status);
+      CREATE TABLE IF NOT EXISTS drafts(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, dataset TEXT NOT NULL, status TEXT NOT NULL,
+        created_by TEXT NOT NULL, created_at TEXT NOT NULL, base_seq INTEGER NOT NULL, base_epoch TEXT NOT NULL,
+        submitted_at TEXT, submitted_by TEXT, reviewed_by TEXT, reviewed_at TEXT, comment TEXT, updated_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status, dataset);
+      CREATE TABLE IF NOT EXISTS draft_ops(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL, kind TEXT NOT NULL, op TEXT NOT NULL,
+        entity_id TEXT NOT NULL, property TEXT, payload TEXT NOT NULL, base TEXT, created_at TEXT NOT NULL, created_by TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS draft_ops_draft ON draft_ops(draft_id, seq);
+      CREATE TABLE IF NOT EXISTS draft_events(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, draft_id TEXT NOT NULL, at TEXT NOT NULL, actor TEXT NOT NULL,
+        action TEXT NOT NULL, detail TEXT);
+      CREATE INDEX IF NOT EXISTS draft_events_draft ON draft_events(draft_id, seq);
+      CREATE TABLE IF NOT EXISTS draft_conflicts(
+        id TEXT PRIMARY KEY, draft_id TEXT NOT NULL, entity_id TEXT NOT NULL, property TEXT,
+        kind TEXT NOT NULL, live TEXT, draft TEXT, base TEXT, detected_at TEXT NOT NULL, resolved INTEGER NOT NULL DEFAULT 0,
+        resolution TEXT);
+      CREATE INDEX IF NOT EXISTS draft_conflicts_draft ON draft_conflicts(draft_id);`);
     this.#ensureRunColumns();
     this.version = 0;
     // Change log for sync-out. The epoch changes whenever the graph is wiped, so sinks know to resync.
@@ -77,7 +95,8 @@ export class GraphStore {
     if (!cols.has('resumed_from')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN resumed_from TEXT');
     if (!cols.has('restore_of')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN restore_of TEXT');
   }
-  #log(kind, op, id, data) { this.db.prepare('INSERT INTO changes(kind,op,id,data) VALUES(?,?,?,?)').run(kind, op, id, JSON.stringify(data)); }
+  #log(kind, op, id, data, extra) { this.db.prepare('INSERT INTO changes(kind,op,id,data) VALUES(?,?,?,?)').run(kind, op, id, JSON.stringify(extra ? { ...data, ...extra } : data)); }
+  transact(fn) { return this.#tx(fn); }
   #ends(src, dst) { const a = this.db.prepare('SELECT label,key FROM nodes WHERE id=?'); const f = a.get(src), t = a.get(dst); return { from: f && { label: f.label, key: f.key }, to: t && { label: t.label, key: t.key } }; }
   maxSeq() { return Math.max(this.db.prepare('SELECT coalesce(max(seq),0) m FROM changes').get().m, this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='changes'").get()?.seq || 0); }
   minSeq() { return this.db.prepare('SELECT min(seq) m FROM changes').get().m; } // null when the log is empty
@@ -153,7 +172,7 @@ export class GraphStore {
       .run(id, label, String(key), JSON.stringify(stamped));
     if (contentChanged) {
       this.#setClock(id, 'node', tx, this.#runOf(opts, stamped));
-      this.#log('node', 'upsert', id, { label, key: String(key), props: stamped });
+      this.#log('node', 'upsert', id, { label, key: String(key), props: stamped }, opts.changeMeta);
     }
     this.version++;
     return id;
@@ -172,34 +191,34 @@ export class GraphStore {
       .run(id, type, src, dst, JSON.stringify(merged));
     if (contentChanged) {
       this.#setClock(id, 'edge', tx, this.#runOf(opts, merged));
-      this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props: merged });
+      this.#log('edge', 'upsert', id, { type, ...this.#ends(src, dst), props: merged }, opts.changeMeta);
     }
     this.version++;
     return id;
   }
-  deleteNode(id) {
+  deleteNode(id, opts = {}) {
     const tx = new Date().toISOString();
     for (const e of this.db.prepare('SELECT * FROM edges WHERE src=? OR dst=?').all(id, id).map(r => this.#e(r))) {
       this.#archive('edge', e, tx);
       this.#dropClock(e.id);
-      this.#log('edge', 'delete', e.id, { type: e.type, ...this.#ends(e.from, e.to) });
+      this.#log('edge', 'delete', e.id, { type: e.type, ...this.#ends(e.from, e.to) }, opts.changeMeta);
     }
     const n = this.getNode(id);
     if (n) {
       this.#archive('node', n, tx);
       this.#dropClock(n.id);
-      this.#log('node', 'delete', id, { label: n.label, key: n.key });
+      this.#log('node', 'delete', id, { label: n.label, key: n.key }, opts.changeMeta);
     }
     this.db.prepare('DELETE FROM edges WHERE src=? OR dst=?').run(id, id);
     const r = this.db.prepare('DELETE FROM nodes WHERE id=?').run(id);
     this.version++; return r.changes > 0;
   }
-  deleteEdge(id) {
+  deleteEdge(id, opts = {}) {
     const e = this.getEdge(id);
     if (e) {
       this.#archive('edge', e, new Date().toISOString());
       this.#dropClock(id);
-      this.#log('edge', 'delete', id, { type: e.type, ...this.#ends(e.from, e.to) });
+      this.#log('edge', 'delete', id, { type: e.type, ...this.#ends(e.from, e.to) }, opts.changeMeta);
     }
     const r = this.db.prepare('DELETE FROM edges WHERE id=?').run(id); this.version++; return r.changes > 0;
   }
@@ -216,7 +235,8 @@ export class GraphStore {
   clear() {
     this.db.exec(`DELETE FROM nodes; DELETE FROM edges; DELETE FROM changes; DELETE FROM temporal_versions; DELETE FROM temporal_current;
       DELETE FROM run_checkpoints; DELETE FROM source_watermarks; DELETE FROM dataset_version_members; DELETE FROM dataset_version_tags; DELETE FROM dataset_versions;
-      DELETE FROM link_proposals;`);
+      DELETE FROM link_proposals;
+      DELETE FROM draft_conflicts; DELETE FROM draft_events; DELETE FROM draft_ops; DELETE FROM drafts;`);
     this.epoch = this.#newEpoch(); this.validation?.reset?.(); this.version++;
   }
   currentClock(id) { return this.#clock(id); }
@@ -245,7 +265,7 @@ export class GraphStore {
       tx_from: r.tx_from, tx_to: r.tx_to, run_id: r.run_id, current: false,
     };
   }
-  close() { this.db.close(); }
+  close() { try { this.db.close(); } catch { /* already closed */ } }
 
   saveRun(run) {
     const shacl = run.shacl || {};
@@ -485,6 +505,103 @@ export class GraphStore {
       reviewer: r.reviewer || null, reviewedAt: r.reviewed_at || null, edgeId: r.edge_id || null,
       createdAt: r.created_at, updatedAt: r.updated_at,
     };
+  }
+
+  saveDraft(row) {
+    const now = new Date().toISOString();
+    this.db.prepare(`INSERT INTO drafts(id,name,dataset,status,created_by,created_at,base_seq,base_epoch,submitted_at,submitted_by,reviewed_by,reviewed_at,comment,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET name=excluded.name, dataset=excluded.dataset, status=excluded.status,
+        submitted_at=excluded.submitted_at, submitted_by=excluded.submitted_by, reviewed_by=excluded.reviewed_by,
+        reviewed_at=excluded.reviewed_at, comment=excluded.comment, updated_at=excluded.updated_at, base_seq=excluded.base_seq, base_epoch=excluded.base_epoch`).run(
+      row.id, row.name, row.dataset, row.status, row.createdBy, row.createdAt || now, row.baseSeq ?? 0, row.baseEpoch || this.epoch,
+      row.submittedAt ?? null, row.submittedBy ?? null, row.reviewedBy ?? null, row.reviewedAt ?? null, row.comment ?? null, now,
+    );
+    return this.getDraft(row.id);
+  }
+  getDraft(id) {
+    const r = this.db.prepare('SELECT * FROM drafts WHERE id=?').get(id);
+    return r && this.#draft(r);
+  }
+  listDrafts({ dataset = null, status = null } = {}) {
+    const where = [], args = [];
+    if (dataset) { where.push('dataset=?'); args.push(dataset); }
+    if (status) { where.push('status=?'); args.push(status); }
+    const sql = `SELECT * FROM drafts ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at, id`;
+    return this.db.prepare(sql).all(...args).map(r => this.#draft(r));
+  }
+  #draft(r) {
+    return {
+      id: r.id, name: r.name, dataset: r.dataset, status: r.status, createdBy: r.created_by, createdAt: r.created_at,
+      baseSeq: r.base_seq, baseEpoch: r.base_epoch, submittedAt: r.submitted_at || null, submittedBy: r.submitted_by || null,
+      reviewedBy: r.reviewed_by || null, reviewedAt: r.reviewed_at || null, comment: r.comment || null, updatedAt: r.updated_at,
+    };
+  }
+  appendDraftOp(row) {
+    const info = this.db.prepare(`INSERT INTO draft_ops(draft_id,kind,op,entity_id,property,payload,base,created_at,created_by)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(
+      row.draftId, row.kind, row.op, row.entityId, row.property ?? null, JSON.stringify(row.payload ?? {}),
+      row.base == null ? null : JSON.stringify(row.base), row.createdAt || new Date().toISOString(), row.createdBy,
+    );
+    return this.getDraftOp(Number(info.lastInsertRowid));
+  }
+  getDraftOp(seq) {
+    const r = this.db.prepare('SELECT * FROM draft_ops WHERE seq=?').get(seq);
+    return r && this.#draftOp(r);
+  }
+  listDraftOps(draftId) {
+    return this.db.prepare('SELECT * FROM draft_ops WHERE draft_id=? ORDER BY seq').all(draftId).map(r => this.#draftOp(r));
+  }
+  deleteDraftOps(draftId, seqs) {
+    if (!seqs?.length) return;
+    const stmt = this.db.prepare('DELETE FROM draft_ops WHERE draft_id=? AND seq=?');
+    for (const seq of seqs) stmt.run(draftId, seq);
+  }
+  #draftOp(r) {
+    return {
+      seq: r.seq, draftId: r.draft_id, kind: r.kind, op: r.op, entityId: r.entity_id, property: r.property || null,
+      payload: JSON.parse(r.payload || '{}'), base: r.base ? JSON.parse(r.base) : null,
+      createdAt: r.created_at, createdBy: r.created_by,
+    };
+  }
+  appendDraftEvent(row) {
+    const info = this.db.prepare('INSERT INTO draft_events(draft_id,at,actor,action,detail) VALUES(?,?,?,?,?)')
+      .run(row.draftId, row.at || new Date().toISOString(), row.actor, row.action, row.detail == null ? null : JSON.stringify(row.detail));
+    return this.getDraftEvent(Number(info.lastInsertRowid));
+  }
+  getDraftEvent(seq) {
+    const r = this.db.prepare('SELECT * FROM draft_events WHERE seq=?').get(seq);
+    return r && { seq: r.seq, draftId: r.draft_id, at: r.at, actor: r.actor, action: r.action, detail: r.detail ? JSON.parse(r.detail) : null };
+  }
+  listDraftEvents({ draftId = null, limit = 400 } = {}) {
+    const rows = draftId
+      ? this.db.prepare('SELECT * FROM draft_events WHERE draft_id=? ORDER BY seq LIMIT ?').all(draftId, limit)
+      : this.db.prepare('SELECT * FROM draft_events ORDER BY seq LIMIT ?').all(limit);
+    return rows.map(r => ({ seq: r.seq, draftId: r.draft_id, at: r.at, actor: r.actor, action: r.action, detail: r.detail ? JSON.parse(r.detail) : null }));
+  }
+  replaceDraftConflicts(draftId, rows) {
+    this.db.prepare('DELETE FROM draft_conflicts WHERE draft_id=? AND resolved=0').run(draftId);
+    const stmt = this.db.prepare(`INSERT INTO draft_conflicts(id,draft_id,entity_id,property,kind,live,draft,base,detected_at,resolved,resolution)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(id) DO UPDATE SET live=excluded.live, draft=excluded.draft, base=excluded.base, detected_at=excluded.detected_at,
+        resolved=excluded.resolved, resolution=excluded.resolution`);
+    for (const row of rows || []) {
+      stmt.run(row.id, draftId, row.entityId, row.property ?? null, row.kind, JSON.stringify(row.live ?? null), JSON.stringify(row.draft ?? null),
+        JSON.stringify(row.base ?? null), row.detectedAt || new Date().toISOString(), row.resolved ? 1 : 0, row.resolution ?? null);
+    }
+    return this.listDraftConflicts(draftId);
+  }
+  listDraftConflicts(draftId) {
+    return this.db.prepare('SELECT * FROM draft_conflicts WHERE draft_id=? ORDER BY detected_at, id').all(draftId).map(r => ({
+      id: r.id, draftId: r.draft_id, entityId: r.entity_id, property: r.property || null, kind: r.kind,
+      live: JSON.parse(r.live || 'null'), draft: JSON.parse(r.draft || 'null'), base: JSON.parse(r.base || 'null'),
+      detectedAt: r.detected_at, resolved: r.resolved === 1, resolution: r.resolution || null,
+    }));
+  }
+  resolveDraftConflict(id, resolution) {
+    this.db.prepare('UPDATE draft_conflicts SET resolved=1, resolution=? WHERE id=?').run(resolution, id);
+    const r = this.db.prepare('SELECT * FROM draft_conflicts WHERE id=?').get(id);
+    return r && this.listDraftConflicts(r.draft_id).find(c => c.id === id);
   }
 
   schema() {

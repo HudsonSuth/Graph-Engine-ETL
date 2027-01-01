@@ -519,10 +519,12 @@ async function exploreObjects() {
   OBJ.type = OBJ.type || meta.types[0]?.name || '';
   const spec = meta.types.find(t => t.name === OBJ.type) || meta.types[0];
   const q = new URLSearchParams(); if (OBJ.type) q.set('type', OBJ.type); if (OBJ.q) q.set('q', OBJ.q);
+  if (DRAFT.id && DRAFT.view !== 'live') { q.set('draft', DRAFT.id); q.set('view', 'draft'); }
   const found = OBJ.type ? await api('/api/studio/apps/search?' + q) : { objects: [] };
   let detail = '';
   if (OBJ.id && OBJ.type) {
     const dq = new URLSearchParams({ type: OBJ.type, id: OBJ.id }); if (OBJ.valid) dq.set('valid', OBJ.valid); if (OBJ.valid) dq.set('tx', OBJ.valid); if (OBJ.version) dq.set('version', OBJ.version);
+    if (DRAFT.id && DRAFT.view !== 'live') { dq.set('draft', DRAFT.id); dq.set('view', 'draft'); }
     const one = await api('/api/studio/apps/object?' + dq);
     if (!one.object) detail = `<div class="card"><div class="msg info">${esc(one.error || 'Not found')}</div></div>`;
     else {
@@ -549,8 +551,8 @@ async function exploreObjects() {
         <h2 style="margin-top:12px">Audit</h2>${(one.audit || []).length ? table(one.audit.map(a => ({ When: a.at, Action: a.action, Actor: a.actor, Result: a.result, Run: a.runId || '' }))) : '<p class="muted">No audited actions for this object yet.</p>'}</div>`;
     }
   }
-  V().innerHTML = `<h1>Explore</h1>${exploreTabs('objects')}
-    <div class="card"><div class="qb"><select id="otype">${opts(meta.types.map(t => [t.name, `${t.name} (${t.count})`]), OBJ.type)}</select>
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('objects')}${draftBar()}
+    <div class="card ${DRAFT.id && DRAFT.view !== 'live' ? 'draft-tint' : ''}"><div class="qb"><select id="otype">${opts(meta.types.map(t => [t.name, `${t.name} (${t.count})`]), OBJ.type)}</select>
       <input id="oq2" size="36" placeholder="Search name, key, or a property" value="${esc(OBJ.q)}"><button id="osearch" class="primary">Search</button></div>
       ${found.objects?.length ? `<table><tr><th>Type</th><th>Key</th><th>Run</th></tr>${found.objects.map(o => `<tr><td>${esc(o.type)}</td><td><button class="linkish" data-open="${esc(o.id)}" data-otype="${esc(o.type)}">${esc(o.label || o.key)}</button></td><td class="small">${esc(o.provenance?.source_run || '')}</td></tr>`).join('')}</table>` : '<p class="muted">Nothing matches.</p>'}</div>${detail}`;
   $('#otype').onchange = e => { OBJ = { ...OBJ, type: e.target.value, id: '' }; exploreObjects(); };
@@ -567,6 +569,7 @@ async function exploreObjects() {
     } catch (e) { $('#oactmsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
   };
   if ($('#odry')) { $('#odry').onclick = runAct(true); $('#oapplyact').onclick = runAct(false); }
+  await bindDraftBar(exploreObjects);
 }
 function plotMap(points) {
   if (!points.length) return '<p class="muted">No objects with a location match. A type needs lat and lon (or latitude and longitude) on the object type.</p>';
@@ -601,6 +604,83 @@ async function exploreMap() {
   $('#mtype').onchange = () => { MAPF.type = $('#mtype').value; MAPF.property = ''; exploreMap(); };
   document.querySelectorAll('[data-open]').forEach(g => g.onclick = () => { OBJ.type = g.dataset.otype; OBJ.id = g.dataset.open; location.hash = '#explore-objects'; });
 }
+async function exploreDrafts() {
+  const list = await api('/api/studio/drafts');
+  const drafts = list.drafts || [];
+  const current = DRAFT.id ? drafts.find(d => d.id === DRAFT.id) : null;
+  let editor = '';
+  if (current) {
+    const one = await api('/api/studio/drafts/one?id=' + encodeURIComponent(current.id));
+    const graph = await api('/api/studio/drafts/graph?draft=' + encodeURIComponent(current.id) + '&view=' + encodeURIComponent(DRAFT.view));
+    editor = `<div class="card draft-tint"><h2>${esc(current.name)} <span class="draft-badge">Draft</span></h2>
+      <p class="small muted">Status ${esc(current.status)} · drafted by ${esc(current.createdBy)} · ${one.ops.length} change${one.ops.length === 1 ? '' : 's'}. Live data stays unchanged until approval.</p>
+      <div class="qb"><select id="dkind">${opts([['node', 'Node'], ['edge', 'Link'], ['merge', 'Merge'], ['split', 'Split']])}</select>
+        <select id="dop">${opts([['upsert', 'Add / update'], ['set', 'Set properties'], ['delete', 'Delete']])}</select>
+        <input id="dlabel" placeholder="Type / label" size="12"><input id="dkey" placeholder="Key or id" size="16">
+        <input id="dfrom" placeholder="From id" size="14"><input id="dto" placeholder="To id" size="14">
+        <input id="dprops" size="36" value="{}" placeholder="properties JSON">
+        <button class="primary" id="dadd">Add to draft</button>
+        <button id="dsubmit">Submit for review</button></div>
+      <div id="dmsg"></div>
+      <h2 style="margin-top:12px">Change set</h2>${one.ops.length ? table(one.ops.map(o => ({ Seq: o.seq, Kind: o.kind, Op: o.op, Object: o.entityId, Property: o.property || '' }))) : '<p class="muted">No edits yet.</p>'}
+      <h2 style="margin-top:12px">Draft graph</h2>
+      <div class="draft-preview">${(graph.nodes || []).slice(0, 40).map(n => `<span class="chip ${n.draft ? 'draft-node' : ''}">${esc(n.label)} ${esc(n.key)}${n.draft ? ` · ${esc(n.draft)}` : ''}</span>`).join('') || '<span class="muted">Empty</span>'}</div></div>`;
+  }
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('drafts')}${draftBar()}
+    <div class="card"><h2>Drafts</h2><p class="muted small">An analyst edits a named draft. The change set is a copy-on-write overlay. Live data is unchanged until a supervisor approves.</p>
+      <div class="qb"><input id="dname" placeholder="Draft name" size="24"><button class="primary" id="dcreate">Create draft</button></div>
+      ${drafts.length ? `<table><tr><th>Name</th><th>Status</th><th>Drafter</th><th>Updated</th><th></th></tr>${drafts.map(d => `<tr class="${d.id === DRAFT.id ? 'draft-tint' : ''}"><td>${esc(d.name)}</td><td>${esc(d.status)}</td><td>${esc(d.createdBy)}</td><td class="small">${esc(d.updatedAt)}</td><td><button data-open-draft="${esc(d.id)}">Open</button></td></tr>`).join('')}</table>` : '<p class="muted">No drafts yet.</p>'}</div>${editor}`;
+  await bindDraftBar(exploreDrafts);
+  $('#dcreate').onclick = async () => { try { const r = await api('/api/studio/drafts', { name: $('#dname').value }); DRAFT.id = r.draft.id; sessionStorage.setItem('sg-draft', DRAFT.id); exploreDrafts(); } catch (e) { alert(e.message); } };
+  document.querySelectorAll('[data-open-draft]').forEach(b => b.onclick = () => { DRAFT.id = b.dataset.openDraft; sessionStorage.setItem('sg-draft', DRAFT.id); exploreDrafts(); });
+  if ($('#dadd')) $('#dadd').onclick = async () => {
+    let props = {}; try { props = JSON.parse($('#dprops').value || '{}'); } catch { $('#dmsg').innerHTML = '<div class="msg err">Properties must be JSON.</div>'; return; }
+    const kind = $('#dkind').value, op = $('#dop').value;
+    const body = { draftId: current.id, kind, op, properties: props, props };
+    if (kind === 'node') { body.label = $('#dlabel').value; body.key = $('#dkey').value; body.id = $('#dkey').value.includes(':') ? $('#dkey').value : undefined; body.entityId = body.id; }
+    if (kind === 'edge') { body.type = $('#dlabel').value; body.from = $('#dfrom').value; body.to = $('#dto').value; }
+    if (kind === 'merge' || kind === 'split') { body.survivorId = $('#dfrom').value; body.absorbedId = $('#dto').value; body.linkType = $('#dlabel').value || 'SAME_AS'; }
+    try { await api('/api/studio/drafts/edit', body); exploreDrafts(); } catch (e) { $('#dmsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  };
+  if ($('#dsubmit')) $('#dsubmit').onclick = async () => { try { await api('/api/studio/drafts/submit', { draftId: current.id }); location.hash = '#explore-draft-review'; } catch (e) { $('#dmsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; } };
+}
+async function exploreDraftReview() {
+  const list = await api('/api/studio/drafts');
+  const pending = (list.drafts || []).filter(d => d.status === 'submitted' || d.id === DRAFT.id);
+  const id = DRAFT.id || pending[0]?.id;
+  if (!id) { V().innerHTML = `<h1>Explore</h1>${exploreTabs('draft-review')}<div class="card empty">No draft is waiting for review.</div>`; return; }
+  const review = await api('/api/studio/drafts/review?id=' + encodeURIComponent(id));
+  const diff = review.diff || { added: [], removed: [], changed: [] };
+  const conflicts = review.conflicts || [];
+  const row = (kind, item) => `<tr><td>${esc(kind)}</td><td>${esc(item.kind)} ${esc(item.id)}</td><td class="small">${esc(JSON.stringify(item.properties || {}))}</td><td>${kind === 'changed' ? '' : `<label class="inl"><input type="checkbox" data-pick="${esc(item.id)}" checked> include</label>`}</td></tr>`;
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('draft-review')}
+    <div class="card"><h2>Review ${esc(review.draft.name)}</h2>
+      <p class="small muted">Drafted by ${esc(review.draft.createdBy)}. Approve all, approve some, reject with a comment, or send back. Live data is unchanged until approval.</p>
+      ${conflicts.filter(c => !c.resolved).length ? `<div class="msg err">Conflicts must be resolved before approval.</div>${table(conflicts.filter(c => !c.resolved).map(c => ({ Object: c.entityId, Property: c.property || '', Live: JSON.stringify(c.live), Draft: JSON.stringify(c.draft) })))}
+        <div class="qb">${conflicts.filter(c => !c.resolved).map(c => `<button data-keep="mine" data-cid="${esc(c.id)}">Keep mine · ${esc(c.entityId)}</button> <button data-keep="live" data-cid="${esc(c.id)}">Keep live · ${esc(c.entityId)}</button>`).join(' ')}</div>` : ''}
+      <h2>Added</h2>${diff.added.length ? `<table><tr><th>Change</th><th>Object</th><th>After</th><th></th></tr>${diff.added.map(i => row('added', i)).join('')}</table>` : '<p class="muted">None</p>'}
+      <h2>Removed</h2>${diff.removed.length ? `<table><tr><th>Change</th><th>Object</th><th>Before</th><th></th></tr>${diff.removed.map(i => row('removed', i)).join('')}</table>` : '<p class="muted">None</p>'}
+      <h2>Changed</h2>${diff.changed.length ? diff.changed.map(i => `<div class="card"><b>${esc(i.kind)} ${esc(i.id)}</b>${table((i.properties || []).map(p => ({ Property: p.property, Before: p.from, After: p.to })))}<label class="inl"><input type="checkbox" data-pick="${esc(i.id)}" checked> include</label></div>`).join('') : '<p class="muted">None</p>'}
+      <div class="qb"><input id="rcomment" size="40" placeholder="Comment"><button class="good" id="rapprove">Approve all</button>
+        <button id="rpartial">Approve selected</button><button id="rreject">Reject</button><button id="rback">Send back</button></div>
+      <div id="rmsg"></div></div>`;
+  const selectedSeqs = () => {
+    const ids = new Set([...document.querySelectorAll('[data-pick]:checked')].map(x => x.dataset.pick));
+    return (review.ops || []).filter(op => ids.has(op.entityId) || ids.has(op.payload?.survivorId)).map(op => op.seq);
+  };
+  const run = async (path, extra = {}) => { try { const r = await api(path, { draftId: id, comment: $('#rcomment').value, ...extra }); $('#rmsg').innerHTML = `<div class="msg ok">${esc(r.draft?.status || 'done')}</div>`; exploreDraftReview(); } catch (e) { $('#rmsg').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; } };
+  $('#rapprove').onclick = () => run('/api/studio/drafts/approve');
+  $('#rpartial').onclick = () => run('/api/studio/drafts/approve', { changeIds: selectedSeqs() });
+  $('#rreject').onclick = () => run('/api/studio/drafts/reject');
+  $('#rback').onclick = () => run('/api/studio/drafts/send-back');
+  document.querySelectorAll('[data-keep]').forEach(b => b.onclick = () => run('/api/studio/drafts/resolve', { conflictId: b.dataset.cid, choice: b.dataset.keep }));
+}
+async function exploreDraftAudit() {
+  const audit = await api('/api/studio/drafts/audit' + (DRAFT.id ? `?id=${encodeURIComponent(DRAFT.id)}` : ''));
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('draft-audit')}${draftBar()}
+    <div class="card"><h2>Audit trail</h2>${(audit.audit || []).length ? table(audit.audit.map(a => ({ When: a.at, Draft: a.draftId, Actor: a.actor, Action: a.action, Detail: JSON.stringify(a.detail || {}) }))) : '<p class="muted">No draft events yet.</p>'}</div>`;
+  await bindDraftBar(exploreDraftAudit);
+}
 async function exploreReview() {
   const r = await api('/api/studio/apps/review');
   const rows = r.proposals || [];
@@ -618,15 +698,29 @@ async function exploreReview() {
 
 // ---------------- Explore: graph explorer tab (the full interactive explorer, studio-styled, same access rules)
 const plural = w => /[^aeiou]y$/i.test(w) ? w.slice(0, -1) + 'ies' : /(s|x|ch|sh)$/i.test(w) ? w + 'es' : w + 's';
-const exploreTabs = on => `<div class="subtabs" role="tablist"><a href="#explore" role="tab" class="${on === 'ask' ? 'on' : ''}">Search and ask</a><a href="#explore-objects" role="tab" class="${on === 'objects' ? 'on' : ''}">Objects</a><a href="#explore-map" role="tab" class="${on === 'map' ? 'on' : ''}">Map</a><a href="#explore-review" role="tab" class="${on === 'review' ? 'on' : ''}">Review</a><a href="#explore-graph" role="tab" class="${on === 'graph' ? 'on' : ''}">Graph explorer</a></div>`;
-const gxSrc = () => { const f = sessionStorage.getItem('sg-focus'); sessionStorage.removeItem('sg-focus'); if (!f) return '/explore/studio'; const m = JSON.parse(f); return `/explore/studio?focus=${encodeURIComponent(m.id)}&focusName=${encodeURIComponent(m.name || '')}${m.geo ? `&flat=${m.geo.lat}&flon=${m.geo.lon}` : ''}`; };
+const exploreTabs = on => `<div class="subtabs" role="tablist"><a href="#explore" role="tab" class="${on === 'ask' ? 'on' : ''}">Search and ask</a><a href="#explore-objects" role="tab" class="${on === 'objects' ? 'on' : ''}">Objects</a><a href="#explore-map" role="tab" class="${on === 'map' ? 'on' : ''}">Map</a><a href="#explore-review" role="tab" class="${on === 'review' ? 'on' : ''}">Review</a><a href="#explore-drafts" role="tab" class="${on === 'drafts' ? 'on' : ''}">Drafts</a><a href="#explore-draft-review" role="tab" class="${on === 'draft-review' ? 'on' : ''}">Draft review</a><a href="#explore-draft-audit" role="tab" class="${on === 'draft-audit' ? 'on' : ''}">Audit trail</a><a href="#explore-graph" role="tab" class="${on === 'graph' ? 'on' : ''}">Graph explorer</a></div>`;
+let DRAFT = { id: sessionStorage.getItem('sg-draft') || '', view: sessionStorage.getItem('sg-draft-view') || 'draft' };
+const draftQuery = () => { const q = new URLSearchParams(); if (DRAFT.id && DRAFT.view !== 'live') { q.set('draft', DRAFT.id); q.set('view', 'draft'); } return q.toString(); };
+const draftBar = () => `<div class="qb draft-bar"><label class="inl">Draft <select id="draft-pick"><option value="">Live data</option></select></label>
+  <label class="inl"><input type="radio" name="draft-view" value="draft" ${DRAFT.view !== 'live' ? 'checked' : ''}> Draft view</label>
+  <label class="inl"><input type="radio" name="draft-view" value="live" ${DRAFT.view === 'live' ? 'checked' : ''}> Live view</label>
+  ${DRAFT.id && DRAFT.view !== 'live' ? '<span class="draft-badge">Draft</span>' : '<span class="muted small">Live</span>'}</div>`;
+async function bindDraftBar(reload) {
+  const list = await api('/api/studio/drafts');
+  const sel = $('#draft-pick'); if (!sel) return;
+  sel.innerHTML = `<option value="">Live data</option>${(list.drafts || []).filter(d => d.status !== 'rejected').map(d => `<option value="${esc(d.id)}" ${d.id === DRAFT.id ? 'selected' : ''}>${esc(d.name)} · ${esc(d.status)}</option>`).join('')}`;
+  sel.onchange = () => { DRAFT.id = sel.value; sessionStorage.setItem('sg-draft', DRAFT.id); reload(); };
+  document.querySelectorAll('input[name=draft-view]').forEach(r => r.onchange = () => { DRAFT.view = r.value; sessionStorage.setItem('sg-draft-view', DRAFT.view); reload(); });
+}
+const gxSrc = () => { const f = sessionStorage.getItem('sg-focus'); sessionStorage.removeItem('sg-focus'); const q = new URLSearchParams(); if (f) { const m = JSON.parse(f); q.set('focus', m.id); q.set('focusName', m.name || ''); if (m.geo) { q.set('flat', m.geo.lat); q.set('flon', m.geo.lon); } } if (DRAFT.id) { q.set('draft', DRAFT.id); q.set('view', DRAFT.view); } const s = q.toString(); return `/explore/studio${s ? `?${s}` : ''}`; };
 async function exploreGraph() {
-  V().innerHTML = `<h1>Explore</h1>${exploreTabs('graph')}<p class="muted small" style="margin:-4px 0 8px">Tools on the left, measures and questions under <b>Analyze</b>, look and saved views under <b>View</b>, pictures and files under <b>Export</b>. Table, chart, history, query and case notebook open at the bottom. <a href="/explore/studio" target="_blank">Open in its own window ↗</a></p>
+  V().innerHTML = `<h1>Explore</h1>${exploreTabs('graph')}${draftBar()}<p class="muted small" style="margin:-4px 0 8px">Tools on the left, measures and questions under <b>Analyze</b>, look and saved views under <b>View</b>, pictures and files under <b>Export</b>. Table, chart, history, query and case notebook open at the bottom. <a href="/explore/studio" target="_blank">Open in its own window ↗</a></p>
   <details class="card" style="padding:8px 14px;margin-bottom:8px"><summary><b>Use this viewer in another app, or from code</b></summary><p class="small muted">Copy one of these. Everything goes through the same access rules as this studio. The SDK files are in <code>sdk/js</code> and <code>sdk/python</code>.</p>
     <label class="small">Embed in a web page served by this app</label><textarea readonly rows="3" style="width:100%;font-family:monospace;font-size:12px">&lt;div id="graph"&gt;&lt;/div&gt;&lt;script type="module"&gt;import { embedViewer } from '/sdk/streamgraph.js'; embedViewer(document.getElementById('graph'), { search: 'Ada', drawer: 'table' });&lt;/script&gt;</textarea>
     <label class="small">Python</label><textarea readonly rows="2" style="width:100%;font-family:monospace;font-size:12px">from streamgraph_client import StreamGraph
 print(StreamGraph("http://127.0.0.1:8080").query({"a": {"type": "Customer"}})["count"])</textarea></details>
   <iframe id="gx" title="Graph explorer" src="${gxSrc()}" style="width:100%;height:calc(100vh - 190px);min-height:520px;border:1px solid #dde2e8;border-radius:10px;background:#fff"></iframe>`;
+  await bindDraftBar(exploreGraph);
 }
 
 // ---------------- Live processing: Flink (stream metrics + alerts) and entity matching (Duke / Splink)
@@ -902,7 +996,7 @@ async function agents() {
   };
   loadPending(); loadReviews(); loadExtracts(); loadThreads(); loadSchedules(); loadTraces();
 }
-const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-objects': exploreObjects, '#explore-map': exploreMap, '#explore-review': exploreReview, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
+const ROUTES = { '#home': home, '#add': wizard, '#link': link, '#clean': clean, '#explore': explore, '#explore-objects': exploreObjects, '#explore-map': exploreMap, '#explore-review': exploreReview, '#explore-drafts': exploreDrafts, '#explore-draft-review': exploreDraftReview, '#explore-draft-audit': exploreDraftAudit, '#explore-graph': exploreGraph, '#processing': processing, '#syncout': syncout, '#access': access, '#agents': agents, '#settings': settings };
 async function showClearance() {
   try {
     const s = await api('/api/studio/apps/session');

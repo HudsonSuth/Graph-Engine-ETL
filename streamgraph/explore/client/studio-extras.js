@@ -359,6 +359,24 @@ selListeners.push(() => three?.highlight(new Set(S.selected)));
 
 // ---------------------------------------------------------------- deep links from the studio (?q=… search, ?drawer=…, ?select=…)
 const params = new URLSearchParams(location.search);
+if (params.get('draft')) {
+  const badge = document.createElement('span');
+  badge.id = 'sg-draft-badge';
+  badge.textContent = params.get('view') === 'live' ? 'Live' : 'Draft';
+  badge.title = params.get('view') === 'live' ? 'Showing live data' : 'Showing the draft overlay on live data';
+  badge.style.cssText = 'background:#f59e0b;color:#1d2430;border-radius:99px;padding:3px 8px;font-size:12px;font-weight:600';
+  document.querySelector('header')?.append(badge);
+  const tint = () => {
+    if (params.get('view') === 'live') return;
+    X.graph.forEachNode((id, attr) => {
+      const mark = attr.item?.properties?._draft;
+      if (mark) X.graph.setNodeAttribute(id, 'color', mark === 'added' ? '#f59e0b' : '#fbbf24');
+    });
+    X.renderer?.refresh();
+  };
+  setTimeout(tint, 400);
+  selListeners.push(tint);
+}
 if (params.get('q')) { $('#search').value = params.get('q'); X.searchGraph(params.get('q')); }
 if (params.get('drawer') && TABS[params.get('drawer')]) setTimeout(() => openTab(params.get('drawer')), 600);
 nlInit();

@@ -24,6 +24,7 @@ import { actionCatalog, applyAction, listAudit } from './actions.js';
 import { bindMarkings } from './markings.js';
 import { decide, listQueue, proposeSplink } from './review.js';
 import { handleRecordMatch } from './record-match/http.js';
+import { handleDraftApi, overlayStore } from './drafts.js';
 import { loadTboxSchema } from './shacl/tbox.js';
 import { extractCypher } from './kuzu.js'; // pure helpers (no native dep at import time)
 import { HumanMessage } from '@langchain/core/messages';
@@ -301,6 +302,12 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         const out = await handleRecordMatch(app, graph, req, url, posted);
         return json(res, out.status, out.body);
       }
+      if (p.startsWith('/api/drafts')) {
+        const posted = req.method === 'POST' ? await body() : {};
+        const who = studio.whoIs ? await studio.whoIs(req) : { subject: { id: 'owner', role: 'admin' } };
+        const out = await handleDraftApi(graph, req, url, posted, { ...who, engine: studio.engine });
+        return json(res, out.status, out.body);
+      }
       const rulePath = /^\/api\/alerts\/rules\/([^/]+)$/.exec(p);
       if (rulePath && (req.method === 'POST' || req.method === 'DELETE')) {
         const id = decodeURIComponent(rulePath[1]);
@@ -319,7 +326,10 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
         app.broadcast('state', app.state());
         return json(res, 200, { alert });
       }
-      if (p === '/api/graph') return json(res, 200, { nodes: graph.nodes(), edges: graph.edges(), version: graph.version });
+      if (p === '/api/graph') {
+        const view = overlayStore(graph, url.searchParams.get('draft'), { view: url.searchParams.get('view') || 'draft' });
+        return json(res, 200, { nodes: view.nodes(), edges: view.edges(), version: graph.version, draft: url.searchParams.get('draft') || null });
+      }
       if (p === '/api/query') { const { pattern, limit, where } = await body(); return json(res, 200, { rows: graph.query(pattern, limit, where) }); }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
       if (p === '/api/kuzu' && req.method === 'GET') {
