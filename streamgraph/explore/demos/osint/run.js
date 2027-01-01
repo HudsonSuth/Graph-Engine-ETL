@@ -40,7 +40,7 @@ export async function startOsintDemo({ port = Number(process.env.PORT || 8080), 
     close: async () => {
       await close();
       try { app.sg.app.graph?.close?.(); } catch { /* already closed */ }
-      try { app.sg.studio?.policy?.g?.close?.(); } catch { /* already closed */ }
+      try { app.sg.studio?.policy?.close?.(); } catch { /* already closed */ }
       try { app.ex?.history?.close?.(); } catch { /* already closed */ }
     },
   };

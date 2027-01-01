@@ -86,6 +86,9 @@ export async function loadOsintDemo({ graph, app, ex, datasetRoles = null, log =
     await ex.adapter.flush();
   }
 
+  // Register policy fields now. The first Explore session used to do this, one SQLite commit per field.
+  try { app?.onTick?.(); } catch (e) { log?.(`[osint-demo] policy fields: ${e.message}`); }
+
   const counts = graph.counts();
   log?.(`[osint-demo] ${counts.nodes} nodes, ${counts.edges} links, review queue ${app?.osintDemo?.review ?? 0}`);
   return { ...built, counts, review: app?.osintDemo?.review ?? 0, explore: OSINT_EXPLORE_PATH };

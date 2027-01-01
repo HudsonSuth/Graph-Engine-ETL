@@ -5,6 +5,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { closeSqlite, tuneSqlite } from '../../src/graph.js';
 
 const nodeItem = (id, n) => ({ id: `sg:node:${id}`, kind: 'node', type: n.label, label: String(n.props?.name ?? n.props?.title ?? n.key), properties: { ...n.props, key: String(n.key) }, sources: [{ sourceId: 'streamgraph', nativeId: id }] });
 const edgeItem = (id, e) => ({ id: `sg:link:${id}`, kind: 'link', type: e.type, fromId: `sg:node:${e.from}`, toId: `sg:node:${e.to}`, properties: { ...e.props }, sources: [{ sourceId: 'streamgraph', nativeId: id }] });
@@ -14,7 +15,9 @@ const BROKEN = () => process.env.HISTORY_IMPL === 'broken'; // DELIBERATELY WRON
 export class GraphHistory {
   constructor({ dataDir = null, graph, now = () => Date.now() }) {
     if (dataDir) mkdirSync(dataDir, { recursive: true });
-    this.db = new DatabaseSync(dataDir ? join(dataDir, 'history.db') : ':memory:'); this.graph = graph; this.now = now;
+    this.file = dataDir ? join(dataDir, 'history.db') : ':memory:';
+    this.db = new DatabaseSync(this.file); this.graph = graph; this.now = now;
+    tuneSqlite(this.db, this.file);
     this.db.exec(`CREATE TABLE IF NOT EXISTS ev(seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT, op TEXT, id TEXT, data TEXT);
       CREATE INDEX IF NOT EXISTS ev_at ON ev(at);`);
     this.ins = this.db.prepare('INSERT INTO ev(at,kind,op,id,data) VALUES(?,?,?,?,?)');
@@ -74,5 +77,5 @@ export class GraphHistory {
     return out;
   }
   clear() { this.db.exec('DELETE FROM ev'); }
-  close() { try { this.db.close(); } catch {} }
+  close() { closeSqlite(this.db, this.file); }
 }
