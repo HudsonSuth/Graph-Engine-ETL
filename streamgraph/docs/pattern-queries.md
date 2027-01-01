@@ -46,7 +46,7 @@ RETURN [DISTINCT] item [, item ...]
 - Default timeout 3 s, default 100 rows (hard cap 1000), expansion cap, hop cap
 - Cost estimate uses `explore/shared/cost.js`. A high estimate is returned in `warnings`
 - Access rules and markings apply during the match. A hidden node or link is not walked. A hidden field cannot be used in WHERE. Returned properties are masked
-- Per-dataset roles are applied when the caller passes `allowDataset`. Main does not define dataset roles yet
+- Per-dataset roles apply on the same path. A user with no `viewer` role on a node's dataset gets nothing from that node. The owner is a superuser.
 - Parse errors include line and column
 
 ## API

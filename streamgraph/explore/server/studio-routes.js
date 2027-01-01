@@ -210,7 +210,7 @@ export function studioRoutes(ex) {
         try { parseCypher(b.cypher); }
         catch {
           if (!graph) throw fail(400, 'The built-in graph is not available for this query.');
-          const access = await buildAccess({ engine, subject: subject(), graph, markings: graph.markings, action: 'query', env: { via: 'ui' } });
+          const access = await buildAccess({ engine, subject: subject(), graph, markings: graph.markings, action: 'query', env: { via: 'ui' }, datasetRoles: studio?.datasetRoles });
           const ran = await runPatternQuery(graph, b.cypher, { params: b.params || {}, maxRows: b.limit, timeoutMs: b.timeoutMs, access });
           const toItem = (v) => {
             if (!v || typeof v !== 'object') return v;

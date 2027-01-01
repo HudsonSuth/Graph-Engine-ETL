@@ -7,6 +7,7 @@ import { AbacEngine, MASK } from '../src/abac/engine.js';
 import { compilePolicy, REDACTED } from '../src/markings.js';
 import { parseQuery, runPatternQuery, buildAccess } from '../src/pattern-query/index.js';
 import { startServer } from '../src/app.js';
+import { createDatasetRoles } from '../src/auth/dataset-roles.js';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -145,6 +146,61 @@ test('row limits, expansion limits and timeouts stop a query', async () => {
     () => runPatternQuery(g, 'MATCH (c:Customer)-[:KNOWS*1..20]->(x) RETURN x.key AS k', { maxHops: 8 }),
     e => /capped at 8/.test(e.message),
   );
+});
+
+test('dataset roles hide a node from a user with no role on that dataset', async () => {
+  const g = shop();
+  g.upsertNode('Customer:c9', 'Customer', 'c9', { name: 'Zed', email: 'zed@x.io', _src_shop: 'true' });
+  const dir = mkdtempSync(join(tmpdir(), 'sg-pq-roles-'));
+  const roles = createDatasetRoles({ dataDir: dir });
+  const store = new PolicyStore(':memory:');
+  store.putUser({ id: 'lee', name: 'Lee', role: 'analyst', clearance: 3 });
+  store.setEntity('Customer', { tags: [], classification: 0 });
+  store.setField('Customer', 'name', 'low');
+  store.setField('Customer', 'email', 'low');
+  store.setField('Customer', 'key', 'low');
+  const engine = new AbacEngine(store);
+  const lee = engine.subject('lee');
+  const denied = await buildAccess({ engine, subject: lee, graph: g, markings: g.markings, datasetRoles: roles });
+  const hidden = await runPatternQuery(g, 'MATCH (c:Customer {key:"c9"}) RETURN c.key AS k, c.email AS email', { access: denied, maxRows: 10 });
+  assert.equal(hidden.rows.length, 0);
+  assert.ok(!JSON.stringify(hidden).includes('zed@x.io'));
+  roles.assign({ userId: 'lee', dataset: 'shop', role: 'viewer' });
+  const allowed = await buildAccess({ engine, subject: lee, graph: g, markings: g.markings, datasetRoles: roles });
+  const shown = await runPatternQuery(g, 'MATCH (c:Customer {key:"c9"}) RETURN c.key AS k', { access: allowed, maxRows: 10 });
+  assert.deepEqual(shown.rows, [{ k: 'c9' }]);
+});
+
+test('/api/query returns nothing when the caller has no dataset role', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sg-pq-http-roles-'));
+  const started = await startServer({ port: 0, dataDir: dir, log: () => {} });
+  try {
+    started.app.graph.upsertNode('Customer:c9', 'Customer', 'c9', { name: 'Zed', email: 'zed@x.io', _src_shop: 'true' });
+    started.app.onTick();
+    started.studio.policy.setEntity('Customer', { tags: [], classification: 0 });
+    started.studio.policy.setField('Customer', 'name', 'low');
+    started.studio.policy.setField('Customer', 'email', 'low');
+    started.studio.policy.putUser({ id: 'lee', name: 'Lee', role: 'analyst', clearance: 3 });
+    const port = started.app.port;
+    const post = async (headers = {}) => {
+      const r = await fetch(`http://127.0.0.1:${port}/api/query`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ cypher: 'MATCH (c:Customer {key:"c9"}) RETURN c.key AS k, c.email AS email LIMIT 5' }),
+      });
+      return { status: r.status, body: await r.json() };
+    };
+    const denied = await post({ 'x-sg-as': 'lee' });
+    assert.equal(denied.status, 200);
+    assert.equal(denied.body.rows.length, 0);
+    assert.ok(!JSON.stringify(denied.body).includes('zed@x.io'));
+    started.studio.datasetRoles.assign({ userId: 'lee', dataset: 'shop', role: 'viewer' });
+    const allowed = await post({ 'x-sg-as': 'lee' });
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.body.rows[0].k, 'c9');
+  } finally {
+    await started.close();
+  }
 });
 
 test('legacy chain patterns still run on /api/query', async () => {

@@ -9,11 +9,13 @@ import { join } from 'node:path';
 import { startCombined } from '../../combined.js';
 import { loadConfig } from '../../server/app.js';
 import { GEO_DIR, buildGeoGraph, ingestGeo, loadGeoFixture } from './graph.js';
+import { enableDemoLocal } from '../../../src/demo-local.js';
 
 export const APP_ROOT = join(GEO_DIR, '../../..');
 export function publishStyle() { copyFileSync(join(GEO_DIR, 'style.json'), join(APP_ROOT, 'explore/public/geo-style.json')); }
 
 export async function startGeoDemo({ port = Number(process.env.PORT || 8080), dataDir, log = console.log, all = false, stream = false, flink = false, offline = false, config: over = {}, since = all ? null : '2026-10-01' } = {}) {
+  enableDemoLocal();
   publishStyle();
   const base = loadConfig(join(GEO_DIR, 'explore.config.json'));
   const config = { ...base, ...over, savedViews: { seedFile: join(GEO_DIR, 'views.json') }, geo: { ...base.geo, ...(offline ? { basemap: 'offline' } : {}), ...(over.geo || {}) } };

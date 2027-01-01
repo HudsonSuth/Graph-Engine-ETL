@@ -66,7 +66,9 @@ export function createHarness({ dataDir, secret, env = process.env, engine, emit
     const p = (async () => {
       const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
       const cmd = entry.command?.length ? entry.command : [process.execPath, BRIDGE_SCRIPT, '--data', dataDir];
-      const t = new StdioClientTransport({ command: cmd[0], args: cmd.slice(1), env: Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === 'string')), stderr: 'pipe' });
+      const childEnv = Object.fromEntries(Object.entries(env).filter(([, v]) => typeof v === 'string'));
+      for (const k of ['STREAMGRAPH_SECRETS_KEY', 'STREAMGRAPH_SECRETS_PASSPHRASE', 'SECRETS_IMPL']) if (process.env[k] && childEnv[k] == null) childEnv[k] = process.env[k];
+      const t = new StdioClientTransport({ command: cmd[0], args: cmd.slice(1), env: childEnv, stderr: 'pipe' });
       const client = new Client({ name: 'streamgraph-harness', version: '0.1.0' });
       await client.connect(t); return client;
     })().catch(e => { clients.delete(key); throw e; });

@@ -22,7 +22,7 @@ export async function runPatternQuery(graph, cypher, opts = {}) {
     throw e;
   }
   const access = opts.access || (opts.engine || opts.subject
-    ? await buildAccess({ engine: opts.engine, subject: opts.subject, graph, markings: opts.markings ?? graph.markings, action: opts.action || 'query', env: opts.env, allowDataset: opts.allowDataset })
+    ? await buildAccess({ engine: opts.engine, subject: opts.subject, graph, markings: opts.markings ?? graph.markings, action: opts.action || 'query', env: opts.env, allowDataset: opts.allowDataset, datasetRoles: opts.datasetRoles })
     : openAccess());
   const cost = estimateQueryCost(graph, ast);
   const budget = makeBudget(limits, opts.now);

@@ -3,7 +3,7 @@ import { REDACTED, openRecord, policyFor } from '../markings.js';
 
 const hiddenValue = v => v === MASK || v === REDACTED;
 
-export async function buildAccess({ engine = null, subject = null, graph = null, markings = null, action = 'query', env = { via: 'api' }, allowDataset = null } = {}) {
+export async function buildAccess({ engine = null, subject = null, graph = null, markings = null, action = 'query', env = { via: 'api' }, allowDataset = null, datasetRoles = null } = {}) {
   const policy = markings?.compiled ? markings : (graph ? policyFor(graph) : null);
   const labels = new Set();
   if (graph) {
@@ -19,10 +19,15 @@ export async function buildAccess({ engine = null, subject = null, graph = null,
     }
   }
 
+  const datasetOk = (record) => {
+    if (typeof allowDataset === 'function' && !allowDataset(record)) return false;
+    if (!datasetRoles || !subject) return true;
+    return datasetRoles.allowsNode(subject, record, 'viewer', subject?.datasetRoles);
+  };
   const markedNode = (node) => {
     if (!node) return null;
     if (!allowed.has(node.label)) return null;
-    if (typeof allowDataset === 'function' && !allowDataset(node)) return null;
+    if (!datasetOk(node)) return null;
     if (!policy) return node;
     const opened = openRecord({ id: node.id, label: node.label, type: node.label, props: node.props }, policy, { path: 'query' });
     if (!opened) return null;
@@ -32,6 +37,10 @@ export async function buildAccess({ engine = null, subject = null, graph = null,
     if (!edge) return null;
     if (!allowed.has(edge.type)) return null;
     if (typeof allowDataset === 'function' && !allowDataset(edge)) return null;
+    if (datasetRoles && subject && graph) {
+      const from = graph.getNode(edge.from), to = graph.getNode(edge.to);
+      if (!from || !to || !datasetOk(from) || !datasetOk(to)) return null;
+    }
     if (!policy) return edge;
     const opened = openRecord({ id: edge.id, label: edge.type, type: edge.type, props: edge.props }, policy, { path: 'query' });
     if (!opened) return null;
