@@ -17,6 +17,7 @@ import { suggestMatches, suggestRelationships, suggestMapping } from './match.js
 import { PolicyStore } from '../abac/policy.js';
 import { AbacEngine, ACTIONS, MASK } from '../abac/engine.js';
 import { viewGraph, viewRows } from '../abac/guard.js';
+import { isCypherRequest, runQueryBody, buildAccess } from '../pattern-query/index.js';
 import { canSeeMark, guardExport, guardExportRows, policyFor } from '../markings.js';
 import { answerQuestion, applyAppAction, groundRows, listTypes, mapPoints, objectView, reviewDecision, reviewQueue, searchObjects, sessionView } from '../apps.js';
 import { SyncOut } from '../syncout/index.js';
@@ -620,7 +621,26 @@ export async function createStudio({ app, dataDir, auth = null }) {
       try {
         const who = await whoIs(req), env = { via: 'api' };
         if (p === '/api/graph') { const v = await viewGraph(engine, who.subject, 'read', app.graph.nodes(), app.graph.edges(), env); send(200, { nodes: v.nodes, edges: v.edges, version: app.graph.version, hidden: v.hidden }); return true; }
-        if (p === '/api/query' && req.method === 'POST') { const { readBody } = await import('../app.js'); const x = await readBody(req); const { pattern, limit, where } = x.length ? JSON.parse(x) : {}; const v = await viewRows(engine, who.subject, 'query', app.graph.query(pattern, limit, where), env); send(200, { rows: v.rows, hidden: v.hidden }); return true; }
+        if (p === '/api/query' && req.method === 'POST') {
+          const { readBody } = await import('../app.js');
+          const x = await readBody(req);
+          const body = x.length ? JSON.parse(x) : {};
+          try {
+            if (isCypherRequest(body)) {
+              const access = await buildAccess({ engine, subject: who.subject, graph: app.graph, markings: app.graph.markings, action: 'query', env });
+              const result = await runQueryBody(app.graph, body, { access, engine, subject: who.subject });
+              send(200, result);
+              return true;
+            }
+            const { pattern, limit, where } = body;
+            const v = await viewRows(engine, who.subject, 'query', app.graph.query(pattern, limit, where), env);
+            send(200, { rows: v.rows, hidden: v.hidden });
+            return true;
+          } catch (e) {
+            send(e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset });
+            return true;
+          }
+        }
         if (p === '/api/export.cypher') {
           const demo = url.searchParams.get('demo') === '1';
           const exported = guardExport(app.graph.nodes(), app.graph.edges(), { demo, policy: policyFor(app.graph) });

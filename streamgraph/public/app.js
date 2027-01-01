@@ -159,10 +159,14 @@ async function refreshGraph() {
   gBusy = false;
 }
 $('#runq').onclick = async () => {
-  const r = await api('/api/query', { pattern: $('#q').value || $('#q').placeholder }); cy.nodes().removeClass('hl');
+  const text = $('#q').value || $('#q').placeholder;
+  const body = /^\s*MATCH\b/i.test(text) ? { cypher: text } : { pattern: text };
+  const r = await api('/api/query', body); cy.nodes().removeClass('hl');
   if (r.error) return $('#qout').textContent = r.error;
-  r.rows.forEach(row => Object.values(row).forEach(v => v.label && cy.getElementById(v.id).addClass('hl')));
-  $('#qout').textContent = `${r.rows.length} rows\n` + r.rows.slice(0, 15).map(row => Object.entries(row).map(([k, v]) => `${k}=${v.label ? v.label + ':' + v.key : v.type}`).join('  ')).join('\n');
+  const rows = r.rows || [];
+  rows.forEach(row => Object.values(row).forEach(v => v && v.label && v.id && cy.getElementById(v.id).addClass('hl')));
+  (r.nodes || []).forEach(n => n.id && cy.getElementById(n.id).addClass('hl'));
+  $('#qout').textContent = `${rows.length} rows\n` + rows.slice(0, 15).map(row => Object.entries(row).map(([k, v]) => `${k}=${v && v.label ? v.label + ':' + v.key : v && v.type ? v.type : v}`).join('  ')).join('\n');
 };
 
 $('#agentmode').onclick = () => {
