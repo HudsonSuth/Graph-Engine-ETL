@@ -25,6 +25,7 @@ export const SHORTCUTS = [
   ['P', 'Pin or unpin selection'], ['N', 'Add neighbours to the selection'], ['F', 'Fit camera to selection (or everything)'],
   ['L', 'Lasso select (drag; Shift adds, Alt removes)'], ['B', 'Box select (drag; Shift adds, Alt removes)'], ['G', 'Find paths between the two selected nodes'],
   ['A', 'Run the chosen algorithm'], ['Ctrl+A', 'Select all visible'], ['Ctrl+Z', 'Undo'], ['/', 'Search'], ['Esc', 'Close menu / tool, then clear selection'],
+  ['Space', 'Play or pause the time slider'], ['[', 'Step the time slider back'], [']', 'Step the time slider forward'],
   ['Right-click', 'Context menu on a node, link or the canvas'], ['?', 'Show this list'],
 ];
 

@@ -7,10 +7,26 @@ import { TEMPORAL_WRONG, contentKey } from './temporal.js';
 export const nodeId = (label, key) => `${label}:${key}`;
 export const edgeId = (type, from, to) => `${from}-[${type}]->${to}`;
 
+/** File-backed stores use WAL so a burst of writes is not one fsync per commit. Memory databases stay in memory. */
+export function tuneSqlite(db, file) {
+  if (!file || file === ':memory:') return;
+  db.exec('PRAGMA journal_mode=WAL');
+  db.exec('PRAGMA synchronous=NORMAL');
+}
+
+export function closeSqlite(db, file) {
+  if (!db) return;
+  try {
+    if (file && file !== ':memory:') db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch { /* the handle is closing either way */ }
+  try { db.close(); } catch { /* already closed */ }
+}
+
 export class GraphStore {
   constructor(file = ':memory:') {
     this.file = file;
     this.db = new DatabaseSync(file);
+    tuneSqlite(this.db, file);
     this.db.exec(`CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, label TEXT, key TEXT, props TEXT);
       CREATE TABLE IF NOT EXISTS edges(id TEXT PRIMARY KEY, type TEXT, src TEXT, dst TEXT, props TEXT);
       CREATE INDEX IF NOT EXISTS e_src ON edges(src); CREATE INDEX IF NOT EXISTS e_dst ON edges(dst);
@@ -96,7 +112,7 @@ export class GraphStore {
     if (!cols.has('restore_of')) this.db.exec('ALTER TABLE pipeline_runs ADD COLUMN restore_of TEXT');
   }
   #log(kind, op, id, data, extra) { this.db.prepare('INSERT INTO changes(kind,op,id,data) VALUES(?,?,?,?)').run(kind, op, id, JSON.stringify(extra ? { ...data, ...extra } : data)); }
-  transact(fn) { return this.#tx(fn); }
+  transact(fn) { return this.transaction(fn); }
   #ends(src, dst) { const a = this.db.prepare('SELECT label,key FROM nodes WHERE id=?'); const f = a.get(src), t = a.get(dst); return { from: f && { label: f.label, key: f.key }, to: t && { label: t.label, key: t.key } }; }
   maxSeq() { return Math.max(this.db.prepare('SELECT coalesce(max(seq),0) m FROM changes').get().m, this.db.prepare("SELECT seq FROM sqlite_sequence WHERE name='changes'").get()?.seq || 0); }
   minSeq() { return this.db.prepare('SELECT min(seq) m FROM changes').get().m; } // null when the log is empty
@@ -265,7 +281,9 @@ export class GraphStore {
       tx_from: r.tx_from, tx_to: r.tx_to, run_id: r.run_id, current: false,
     };
   }
-  close() { try { this.db.close(); } catch { /* already closed */ } }
+  close() { closeSqlite(this.db, this.file); }
+  /** Run fn inside one SQLite transaction. Nested callers must not begin a second transaction. */
+  transaction(fn) { return this.#tx(fn); }
 
   saveRun(run) {
     const shacl = run.shacl || {};

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "theme": "light",
+  "nodeDefaults": {
+    "shape": "circle",
+    "size": 7,
+    "label": { "show": "auto", "maxLength": 32, "fontSize": 12 }
+  },
+  "linkDefaults": { "width": 1.2, "style": "solid", "arrow": "triangle", "opacity": 0.75 },
+  "legend": { "title": "Highlander Ridge OSINT demo (synthetic, MIT)" },
+  "nodeTypes": {
+    "Organization": { "color": "#2563EB", "size": 10 },
+    "Person": { "color": "#7C3AED", "size": 8 },
+    "Account": { "color": "#059669", "size": 7 },
+    "Transfer": { "color": "#D97706", "size": 6 },
+    "Vessel": { "color": "#0EA5E9", "size": 8 },
+    "Aircraft": { "color": "#38BDF8", "size": 7 },
+    "Shipment": { "color": "#F59E0B", "size": 6 },
+    "Place": { "color": "#16A34A", "size": 7 },
+    "Address": { "color": "#65A30D", "size": 5 },
+    "Phone": { "color": "#DB2777", "size": 5 },
+    "Email": { "color": "#E11D48", "size": 5 },
+    "Domain": { "color": "#9333EA", "size": 5 },
+    "NewsReport": { "color": "#475569", "size": 6 },
+    "Document": { "color": "#334155", "size": 6 },
+    "Section": { "color": "#64748B", "size": 5 },
+    "Event": { "color": "#94A3B8", "size": 5 }
+  },
+  "linkTypes": {
+    "BROKERS_FOR": { "color": "#DC2626", "width": 2.4 },
+    "SENT": { "color": "#D97706", "width": 2 },
+    "RECEIVED": { "color": "#D97706", "width": 2 },
+    "HOLDS": { "color": "#059669" },
+    "WORKS_AT": { "color": "#7C3AED" },
+    "ALIAS_OF": { "color": "#F97316", "width": 2 }
+  }
+}

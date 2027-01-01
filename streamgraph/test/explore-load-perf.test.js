@@ -11,8 +11,8 @@ import { fileURLToPath } from 'node:url';
 import { loadConfig } from '../explore/server/app.js';
 import { startCombined } from '../explore/combined.js';
 
-// 52 KB covers the 2026-12-23 startup shell: HTML + boot.js + responsive shell.js (4.8 KB raw) + auth-bar.js measured at 49.7 KB raw.
-const EAGER_RAW_BUDGET = 52_000;
+// 54 KB covers the startup shell after the Time panel gained step, mode, and before/after controls.
+const EAGER_RAW_BUDGET = 54_000;
 const EAGER_GZIP_BUDGET = 16_000;
 const LINE_BUDGET = 4000;
 const HEAVY = ['/explore/map.js', '/explore/three-d.js', '/explore/vendor/maplibre/maplibre-gl.mjs', '/explore/vendor/maplibre/maplibre-gl.css', '/explore/milsymbol.js'];

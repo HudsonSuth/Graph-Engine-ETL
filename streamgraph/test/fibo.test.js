@@ -175,6 +175,12 @@ test('demo runner binds to loopback and serves Explore', { timeout: 60000 }, asy
     assert.equal(rdf.status, 200);
     const body = await rdf.text();
     assert.match(body, /LegalEntity|Citigroup|urn:streamgraph/);
+    const tSession = Date.now();
+    const session = await fetch(`http://127.0.0.1:${app.port}/api/explore/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(session.status, 200);
+    const snap = await session.json();
+    console.log(`FIBO demo session fetch: ${Date.now() - tSession} ms`);
+    assert.ok((snap.snapshot?.items || []).some(it => it.kind === 'node'), 'FIBO Explore session has nodes');
   } finally {
     await app.close();
   }

@@ -1,8 +1,4 @@
-// Explore shell behaviour for narrow windows. Loaded as a plain deferred script so the page becomes
-// usable before the graph runtime arrives, and without touching the graph bundle.
-// - keeps --header-h equal to the (possibly wrapped) toolbar height, so drawers start below it
-// - turns the Tools and Inspector side panels into off-canvas drawers below 1100px
-// - mirrors the active view-mode button into aria-pressed for assistive technology
+// Explore shell: narrow-window drawers, header height, aria-pressed.
 (function () {
   'use strict';
   const doc = document, root = doc.documentElement, body = doc.body;
@@ -109,4 +105,5 @@
   }
 
   body.dataset.shell = '1';
+  const story = doc.createElement('script'); story.src = '/explore/osint-story.js'; body.appendChild(story);
 })();

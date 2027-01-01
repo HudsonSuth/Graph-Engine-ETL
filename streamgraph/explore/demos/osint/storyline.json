@@ -1,0 +1,62 @@
+{
+  "title": "Highlander Ridge OSINT demo",
+  "openingView": "osint-opening",
+  "style": "/explore/osint-style.json",
+  "path": {
+    "from": "Organization:highlander-ridge",
+    "to": "Organization:northglass-maritime",
+    "via": "Person:mara-ellison",
+    "exploreFrom": "sg:node:Organization:highlander-ridge",
+    "exploreTo": "sg:node:Organization:northglass-maritime",
+    "exploreVia": "sg:node:Person:mara-ellison"
+  },
+  "brokerId": "Person:mara-ellison",
+  "reviewHint": "Resolve Mara Ellison across payroll, shipping, and the investigation file.",
+  "steps": [
+    {
+      "id": "open",
+      "title": "Open the investigation",
+      "body": "Highlander Ridge is a veteran-owned IT consultancy. Start from the opening view and confirm the firm, its staff, and the first vendors.",
+      "view": "osint-opening",
+      "action": "view"
+    },
+    {
+      "id": "broker",
+      "title": "Find the broker",
+      "body": "Run Analyze → betweenness, or load this step. Mara Ellison sits between the consultancy cluster and Northglass Maritime Holdings.",
+      "view": "osint-broker",
+      "action": "analyze",
+      "node": "Person:mara-ellison"
+    },
+    {
+      "id": "money",
+      "title": "Follow the money path",
+      "body": "Open Paths and find the route from Highlander Ridge to Northglass. The transfers pass through the Ellison clearing account.",
+      "view": "osint-money",
+      "action": "path",
+      "from": "Organization:highlander-ridge",
+      "to": "Organization:northglass-maritime"
+    },
+    {
+      "id": "duplicates",
+      "title": "Resolve duplicate identities",
+      "body": "Payroll, shipping, and the investigation file spell the same people differently. Open the review queue and compare the pending pairs.",
+      "view": "osint-duplicates",
+      "action": "review"
+    },
+    {
+      "id": "timeline",
+      "title": "Play the timeline",
+      "body": "Use the time slider or Play. Invoices, vessel calls, and news notes land over several weeks in October and November 2026.",
+      "view": "osint-timeline",
+      "action": "time"
+    },
+    {
+      "id": "map",
+      "title": "See it on the map",
+      "body": "Switch to Map. Offices, the Baltimore freight desk, Kestrel Yard, Chesapeake positions, and Rotterdam sit on public geography.",
+      "view": "osint-map",
+      "action": "map"
+    }
+  ]
+}

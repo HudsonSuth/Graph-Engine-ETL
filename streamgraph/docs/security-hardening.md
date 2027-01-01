@@ -18,7 +18,7 @@ The bind address must be `127.0.0.1` or `::1`. Combining the opt-in with `HOST=0
 
 `AUTH_DEFAULT_IMPL=wrong` silently falls back to the Owner. `test/wrong-auth-default.test.js` requires that to fail.
 
-Demos (`npm run demo`, `demo:combined`, `demo:fibo`, `demo:geo`, `demo:record-match`, and the Vercel snapshot) pass `--local-owner` or call `enableDemoLocal()` so they still start on this computer. They also set a demo-only `STREAMGRAPH_SECRETS_KEY` when none is configured. Do not use that key for a real install.
+Demos (`npm run demo`, `demo:combined`, `demo:fibo`, `demo:geo`, `demo:record-match`, `demo:osint`, and the Vercel snapshot) pass `--local-owner` or call `enableDemoLocal()` so they still start on this computer. They also set a demo-only `STREAMGRAPH_SECRETS_KEY` when none is configured. Do not use that key for a real install.
 
 ## Dataset roles
 

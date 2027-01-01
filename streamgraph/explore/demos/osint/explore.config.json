@@ -1,0 +1,22 @@
+{
+  "mode": "inprocess",
+  "principal": { "id": "local", "roles": ["analyst"] },
+  "access": {
+    "defaultRead": ["role:analyst"],
+    "sources": { "streamgraph": { "read": ["role:analyst"] } }
+  },
+  "streams": ["streamgraph"],
+  "connectors": [],
+  "views": [],
+  "mcp": {
+    "enabled": true,
+    "http": true,
+    "allowWrites": false,
+    "maxResults": 500,
+    "actAs": "owner",
+    "principal": { "id": "mcp", "roles": ["analyst"] }
+  },
+  "processor": { "enabled": false },
+  "markings": { "clearance": "INTERNAL" },
+  "geo": { "basemap": "offline" }
+}
