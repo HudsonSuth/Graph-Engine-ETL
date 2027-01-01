@@ -340,7 +340,7 @@ async function search() {
     + (r.results.length ? table(r.results.map(x => ({ Type: x.type, Name: x.name || x.key, ...x.props }))) : '<p class="muted">Nothing found.</p>');
 }
 async function ask() {
-  try { lastAns = await api('/api/studio/ask', { question: Q }); render(lastAns); } catch (e) { $('#ans').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
+  try { lastAns = await api('/api/studio/ask', { question: Q, ...(DRAFT.id && DRAFT.view !== 'live' ? { draft: DRAFT.id, view: 'draft' } : {}) }); render(lastAns); } catch (e) { $('#ans').innerHTML = `<div class="msg err">${esc(e.message)}</div>`; }
 }
 function render(r) {
   const cols = r.columns;

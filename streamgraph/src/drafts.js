@@ -4,7 +4,7 @@
 // DRAFT_MERGE_IMPL=wrong writes draft edits straight to live and skips conflict checks.
 // test/wrong-drafts.test.js requires the drafts suite to fail in that mode.
 import { createHash, randomUUID } from 'node:crypto';
-import { edgeId, nodeId } from './graph.js';
+import { edgeId, nodeId, parsePattern } from './graph.js';
 import { REDACTED, openRecord, policyFor } from './markings.js';
 import { oidcEnabled } from './auth/oidc.js';
 
@@ -192,6 +192,40 @@ export function overlayStore(graph, draftId, { view = 'draft' } = {}) {
     nodes(label) { return [...nodes.values()].filter(n => !label || n.label === label).map(n => ({ id: n.id, label: n.label, key: n.key, props: n.props })); },
     edges() { return [...edges.values()].map(e => ({ id: e.id, type: e.type, from: e.from, to: e.to, props: e.props })); },
     edgesTouching(id) { return [...edges.values()].filter(e => e.from === id || e.to === id).map(e => ({ id: e.id, type: e.type, from: e.from, to: e.to, props: e.props })); },
+    query(pattern, limit = 100, where = []) {
+      const get = (n, f) => f === 'key' ? n.key : n.props[f];
+      const test = (row) => where.every(w => {
+        const n = row[w.alias];
+        if (!n) return false;
+        const v = get(n, w.field);
+        switch (w.op) {
+          case '=': return v == w.value;
+          case '!=': return v != w.value;
+          case '>': return Number(v) > Number(w.value);
+          case '<': return Number(v) < Number(w.value);
+          case 'contains': return String(v ?? '').toLowerCase().includes(String(w.value).toLowerCase());
+          case 'exists': return v != null && v !== '';
+          default: throw new Error(`Unknown op ${w.op}`);
+        }
+      });
+      const parts = parsePattern(pattern);
+      const nodeOk = (n, p) => (!p.label || n.label === p.label) && Object.entries(p.props).every(([k, v]) => (k === 'key' ? n.key : n.props[k]) == v);
+      const plain = (n) => n && { id: n.id, label: n.label, key: n.key, props: n.props };
+      const plainEdge = (e) => e && { id: e.id, type: e.type, from: e.from, to: e.to, props: e.props };
+      let rows = [...nodes.values()].filter(n => (!parts[0].label || n.label === parts[0].label) && nodeOk(n, parts[0])).map(n => ({ [parts[0].alias || '_0']: plain(n), __last: n }));
+      for (let i = 1; i < parts.length; i += 2) {
+        const rel = parts[i], np = parts[i + 1], next = [];
+        for (const row of rows) {
+          const touching = [...edges.values()].filter(e => (rel.dir === 'out' ? e.from : e.to) === row.__last.id && (!rel.type || e.type === rel.type));
+          for (const e of touching) {
+            const n = nodes.get(rel.dir === 'out' ? e.to : e.from);
+            if (n && nodeOk(n, np)) next.push({ ...row, ...(rel.alias ? { [rel.alias]: plainEdge(e) } : {}), [np.alias || '_' + (i + 1)]: plain(n), __last: n });
+          }
+        }
+        rows = next;
+      }
+      return rows.map(({ __last, ...r }) => r).filter(test).slice(0, limit);
+    },
   };
   return new Proxy(graph, {
     get(target, prop, receiver) {

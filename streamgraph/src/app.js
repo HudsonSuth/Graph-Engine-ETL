@@ -353,12 +353,15 @@ export async function startServer({ host = process.env.HOST || '127.0.0.1', port
       }
       if (p === '/api/query') {
         const b = await body();
+        const draftId = b.draft || url.searchParams.get('draft');
+        const view = b.view || url.searchParams.get('view') || 'draft';
+        const store = overlayStore(graph, draftId, { view });
         if (isCypherRequest(b)) {
-          try { return json(res, 200, await runQueryBody(graph, b, { markings: graph.markings })); }
+          try { return json(res, 200, await runQueryBody(store, b, { markings: graph.markings })); }
           catch (e) { return json(res, e.status || 400, { error: e.message, code: e.code || 'query', line: e.line, column: e.column, offset: e.offset }); }
         }
         const { pattern, limit, where } = b;
-        return json(res, 200, { rows: graph.query(pattern, limit, where) });
+        return json(res, 200, { rows: store.query(pattern, limit, where), draft: draftId || null });
       }
       if (p === '/api/export.cypher') { res.writeHead(200, { 'content-type': 'text/plain' }); return res.end(graph.exportCypher()); }
       if (p === '/api/kuzu' && req.method === 'GET') {

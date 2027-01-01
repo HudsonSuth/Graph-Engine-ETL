@@ -1,6 +1,6 @@
 # Ask and natural-language analytics on Explore
 
-`/explore` has an **Ask** box that is always available. It uses built-in rules on this computer. No paid or external model is required.
+`/explore` has an **Ask** box that is always available. It uses built-in rules on this computer. No paid or external model is required. Optional local-model Ask (`ASK_MODE=local|auto`) is documented in [ask-local-model.md](ask-local-model.md).
 
 `POST /api/explore/nl-ask` with `{ question, ids? }` returns `{ understood, answer, nodeIds, linkIds, values?, metric?, encode?, readOnly: true }`. When `ids` is sent, analytics runs on that visible set after access filtering. Classic questions look at everything the viewer may see.
 

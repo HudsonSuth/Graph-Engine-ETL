@@ -1,0 +1,22 @@
+[
+  { "demo": "shop", "question": "how many customers", "expectIntent": "count", "expectType": "Customer" },
+  { "demo": "shop", "question": "list all customers", "expectIntent": "query", "expectType": "Customer" },
+  { "demo": "shop", "question": "show products", "expectIntent": "query", "expectType": "Product" },
+  { "demo": "shop", "question": "products with price over 100", "expectIntent": "query", "expectType": "Product" },
+  { "demo": "shop", "question": "products priced from 50 to 100", "expectIntent": "query", "expectType": "Product" },
+  { "demo": "shop", "question": "path from Ada Park to Trail Shoe", "expectIntent": "path" },
+  { "demo": "shop", "question": "who is connected to Ada Park", "expectIntent": "neighbours" },
+  { "demo": "shop", "question": "highest betweenness nodes", "expectIntent": "analytics", "expectOp": "betweenness" },
+  { "demo": "shop", "question": "show communities", "expectIntent": "analytics", "expectOp": "communities" },
+  { "demo": "shop", "question": "top customers by degree", "expectIntent": "analytics", "expectOp": "degree" },
+  { "demo": "fibo", "question": "how many legal entities", "expectIntent": "count", "expectType": "LegalEntity" },
+  { "demo": "fibo", "question": "list legal entities", "expectIntent": "query", "expectType": "LegalEntity" },
+  { "demo": "fibo", "question": "show identifiers", "expectIntent": "query", "expectType": "Identifier" },
+  { "demo": "fibo", "question": "list securities", "expectIntent": "query", "expectType": "Security" },
+  { "demo": "fibo", "question": "show branches", "expectIntent": "query", "expectType": "Branch" },
+  { "demo": "fibo", "question": "who is connected to Citigroup Inc.", "expectIntent": "neighbours" },
+  { "demo": "fibo", "question": "highest betweenness nodes", "expectIntent": "analytics", "expectOp": "betweenness" },
+  { "demo": "fibo", "question": "show communities", "expectIntent": "analytics", "expectOp": "communities" },
+  { "demo": "fibo", "question": "find bridges", "expectIntent": "analytics", "expectOp": "bridges" },
+  { "demo": "fibo", "question": "graph density", "expectIntent": "analytics", "expectOp": "density" }
+]

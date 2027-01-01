@@ -58,6 +58,14 @@ The same loopback server. Studio routes are under `/api/studio/drafts`.
 
 `GET /api/studio/apps/object?draft=` reads the overlay. `GET /api/graph?draft=` does the same for the raw graph.
 
+Ask and pattern queries inside a draft read live plus the overlay when the request carries `draft` (and `view` is not `live`):
+
+- Studio Ask (`POST /api/studio/ask`) and `/api/query`
+- Explore Ask (`POST /api/explore/nl-ask`) in rules and local-model modes, for classic questions and the Cypher subset
+- Explore Query (`POST /api/explore/x/query`)
+
+`view=live` reads live data only. Two Ask paths stay live-only: analytics intents (degree, betweenness, and the other Analyze metrics) run on the live Explore service, and the optional Kùzu mirror tracks live writes.
+
 ## Wrong implementation
 
 `DRAFT_MERGE_IMPL=wrong` writes draft edits straight to live and skips conflict checks. `test/wrong-drafts.test.js` requires `test/drafts.test.js` to fail in that mode.

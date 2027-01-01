@@ -157,8 +157,9 @@ async function renderQuery() {
     if (lastItems.length) { X.addItems(lastItems); const ids = lastItems.filter(i => i.kind === 'node' || (i.id && i.label && !i.type)).map(i => i.kind === 'node' ? i.id : 'sg:node:' + i.id); selectMany(ids.filter(id => graph.hasNode(id))); X.fitCamera?.(ids.filter(id => graph.hasNode(id))); }
     for (const tr of $('#x-q-out').querySelectorAll('tr[data-id]')) tr.onclick = () => { if (!tr.dataset.id) return; if (!graph.hasNode(tr.dataset.id)) X.addItems(lastItems); X.select(tr.dataset.id); X.fitCamera?.([tr.dataset.id]); };
   };
-  $('#x-q-run').onclick = async () => { try { show(await api('/api/explore/x/query', { query: payload() })); } catch (e) { note('#x-q-msg', e.message, true); } };
-  $('#x-q-runcy').onclick = async () => { try { show(await api('/api/explore/x/query', { cypher: $('#x-q-cy').value })); } catch (e) { note('#x-q-msg', e.message, true); } };
+  const draftBody = () => { const draft = params.get('draft'), view = params.get('view') || 'draft'; return draft ? { draft, view } : {}; };
+  $('#x-q-run').onclick = async () => { try { show(await api('/api/explore/x/query', { query: payload(), ...draftBody() })); } catch (e) { note('#x-q-msg', e.message, true); } };
+  $('#x-q-runcy').onclick = async () => { try { show(await api('/api/explore/x/query', { cypher: $('#x-q-cy').value, ...draftBody() })); } catch (e) { note('#x-q-msg', e.message, true); } };
   $('#x-q-copy').onclick = () => navigator.clipboard?.writeText($('#x-q-cy').value).then(() => note('#x-q-msg', 'Cypher copied.'), () => {});
   $('#x-q-add2').onclick = () => { X.addItems(lastItems); const ids = lastItems.filter(i => i.kind === 'node').map(i => i.id); selectMany(ids); X.fitCamera?.(ids); note('#x-q-msg', `${ids.length} added to the graph and selected.`); };
   showCy();

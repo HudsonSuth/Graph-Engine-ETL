@@ -15,6 +15,7 @@ import {
 } from '../src/drafts.js';
 import { startServer } from '../src/app.js';
 import { attachShacl } from '../src/shacl/gate.js';
+import { runPatternQuery } from '../src/pattern-query/index.js';
 
 const analyst = { id: 'analyst', role: 'analyst' };
 const owner = { id: 'owner', role: 'admin' };
@@ -35,6 +36,12 @@ test('draft isolation: live is unchanged until approved', async () => {
   assert.equal(graph.getNode('Customer:ada').props.city, 'London');
   const overlay = overlayStore(graph, draft.id);
   assert.equal(overlay.getNode('Customer:ada').props.city, 'Leeds');
+  assert.equal(graph.query('(c:Customer {city:"Leeds"})').length, 0);
+  assert.equal(overlay.query('(c:Customer {city:"Leeds"})').length, 1);
+  const cypher = await runPatternQuery(overlay, 'MATCH (c:Customer) WHERE c.city = "Leeds" RETURN c');
+  assert.equal(cypher.rowCount, 1);
+  const liveCypher = await runPatternQuery(graph, 'MATCH (c:Customer) WHERE c.city = "Leeds" RETURN c');
+  assert.equal(liveCypher.rowCount, 0);
   const view = draftGraphView(graph, draft.id, { view: 'draft' });
   assert.equal(view.nodes.find(n => n.id === 'Customer:ada').draft, 'changed');
   await submitDraft(graph, draft.id, { actor: 'analyst', subject: analyst });
@@ -185,6 +192,15 @@ test('HTTP draft routes keep live unchanged and honor test-as roles', async () =
   assert.equal(S.app.graph.getNode('Customer:ada').props.name, 'Ada');
   const overlay = await (await fetch(`${base}/api/studio/apps/object?type=Customer&id=ada&draft=${id}`)).json();
   assert.equal(overlay.object.properties.name, 'Ada Lovelace');
+  const liveQuery = await post('/api/query', { cypher: 'MATCH (c:Customer) WHERE c.name = "Ada Lovelace" RETURN c' });
+  assert.equal(liveQuery.body.rowCount, 0);
+  const draftQuery = await post('/api/query', { cypher: 'MATCH (c:Customer) WHERE c.name = "Ada Lovelace" RETURN c', draft: id });
+  assert.equal(draftQuery.body.rowCount, 1);
+  const draftAsk = await post('/api/studio/ask', { question: { entity: 'Customer', filters: [{ field: 'name', op: 'is', value: 'Ada Lovelace' }] }, draft: id });
+  assert.equal(draftAsk.status, 200);
+  assert.equal(draftAsk.body.count, 1);
+  const liveAsk = await post('/api/studio/ask', { question: { entity: 'Customer', filters: [{ field: 'name', op: 'is', value: 'Ada Lovelace' }] } });
+  assert.equal(liveAsk.body.count, 0);
   await post('/api/studio/drafts/submit', { draftId: id }, 'analyst');
   process.env.STREAMGRAPH_DRAFT_SELF_APPROVE = '0';
   const denied = await post('/api/studio/drafts/approve', { draftId: id, comment: 'no' }, 'analyst');

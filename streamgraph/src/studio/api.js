@@ -387,10 +387,11 @@ export async function createStudio({ app, dataDir, auth = null }) {
       const mark = u.e && f.field ? marks.properties?.[u.e]?.[f.field] : null;
       if (mark && !canSeeMark(mark, marks)) throw fail(`You can't filter on "${f.field}" because it is hidden for you.`);
     }
-    const queried = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(x => !x?.label || datasetRoles.allowsNode(subject, x, action === 'export' ? 'viewer' : 'viewer', subject?.datasetRoles)));
+    const store = overlayStore(app.graph, exportOpts.draft, { view: exportOpts.view || 'draft' });
+    const queried = store.query(pattern, limit, where).filter(row => Object.values(row).every(x => !x?.label || datasetRoles.allowsNode(subject, x, action === 'export' ? 'viewer' : 'viewer', subject?.datasetRoles)));
     const raw = action === 'export' ? guardExportRows(queried, { demo: exportOpts.demo === true, policy: policyFor(app.graph) }) : queried;
     const v = await viewRows(engine, subject, action, raw, { via: action === 'export' ? 'export' : 'ui' });
-    const grounded = groundRows(app.graph, v.rows);
+    const grounded = groundRows(store, v.rows);
     const cols = new Set(), masked = new Set();
     const table = grounded.rows.map(r => { const o = {}; for (const n of Object.values(r)) if (n?.label) { const pre = n.label; o[pre] = n.props.name && n.props.name !== MASK ? n.props.name : n.key; (n.masked || []).forEach(m => masked.add(`${pre} ${m}`)); for (const [k, val] of Object.entries(n.props)) if (k !== 'name' && !/(^|_)id$|^sku$/i.test(k)) o[`${pre} ${k}`] = val; } Object.keys(o).forEach(k => cols.add(k)); return o; });
     return { count: grounded.rows.length, hidden: v.hidden + grounded.hidden, deniedTypes: v.deniedTypes, masked: [...masked], columns: [...cols], table, graph: grounded.rows, citations: grounded.citations, compiled: { pattern, where } };
@@ -522,7 +523,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'GET /api/studio/explore': (req, url, b, res, who) => { requireWorkspace(who, 'viewer'); return exploreMeta(who.subject); },
     'POST /api/studio/ask': async (_, __, b, res, who) => {
       requireWorkspace(who, 'viewer');
-      const r = await ask(b.question, who.subject, 'query', b.limit || 500);
+      const r = await ask(b.question, who.subject, 'query', b.limit || 500, { draft: b.draft, view: b.view || 'draft' });
       if (!ws.asked && !who.testAs) { ws.asked = true; await save(); }
       return { ...r, testAs: who.testAs || null };
     },
@@ -689,14 +690,15 @@ export async function createStudio({ app, dataDir, auth = null }) {
           const x = await readBody(req);
           const body = x.length ? JSON.parse(x) : {};
           try {
+            const store = overlayStore(app.graph, body.draft || url.searchParams.get('draft'), { view: body.view || url.searchParams.get('view') || 'draft' });
             if (isCypherRequest(body)) {
-              const access = await buildAccess({ engine, subject: who.subject, graph: app.graph, markings: app.graph.markings, action: 'query', env, datasetRoles });
-              const result = await runQueryBody(app.graph, body, { access, engine, subject: who.subject });
+              const access = await buildAccess({ engine, subject: who.subject, graph: store, markings: app.graph.markings, action: 'query', env, datasetRoles });
+              const result = await runQueryBody(store, body, { access, engine, subject: who.subject });
               send(200, result);
               return true;
             }
             const { pattern, limit, where } = body;
-            const rows = app.graph.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
+            const rows = store.query(pattern, limit, where).filter(row => Object.values(row).every(n => !n?.label || datasetRoles.allowsNode(who.subject, n, 'viewer', who.subject?.datasetRoles)));
             const v = await viewRows(engine, who.subject, 'query', rows, env);
             send(200, { rows: v.rows, hidden: v.hidden });
             return true;
