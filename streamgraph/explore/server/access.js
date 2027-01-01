@@ -53,6 +53,7 @@ export function createAccess({ engine = null, service = null, derivedTypes = () 
     if (it && isDerived(it) && derivedTypes()) { if (!engine) return null; return viewDerived(c, it); }
     if (!it || !fromSG(it)) return it;
     if (!c.subject) return null; // no StreamGraph user: fail closed
+    if (engine?.datasetAllows && it.kind === 'node' && !engine.datasetAllows(c.subject, { props: it.properties, source: it.sources?.[0]?.sourceId }, 'viewer')) return null;
     if (it.kind === 'link') {
       const m = LINK_RE.exec(it.id);
       if (!(await c.allowed(it.type))) return null;

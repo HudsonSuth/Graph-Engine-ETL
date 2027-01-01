@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { GraphStore } from '../graph.js';
 import { attachShacl } from '../shacl/gate.js';
 import { handleRecordMatch, loadDemo } from './http.js';
+import { enableDemoLocal } from '../demo-local.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PAGE = join(ROOT, 'explore', 'public', 'record-match.html');
@@ -55,6 +56,7 @@ export async function startRecordMatchDemo({ port = 0, host = '127.0.0.1' } = {}
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1];
 if (isMain) {
+  enableDemoLocal();
   const serve = process.argv.includes('--serve');
   const demo = await startRecordMatchDemo({ port: serve ? Number(process.env.PORT || 8080) : 0 });
   const { metrics, engine } = demo.loaded;

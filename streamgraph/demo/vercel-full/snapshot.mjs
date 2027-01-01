@@ -6,6 +6,9 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startCombined } from '../../explore/combined.js';
+import { enableDemoLocal } from '../../src/demo-local.js';
+
+enableDemoLocal();
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const MARITIME = join(ROOT, 'demo', 'maritime');
