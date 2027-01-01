@@ -4,6 +4,7 @@
 import { resolve } from 'node:path';
 import { hostname } from 'node:os';
 import { startServer } from '../src/app.js';
+import { enableDemoLocal } from '../src/demo-local.js';
 import { readNeo4jConfig, WikiNeo4jSync, TARGET_VERSION } from '../src/wiki/neo4j-okf.js';
 import { createExplore, loadConfig } from './server/app.js';
 import { mcpHttpHandler } from './server/mcp-server.js';
@@ -96,6 +97,7 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
   if (args.includes('--kafka')) config = { ...config, mode: 'kafka' };
   if (args.includes('--er')) config = { ...config, er: { ...config.er, enabled: true } }; // entity resolution (SPEC §21)
   if (args.includes('--processor')) config = { ...config, processor: { ...config.processor, enabled: true } }; // Flink processor overlay (needs --kafka)
+  if (args.includes('--demo') || args.includes('--local-owner')) enableDemoLocal();
   const running = await startCombined({ config, port: Number(opt('--port') || process.env.PORT || 8080), flowPath: flowArg && resolve(flowArg), graphFile: opt('--graph'), dataDir: opt('--data') && resolve(opt('--data')),
     demo: args.includes('--demo'), runAtBoot: args.includes('--run'), synthetic: Number(opt('--synthetic') || 0), wikiDirs: args.flatMap((a, i) => (a === '--wiki' && args[i + 1] ? [resolve(args[i + 1])] : [])) });
   // Ctrl+C / window close / kill: stop the Kafka broker, Flink job and Duke sidecar too, so no Java process is left behind

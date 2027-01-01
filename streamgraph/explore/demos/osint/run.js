@@ -26,7 +26,7 @@ export async function startOsintDemo({ port = Number(process.env.PORT || 8080), 
   mkdirSync(dir, { recursive: true });
   const app = await startCombined({ port, dataDir: dir, graphFile: ':memory:', demo: false, runAtBoot: false, log, config, holdReady: true });
   try {
-    await loadOsintDemo({ graph: app.sg.app.graph, app: app.sg.app, ex: app.ex, log });
+    await loadOsintDemo({ graph: app.sg.app.graph, app: app.sg.app, ex: app.ex, datasetRoles: app.sg.studio?.datasetRoles, log });
   } finally {
     app.markReady();
   }

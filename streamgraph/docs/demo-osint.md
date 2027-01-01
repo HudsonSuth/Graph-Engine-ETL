@@ -12,9 +12,13 @@ npm run demo:osint
 
 Open [http://127.0.0.1:8080/explore?view=osint-opening&style=/explore/osint-style.json](http://127.0.0.1:8080/explore?view=osint-opening&style=/explore/osint-style.json).
 
-You can also start the empty studio with `npm start`, then click **Load OSINT demo** on Home or on `/explore`. The load is offline: bundled files, no network, no API keys, no sidecars.
+You can also start the studio on this computer, then click **Load OSINT demo** on Home or on `/explore`. After the security hardening, that start needs the same loopback opt-in the other demos use:
 
-If a later build requires an explicit local-demo opt-in, `demo:osint` already sets `STREAMGRAPH_INSECURE_LOCAL_OWNER=1` when `OIDC_ISSUER` is unset. Keep the process on loopback.
+```
+node explore/combined.js --local-owner
+```
+
+The load is offline: bundled files, no network, no API keys, no sidecars. `demo:osint` calls `enableDemoLocal()`, which sets `STREAMGRAPH_INSECURE_LOCAL_OWNER=1` and the shared demo secrets key when `OIDC_ISSUER` is unset. Keep the process on loopback. The graph is dataset `osint-demo`. The local Owner can see it; the demo also grants that dataset to `owner` and `analyst`.
 
 ## Talk track (about 5 minutes)
 

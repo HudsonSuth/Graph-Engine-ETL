@@ -84,10 +84,12 @@ test('loading the demo writes the graph, markings, and a populated review queue'
   assert.ok(graph.getNode('Organization:highlander-ridge'));
   assert.ok(graph.getNode('Person:mara-ellison'));
   const mara = graph.getNode('Person:mara-ellison');
-  assert.equal(mara.props.property_markings.email, 'PII');
+  const marks = typeof mara.props.property_markings === 'string' ? JSON.parse(mara.props.property_markings) : mara.props.property_markings;
+  assert.equal(marks.email, 'PII');
   assert.equal(graph.markings.clearance, 'INTERNAL');
   const queue = listQueue(graph);
   assert.ok(queue.length >= 1, `review queue should be populated, got ${queue.length}`);
+  assert.equal(graph.getNode('Organization:highlander-ridge').props.dataset, 'osint-demo');
   graph.close();
 });
 

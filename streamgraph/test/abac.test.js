@@ -173,7 +173,7 @@ test('enforcement in the app: queries, search, CSV and Cypher export, graph API,
     assert.equal((await call('GET', '/api/flow')).status, 403);
     assert.equal((await call('POST', '/api/studio/ask', q, 'owner')).status, 403, 'non-admins cannot "Test as" someone else');
     studio.policy.setSettings({ activeUser: 'owner' });
-    r = await call('GET', '/api/studio/access'); assert.equal(r.status, 200); assert.ok(!JSON.stringify(r.body).includes('salt')); assert.match(r.body.note, /no real login/);
+    r = await call('GET', '/api/studio/access'); assert.equal(r.status, 200); assert.ok(!JSON.stringify(r.body).includes('salt')); assert.match(r.body.note, /local Owner/);
     await call('POST', '/api/studio/reset', { confirm: 'RESET' });
     r = await call('GET', '/api/studio/access'); assert.ok(!r.body.rules.some(x => x.name === 'Analysts cannot export customers'), 'reset reseeds the access rules');
     assert.ok(r.body.audit.some(a => /Project reset/.test(a.why)), 'reset is in the audit log');

@@ -2,13 +2,13 @@
 
 StreamGraph can require an OpenID Connect sign-in before it serves the studio, the graph explorer, or the API. The flow is Authorization Code with PKCE (S256). ID tokens are checked with Node's built-in `crypto` against the issuer's JWKS. RS256 and ES256 are accepted. No extra package is added.
 
-With `OIDC_ISSUER` unset, nothing about sign-in changes: the process still listens on `127.0.0.1` and every caller is the Owner (admin, clearance 3). That is the mode the existing tests use.
+OIDC is required by default. With `OIDC_ISSUER` unset, the process refuses to start unless you opt in to the local Owner on loopback with `STREAMGRAPH_INSECURE_LOCAL_OWNER=1` or `--local-owner`. Existing tests set that opt-in. See [security-hardening.md](security-hardening.md).
 
 ## Environment
 
 | Variable | Meaning |
 | --- | --- |
-| `OIDC_ISSUER` | Issuer URL, for example `https://idp.example/realms/streamgraph`. Unset disables OIDC. |
+| `OIDC_ISSUER` | Issuer URL, for example `https://idp.example/realms/streamgraph`. Required unless the local Owner opt-in is on. |
 | `OIDC_CLIENT_ID` | OIDC client id. Required when the issuer is set. |
 | `OIDC_CLIENT_SECRET` | Optional. When set, the token request uses HTTP Basic (`client_secret_basic`). Leave it unset for a public client that only uses PKCE. |
 | `OIDC_REDIRECT_URI` | Optional. Defaults to `{scheme}://{host}/auth/callback` from the request. Set this when the public URL is not the Host header. |
@@ -20,6 +20,7 @@ With `OIDC_ISSUER` unset, nothing about sign-in changes: the process still liste
 | `OIDC_TAGS_CLAIM` | Claim mapped to tags. Default `tags`. A string or a list. |
 | `OIDC_COMPARTMENTS_CLAIM` | Claim mapped to compartments. Default `compartments`. |
 | `OIDC_ROLES_CLAIM` | Optional extra claim path, for example `groups`. Realm roles and this client's roles are always read. |
+| `OIDC_DATASET_ROLES_CLAIM` | Claim path for per-dataset roles. Default `dataset_roles`. See [security-hardening.md](security-hardening.md). |
 | `OIDC_ADMIN_ROLES` | Default `admin,owner,realm-admin,streamgraph-admin`. |
 | `OIDC_ANALYST_ROLES` | Default `analyst,streamgraph-analyst`. |
 | `OIDC_SERVICE_ROLES` | Default `service,streamgraph-service`. |
@@ -91,6 +92,6 @@ npm test
 npm run audit:licenses
 ```
 
-`test/oidc.test.js` runs against a local mock issuer (discovery, JWKS, token endpoint, RS256 ID tokens). It covers the login redirect and PKCE, the callback cookie, tampered and expired tokens, `alg: none`, a bad nonce, role and clearance mapping, a low-clearance user who cannot see a `pii` node or a high field, `x-user` / `x-sg-as` from a non-admin, fail-closed 401, logout, the explore redirect, and localhost Owner mode with the issuer unset.
+`test/oidc.test.js` runs against a local mock issuer (discovery, JWKS, token endpoint, RS256 ID tokens). It covers the login redirect and PKCE, the callback cookie, tampered and expired tokens, `alg: none`, a bad nonce, role and clearance mapping, a low-clearance user who cannot see a `pii` node or a high field, `x-user` / `x-sg-as` from a non-admin, fail-closed 401, logout, the explore redirect, and localhost Owner mode when the issuer is unset and the local Owner opt-in is on.
 
 `test/wrong-oidc.test.js` runs that file again with `SG_OIDC_IMPL=wrong` and passes only when the suite fails.

@@ -7,6 +7,7 @@ import { persistMatches } from '../../../src/record-match/persist.js';
 import { queueMatches } from '../../../src/record-match/review.js';
 import { DEFAULT_MAPPINGS } from '../../../src/record-match/config.js';
 import { OSINT_DIR, buildOsintGraph } from './graph.js';
+import { OSINT_DATASET, grantOsintDemoRoles } from './local-demo.js';
 
 export const OSINT_EXPLORE_PATH = '/explore?view=osint-opening&style=/explore/osint-style.json';
 
@@ -30,7 +31,7 @@ const MATCH_MAPPINGS = {
   },
 };
 
-export async function loadOsintDemo({ graph, app, ex, log = () => {} } = {}) {
+export async function loadOsintDemo({ graph, app, ex, datasetRoles = null, log = () => {} } = {}) {
   if (!graph) throw new Error('graph is required');
   publishOsintStyle();
   const built = buildOsintGraph();
@@ -39,7 +40,7 @@ export async function loadOsintDemo({ graph, app, ex, log = () => {} } = {}) {
   const adapter = ex?.adapter;
   adapter?.stop();
   graph.clear();
-  for (const n of built.nodes) graph.upsertNode(n.id, n.label, n.key, n.props);
+  for (const n of built.nodes) graph.upsertNode(n.id, n.label, n.key, { ...n.props, dataset: OSINT_DATASET });
   for (const e of built.links) graph.upsertEdge(e.type, e.from, e.to, e.props);
 
   bindMarkings(graph, {
@@ -57,6 +58,11 @@ export async function loadOsintDemo({ graph, app, ex, log = () => {} } = {}) {
   engine.ingest(built.matchRecords);
   persistMatches(graph, engine);
   const queued = await queueMatches(graph, engine, { runId: 'osint-demo' });
+  for (const n of graph.nodes()) {
+    if (n.props?.dataset === OSINT_DATASET) continue;
+    graph.upsertNode(n.id, n.label, n.key, { dataset: OSINT_DATASET });
+  }
+  grantOsintDemoRoles(datasetRoles || app?.datasetRoles || null);
   if (app) {
     app.recordMatch = { engine, enabled: true, metrics: engine.metrics };
     app.osintDemo = {

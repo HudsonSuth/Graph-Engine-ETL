@@ -7,10 +7,10 @@
     .then(r => r.json())
     .then(me => {
       if (!me || typeof me !== 'object') return;
-      if (!me.oidc) {
+      if (me.mode === 'localhost-owner') {
         const u = me.user;
         const who = u ? `${esc(u.name)} · clearance ${esc(u.clearance)}` : 'Owner';
-        el.innerHTML = `<span title="OIDC is not configured. This computer acts as the owner.">Local owner · ${who}</span>`;
+        el.innerHTML = `<span title="Local owner opt-in">Local owner · ${who}</span>`;
         return;
       }
       if (!me.user) {
