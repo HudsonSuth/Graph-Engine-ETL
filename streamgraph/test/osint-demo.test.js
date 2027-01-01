@@ -107,14 +107,20 @@ test('cold start reaches an interactive Explore render within 30 seconds', { tim
   const dir = mkdtempSync(join(tmpdir(), 'sg-osint-'));
   let app, browser;
   try {
+    process.env.STREAMGRAPH_SESSION_PROFILE = '1';
     app = await startOsintDemo({ port: 0, dataDir: dir, log: null });
     console.log(`OSINT demo server ready: ${Date.now() - t0} ms`);
     const base = `http://127.0.0.1:${app.port}`;
+    const tPage = Date.now();
     const page = await fetch(`${base}/explore?view=osint-opening&style=/explore/osint-style.json`);
     assert.equal(page.status, 200);
+    await page.arrayBuffer();
+    console.log(`OSINT demo page fetch: ${Date.now() - tPage} ms`);
+    const tSession = Date.now();
     const session = await fetch(`${base}/api/explore/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     assert.equal(session.status, 200);
     const body = await session.json();
+    console.log(`OSINT demo session fetch: ${Date.now() - tSession} ms`);
     const items = body.snapshot?.items || [];
     assert.ok(items.some(it => it.kind === 'node'), 'Explore session has nodes');
 

@@ -67,8 +67,11 @@ export class PolicyStore {
   }
   // New types and fields found in the data are registered as unclassified (hidden below clearance 3).
   register(schema) {
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const t0 = profile ? Date.now() : 0;
     let n = 0;
     const known = this.read();
+    const tRead = profile ? Date.now() : 0;
     for (const t of [...schema.nodeTypes.map(x => ({ name: x.label, props: x.props })), ...schema.edgeTypes.map(x => ({ name: x.type, props: x.props }))]) {
       if (!known.entities[t.name]) { this.g.upsertNode(`${L.entity}:${t.name}`, L.entity, t.name, { tags: [], classification: 0 }); n++; }
       for (const p of t.props.filter(p => !p.startsWith('_'))) if (!known.fields[`${t.name}.${p}`]) {
@@ -77,6 +80,11 @@ export class PolicyStore {
       }
     }
     if (n) this.#changed();
+    if (profile) {
+      let journal = '';
+      try { journal = this.g.db.prepare('PRAGMA journal_mode').get()?.journal_mode || ''; } catch { journal = 'unknown'; }
+      console.log(`session-profile policy.register read ${tRead - t0} ms write ${Date.now() - tRead} ms added ${n} journal ${journal}`);
+    }
     return n;
   }
   reset() { this.seed(); }
