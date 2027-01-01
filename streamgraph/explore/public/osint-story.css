@@ -1,0 +1,17 @@
+.osint-load-card, .osint-story {
+  position: fixed; z-index: 50; background: #fff; color: #111827;
+  border: 1px solid #d1d5db; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.16);
+  font: 13px/1.4 system-ui, sans-serif;
+}
+.osint-load-card { right: 16px; bottom: 40px; width: 260px; padding: 12px 14px; }
+.osint-load-card p { margin: 6px 0 10px; color: #4b5563; }
+.osint-load-card button, .osint-story button { font: inherit; cursor: pointer; }
+.osint-load-card button { background: #2563eb; color: #fff; border: 0; border-radius: 7px; padding: 7px 12px; }
+.osint-story { right: 16px; top: 64px; width: 300px; max-height: calc(100% - 96px); overflow: auto; padding: 10px 12px 12px; }
+.osint-story header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.osint-story header button { border: 0; background: transparent; font-size: 16px; }
+.osint-story ol { margin: 0; padding: 0; list-style: none; }
+.osint-story li { margin: 0 0 6px; }
+.osint-story li button { width: 100%; text-align: left; border: 1px solid #e5e7eb; background: #f8fafc; border-radius: 8px; padding: 8px; }
+.osint-story li span { display: block; font-weight: 600; }
+.osint-story li small { display: block; color: #4b5563; margin-top: 3px; }

@@ -18,14 +18,17 @@ const L = { user: '_Principal', entity: '_EntityType', field: '_Field', rule: '_
 
 export class PolicyStore {
   constructor(file = ':memory:') { this.g = new GraphStore(file); this.version = 1; this.listeners = new Set(); if (!this.g.getNode(`${L.settings}:main`)) this.seed(); }
+  close() { this.g.close(); }
   onChange(fn) { this.listeners.add(fn); }
   #changed() { this.version++; this.g.pruneChanges(this.g.maxSeq()); for (const f of this.listeners) f(this.version); }
   seed() {
-    this.g.clear();
-    this.g.upsertNode(`${L.settings}:main`, L.settings, 'main', { activeUser: 'owner', salt: randomBytes(16).toString('hex'), opa: { enabled: false, url: 'http://127.0.0.1:8181/v1/data/kafka/authz/allow', timeoutMs: 1000 } });
-    for (const u of DEFAULT_USERS) this.g.upsertNode(`${L.user}:${u.id}`, L.user, u.id, u);
-    this.g.upsertNode(`${L.entity}:Project`, L.entity, 'Project', { tags: ['system'], classification: 0 }); // target of 'admin' decisions
-    DEFAULT_RULES.forEach((r, i) => this.g.upsertNode(`${L.rule}:${r.id}`, L.rule, r.id, { ...r, order: i }));
+    this.g.transaction(() => {
+      this.g.clear();
+      this.g.upsertNode(`${L.settings}:main`, L.settings, 'main', { activeUser: 'owner', salt: randomBytes(16).toString('hex'), opa: { enabled: false, url: 'http://127.0.0.1:8181/v1/data/kafka/authz/allow', timeoutMs: 1000 } });
+      for (const u of DEFAULT_USERS) this.g.upsertNode(`${L.user}:${u.id}`, L.user, u.id, u);
+      this.g.upsertNode(`${L.entity}:Project`, L.entity, 'Project', { tags: ['system'], classification: 0 }); // target of 'admin' decisions
+      DEFAULT_RULES.forEach((r, i) => this.g.upsertNode(`${L.rule}:${r.id}`, L.rule, r.id, { ...r, order: i }));
+    });
     this.#changed();
   }
   // ---- reads (projection source)
@@ -67,16 +70,27 @@ export class PolicyStore {
   }
   // New types and fields found in the data are registered as unclassified (hidden below clearance 3).
   register(schema) {
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const t0 = profile ? Date.now() : 0;
     let n = 0;
     const known = this.read();
-    for (const t of [...schema.nodeTypes.map(x => ({ name: x.label, props: x.props })), ...schema.edgeTypes.map(x => ({ name: x.type, props: x.props }))]) {
-      if (!known.entities[t.name]) { this.g.upsertNode(`${L.entity}:${t.name}`, L.entity, t.name, { tags: [], classification: 0 }); n++; }
-      for (const p of t.props.filter(p => !p.startsWith('_'))) if (!known.fields[`${t.name}.${p}`]) {
-        this.g.upsertNode(`${L.field}:${t.name}.${p}`, L.field, `${t.name}.${p}`, { entity: t.name, field: p, sensitivity: 'unclassified' });
-        this.g.upsertEdge('HAS_FIELD', `${L.entity}:${t.name}`, `${L.field}:${t.name}.${p}`); n++;
+    const tRead = profile ? Date.now() : 0;
+    // One commit for the whole schema. Per-field commits fsync policy.db each time, which stalls the first Explore session on Windows.
+    this.g.transaction(() => {
+      for (const t of [...schema.nodeTypes.map(x => ({ name: x.label, props: x.props })), ...schema.edgeTypes.map(x => ({ name: x.type, props: x.props }))]) {
+        if (!known.entities[t.name]) { this.g.upsertNode(`${L.entity}:${t.name}`, L.entity, t.name, { tags: [], classification: 0 }); n++; }
+        for (const p of t.props.filter(p => !p.startsWith('_'))) if (!known.fields[`${t.name}.${p}`]) {
+          this.g.upsertNode(`${L.field}:${t.name}.${p}`, L.field, `${t.name}.${p}`, { entity: t.name, field: p, sensitivity: 'unclassified' });
+          this.g.upsertEdge('HAS_FIELD', `${L.entity}:${t.name}`, `${L.field}:${t.name}.${p}`); n++;
+        }
       }
-    }
+    });
     if (n) this.#changed();
+    if (profile) {
+      let journal = '';
+      try { journal = this.g.db.prepare('PRAGMA journal_mode').get()?.journal_mode || ''; } catch { journal = 'unknown'; }
+      console.log(`session-profile policy.register read ${tRead - t0} ms write ${Date.now() - tRead} ms added ${n} journal ${journal}`);
+    }
     return n;
   }
   reset() { this.seed(); }

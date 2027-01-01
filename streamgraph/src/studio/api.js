@@ -90,12 +90,26 @@ export async function createStudio({ app, dataDir, auth = null }) {
   };
   updateKeyFields();
   let regVer = -1;
-  app.onTick = () => { if (app.graph.version === regVer) return; regVer = app.graph.version; try { policy.register(app.graph.schema()); } catch { /* keep the last snapshot */ } };
+  app.onTick = () => {
+    if (app.graph.version === regVer) return;
+    regVer = app.graph.version;
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const t0 = profile ? Date.now() : 0;
+    try {
+      const schema = app.graph.schema();
+      const t1 = profile ? Date.now() : 0;
+      const added = policy.register(schema);
+      if (profile) console.log(`session-profile onTick schema ${t1 - t0} ms register ${Date.now() - t1} ms added ${added}`);
+    } catch { /* keep the last snapshot */ }
+  };
   const ownerId = () => policy.read().settings.activeUser || 'owner';
   const admin = async who => (await engine.decide({ subject: who.actor, action: 'admin', entity: 'Project', env: { via: 'ui' } })).allow;
   function headerValue(v) { return String(Array.isArray(v) ? v[0] : v || '').trim(); }
   async function whoIs(req) {
+    const profile = process.env.STREAMGRAPH_SESSION_PROFILE === '1';
+    const tWho = profile ? Date.now() : 0;
     app.onTick(); // make sure every type and field in the data has a policy entry before deciding
+    const done = value => { if (profile) console.log(`session-profile whoIs ${Date.now() - tWho} ms`); return value; };
     if (auth?.enabled()) {
       const user = await auth.sessionUser(req);
       if (!user) throw Object.assign(fail('Sign in required.'), { status: 401 });
@@ -110,16 +124,16 @@ export async function createStudio({ app, dataDir, auth = null }) {
       }
       const actor = { id: user.id, name: user.name, role: user.role, clearance: user.clearance, tags: user.tags || [], compartments: user.compartments || [], datasetRoles: user.datasetRoles || {} };
       const requested = [headerValue(req.headers['x-sg-as']), headerValue(req.headers['x-user'])].filter(v => v && v !== actor.id);
-      if (!requested.length) return { actor, subject: actor };
+      if (!requested.length) return done({ actor, subject: actor });
       if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
       const subject = engine.subject(requested[0]); if (!subject) throw fail(`There is no user "${requested[0]}".`);
-      return { actor, subject, testAs: requested[0] };
+      return done({ actor, subject, testAs: requested[0] });
     }
     const actor = { ...engine.subject(ownerId()), datasetRoles: {} }, as = headerValue(req.headers['x-sg-as']);
-    if (!as || as === actor?.id) return { actor, subject: actor };
+    if (!as || as === actor?.id) return done({ actor, subject: actor });
     if (!(await admin({ actor }))) throw Object.assign(fail('Only admins can preview as another user.'), { status: 403 });
     const subject = engine.subject(as); if (!subject) throw fail(`There is no user "${as}".`);
-    return { actor, subject, testAs: as };
+    return done({ actor, subject, testAs: as });
   }
   // LLM steps in ETL flows (L2) run as the active user: their ABAC rights decide masking and the remote-model export check.
   // Types and fields seen for the first time are registered the same way as data in the graph (unclassified until set).
@@ -315,7 +329,7 @@ export async function createStudio({ app, dataDir, auth = null }) {
     });
     const linkedNeeded = ws.sources.length >= 2;
     return { running: st.running, counts: st.counts, perMinute: sources.reduce((t, s) => t + s.perMinute, 0), lastUpdate: Math.max(0, ...sources.map(s => s.lastUpdate || 0)) || null,
-      sources, demo: !!ws.demo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
+      sources, demo: !!ws.demo, osintDemo: !!ws.osintDemo, recent: recent.slice(0, 12), entities: st.schema.nodeTypes.map(n => ({ label: n.label, count: n.count })),
       checklist: [
         { id: 'add', text: 'Add your first data source', done: ws.sources.length >= 1 },
         { id: 'add2', text: 'Add a second source to combine', done: ws.sources.length >= 2 },
@@ -604,6 +618,14 @@ export async function createStudio({ app, dataDir, auth = null }) {
     'DELETE /api/studio/sinks': async (_, url) => { const id = url.searchParams.get('id'); ws.sinks = ws.sinks.filter(s => s.id !== id); delete secrets[`sink_${id}`]; await save(); await syncout.configure(ws.sinks); return sinkPublic(); },
     'POST /api/studio/sinks/sync-now': async () => { await syncout.cycle(); return sinkPublic(); },
     'POST /api/studio/demo': async () => { await loadDemo(); return { workspace: publicWs() }; },
+    'POST /api/studio/osint-demo': async () => {
+      await app.stop();
+      const { loadOsintDemo, OSINT_EXPLORE_PATH } = await import('../../explore/demos/osint/load.js');
+      const loaded = await loadOsintDemo({ graph: app.graph, app, ex: app.getExplore?.() || null, datasetRoles });
+      ws = { ...ws, name: 'Highlander Ridge OSINT demo', demo: true, osintDemo: true, asked: false };
+      await save();
+      return { workspace: publicWs(), explore: OSINT_EXPLORE_PATH, nodes: loaded.counts.nodes, links: loaded.counts.edges, review: loaded.review };
+    },
     'POST /api/studio/pause': async () => { await app.stop(); return home(); },
     'POST /api/studio/resume': async () => { await restart(); return home(); },
   };

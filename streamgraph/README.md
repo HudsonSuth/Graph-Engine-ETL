@@ -81,6 +81,8 @@ Seeded demos that write the graph have a versioned schema under `ontology/`. SHA
 
 `node src/shacl/report.js --demo shop` (or `npm run shacl:report -- --demo shop`) prints a strict audit of a seeded demo and does not listen on a port. `maritime`, `shop`, `sanctions` and `fibo` are the demo names. The maritime audit covers the AIS loader. Wiki notes imported beside it are a separate ingest and are not part of that closed set. `npm run demo:fibo` loads the FIBO financial demo; open `/explore?style=/explore/fibo-style.json`. See [explore/demos/fibo/README.md](explore/demos/fibo/README.md).
 
+`npm run demo:osint` loads the Highlander Ridge OSINT sales demo (synthetic, offline). Open `/explore?view=osint-opening&style=/explore/osint-style.json`. See [docs/demo-osint.md](docs/demo-osint.md).
+
 ## RDF layer
 
 Graph facts can be read as RDF triples on top of the JSON-LD already used by the TBox, the wiki, and the explorer export. `src/rdf/layer.js` imports and exports JSON-LD while keeping the caller's `@context`, and it writes N-Triples and Turtle with `n3`. A link from a graph node to a document, image, email, or other media artifact is stored as an edge and exported as triples with provenance. Access rules still apply: a field the caller cannot see is left out of the triples. AllegroGraph stays optional. See [docs/rdf.md](docs/rdf.md).

@@ -7,10 +7,26 @@ import { TEMPORAL_WRONG, contentKey } from './temporal.js';
 export const nodeId = (label, key) => `${label}:${key}`;
 export const edgeId = (type, from, to) => `${from}-[${type}]->${to}`;
 
+/** File-backed stores use WAL so a burst of writes is not one fsync per commit. Memory databases stay in memory. */
+export function tuneSqlite(db, file) {
+  if (!file || file === ':memory:') return;
+  db.exec('PRAGMA journal_mode=WAL');
+  db.exec('PRAGMA synchronous=NORMAL');
+}
+
+export function closeSqlite(db, file) {
+  if (!db) return;
+  try {
+    if (file && file !== ':memory:') db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch { /* the handle is closing either way */ }
+  try { db.close(); } catch { /* already closed */ }
+}
+
 export class GraphStore {
   constructor(file = ':memory:') {
     this.file = file;
     this.db = new DatabaseSync(file);
+    tuneSqlite(this.db, file);
     this.db.exec(`CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY, label TEXT, key TEXT, props TEXT);
       CREATE TABLE IF NOT EXISTS edges(id TEXT PRIMARY KEY, type TEXT, src TEXT, dst TEXT, props TEXT);
       CREATE INDEX IF NOT EXISTS e_src ON edges(src); CREATE INDEX IF NOT EXISTS e_dst ON edges(dst);
@@ -245,7 +261,9 @@ export class GraphStore {
       tx_from: r.tx_from, tx_to: r.tx_to, run_id: r.run_id, current: false,
     };
   }
-  close() { this.db.close(); }
+  close() { closeSqlite(this.db, this.file); }
+  /** Run fn inside one SQLite transaction. Nested callers must not begin a second transaction. */
+  transaction(fn) { return this.#tx(fn); }
 
   saveRun(run) {
     const shacl = run.shacl || {};

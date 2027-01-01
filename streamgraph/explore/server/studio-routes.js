@@ -4,6 +4,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
+import { closeSqlite, tuneSqlite } from '../../src/graph.js';
 import { randomUUID } from 'node:crypto';
 import { als } from './access.js';
 import { runQuery, parseCypher, toCypher, normalize } from './query.js';
@@ -30,7 +31,9 @@ const WIKI_RO = 'This came from a Markdown wiki. Edit the note file (or use the 
 export function studioRoutes(ex) {
   const { service, studio } = ex, engine = studio?.engine, graph = ex.app?.graph;
   const dir = ex.config.dataDir || null; if (dir) mkdirSync(dir, { recursive: true });
-  const db = new DatabaseSync(dir ? join(dir, 'investigate.db') : ':memory:');
+  const dbFile = dir ? join(dir, 'investigate.db') : ':memory:';
+  const db = new DatabaseSync(dbFile);
+  tuneSqlite(db, dbFile);
   db.exec(`CREATE TABLE IF NOT EXISTS comments(id TEXT PRIMARY KEY, target TEXT, author TEXT, text TEXT, at INTEGER);
     CREATE TABLE IF NOT EXISTS notebooks(id TEXT PRIMARY KEY, title TEXT, author TEXT, at INTEGER);
     CREATE TABLE IF NOT EXISTS entries(id TEXT PRIMARY KEY, nb TEXT, kind TEXT, text TEXT, ids TEXT, view TEXT, at INTEGER);
@@ -295,7 +298,7 @@ export function studioRoutes(ex) {
       catch (e) { if (!res.headersSent) send(res, e.status || 400, { error: e.message }); }
     },
     async reset() { db.exec('DELETE FROM comments; DELETE FROM notebooks; DELETE FROM entries; DELETE FROM decisions;'); },
-    close() { clearInterval(replayTimer); try { db.close(); } catch {} },
+    close() { clearInterval(replayTimer); closeSqlite(db, dbFile); },
     edit, routes: R,
   };
 }

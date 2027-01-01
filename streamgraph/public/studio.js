@@ -21,7 +21,7 @@ async function home() {
   const allDone = h.checklist.every(c => c.done);
   V().innerHTML = `<h1>Home</h1>
   ${allDone ? '' : `<div class="card"><h2>Getting started</h2><div class="row" style="align-items:center"><ul class="check" style="flex:1;margin:0;padding:0">${h.checklist.map(c => `<li class="${c.done ? 'done' : ''}">${esc(c.text)}</li>`).join('')}</ul>
-    <div>${h.demo ? '<p class="muted" style="max-width:320px">The demo shop is loaded. Next, connect your sources so matching customers and products are combined.</p><a class="btn" href="#link">Connect your sources</a> ' : ''}<p class="muted" style="max-width:320px;${h.demo ? 'display:none' : ''}">New here? Load a small sample shop (customers, orders, products and stock) and see it all come together.</p>${h.demo ? '' : '<button class="primary" id="demo">Try the demo data</button> <a class="btn" href="#add">Add my own data</a>'}</div></div></div>`}
+    <div>${h.osintDemo ? '<p class="muted" style="max-width:320px">The Highlander Ridge OSINT demo is loaded. Open Explore to follow the guided storyline.</p><a class="btn" href="/explore?view=osint-opening&style=/explore/osint-style.json">Open OSINT Explore</a> ' : h.demo ? '<p class="muted" style="max-width:320px">The demo shop is loaded. Next, connect your sources so matching customers and products are combined.</p><a class="btn" href="#link">Connect your sources</a> ' : ''}<p class="muted" style="max-width:320px;${h.demo || h.osintDemo ? 'display:none' : ''}">New here? Load a small sample shop (customers, orders, products and stock) and see it all come together.</p>${h.demo || h.osintDemo ? '' : '<button class="primary" id="demo">Try the demo data</button> '}<button id="osint-demo">Load OSINT demo</button> <a class="btn" href="#add">Add my own data</a></div></div></div>`}
   <div class="row">
     <div class="card tile"><div class="n">${h.sources.length}</div><div class="l">Connected sources</div></div>
     <div class="card tile"><div class="n">${h.perMinute}</div><div class="l">Records flowing per minute ${tip('How many records arrived from all your sources in the last 60 seconds')}</div></div>
@@ -38,6 +38,7 @@ async function home() {
       ${h.entities.length ? `<h2 style="margin-top:14px">What's in your graph</h2>${h.entities.map(e => `<span class="chip" style="cursor:default">${esc(e.label)}s · ${e.count}</span>`).join('')}` : ''}</div>
   </div>`;
   $('#demo') && ($('#demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; await api('/api/studio/demo', {}); await loadWs(); home(); });
+  $('#osint-demo') && ($('#osint-demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; const r = await api('/api/studio/osint-demo', {}); location.href = r.explore || '/explore?view=osint-opening&style=/explore/osint-style.json'; });
   $('#newproj') && ($('#newproj').onclick = resetDialog);
   $('#pause') && ($('#pause').onclick = async () => { await api('/api/studio/pause', {}); home(); });
   $('#resume') && ($('#resume').onclick = async () => { await api('/api/studio/resume', {}); home(); });
@@ -293,7 +294,7 @@ let Q = null, M = null, cyx = null, lastAns = null;
 const OPS = ['is', 'is not', 'contains', 'more than', 'less than', 'has a value'];
 async function explore() {
   M = await api('/api/studio/explore');
-  if (!M.entities.length) { V().innerHTML = `<h1>Explore</h1><div class="card empty"><div class="big">🔎</div>Your graph is empty. Add a data source or try the demo data on the Home page.</div>`; return; }
+  if (!M.entities.length) { V().innerHTML = `<h1>Explore</h1><div class="card empty"><div class="big">🔎</div>Your graph is empty. Add a data source or try the demo data on the Home page. <p><button class="primary" id="osint-demo">Load OSINT demo</button></p></div>`; $('#osint-demo') && ($('#osint-demo').onclick = async e => { e.target.disabled = true; e.target.textContent = 'Loading…'; const r = await api('/api/studio/osint-demo', {}); location.href = r.explore || '/explore?view=osint-opening&style=/explore/osint-style.json'; }); return; }
   Q ??= M.ideas[0]?.question || { entity: M.entities[0].label, filters: [], related: null };
   const ent = l => M.entities.find(e => e.label === l) || M.entities[0];
   const filterRow = (f, path, i, e) => { const fld = e.fields[f.field] || {}; const vals = fld.values || [];
